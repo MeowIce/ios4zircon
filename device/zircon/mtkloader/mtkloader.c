@@ -4518,6 +4518,8 @@ lb_answer_once(void)
 	uint32_t part, bsize;
 	uint64_t lba, count, off;
 
+	/* the kernel writes ask past this core's cache: look at memory, not at a stale line */
+	dcache_clean_range((uint64_t)(uintptr_t)&p->ask, sizeof(p->ask));
 	if (p->ask.request == 0 || p->ask.request == p->answer.answered) {
 		return 0;
 	}
@@ -4538,6 +4540,7 @@ lb_answer_once(void)
 		p->answer.status = -22;                 /* EINVAL */
 		p->answer.answered = p->ask.request;
 		p->answer.failed++;
+		dcache_clean_range((uint64_t)(uintptr_t)&p->answer, sizeof(p->answer));
 		return 1;
 	}
 	off = 0;
@@ -4563,6 +4566,7 @@ lb_answer_once(void)
 			p->answer.status = -5;          /* EIO */
 			p->answer.answered = p->ask.request;
 			p->answer.failed++;
+			dcache_clean_range((uint64_t)(uintptr_t)&p->answer, sizeof(p->answer));
 			return 1;
 		}
 		memcpy((void *)(UFS_BUF_PA + off * bsize), (const void *)ufs_buf, bytes);
@@ -4572,6 +4576,8 @@ lb_answer_once(void)
 	p->answer.served++;
 	p->answer.bytes += count * bsize;
 	p->answer.answered = p->ask.request;
+	/* and the answer has to reach memory before the kernel looks for it */
+	dcache_clean_range((uint64_t)(uintptr_t)&p->answer, sizeof(p->answer));
 	lb_served++;
 	return 1;
 }
