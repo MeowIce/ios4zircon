@@ -1580,3 +1580,62 @@ The HFSX route is not a detour. It is:
 holding the merged OS + SystemOS contents, with the cache as real files, and boot it.
 
 **The goal is not met.** `launchd` starts as pid 1 but no userland follows.
+
+### 15.44 Root cause, measured: the cache path on the root is a symlink
+
+This is the answer to the whole `(null)` mystery, and it took reading the volume rather than the code:
+
+```
+System/Library/Caches/com.apple.dyld              mode=120777 size=66   (a SYMLINK)
+  content: /private/preboot
+System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64   MISSING
+```
+
+`120777` is `S_IFLNK | 0777`. On the iOS root volume **that path is not a directory at all** — it is
+a symlink whose target is the absolute string `/private/preboot`, so the real cache would live at
+`/private/preboot/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64`, which is the
+**RAM-disk boot volume**, and this port's RAM disk holds `flashboot.apfs`, not a copy of the OS.
+
+This explains every observation in this document at once:
+
+- `stat("/System/Library/Caches/com.apple.dyld")` **succeeds** from `init` (it follows the symlink to
+  a real directory), which is why the probe in 15.39 printed `0/0` and looked like good news.
+- `open(..., "dyld_shared_cache_arm64")` succeeding in an earlier run was reading the **cryptex**,
+  reached through `/System/Cryptexes/OS`, not this path.
+- dyld's `(null)` is dyld failing to obtain a usable cache, and it prints no reason because the
+  failure happens inside `check_np` before any message is composed.
+- `graft_select_fire`'s own first message is `"cryptex graft point not present; not using fallback"` —
+  it is looking at exactly this: a graft point that is not where it needs to be.
+
+### 15.45 The interlock, stated for this port
+
+```
+root volume's cache path is a symlink into the preboot (RAM) volume
+    -> the real cache is only reachable through the cryptex graft
+        -> the graft needs libignition to graft (pid 1 only) AND
+           the kernel to accept the mapping (root_dir must match)
+            -> the mapping is refused silently, so check_np stays empty
+                -> dyld declines, launchd cannot load libSystem
+```
+
+`UniXNU-caihong` says the same thing in its own words: *root auth -> verified block -> SystemOS cryptex
+mount -> dyld shared cache -> launchd*, and notes that iOS 16+ keeps the cache in the SystemOS cryptex.
+`tycykp/UniXNU-OnePlus-Ace5` got past it by using an **HFSX root volume with the cache as real files**,
+so the symlink and the cryptex never enter the picture. That port reached Hello / Setup with aligned
+touch on the same class of hardware.
+
+### 15.46 What this port is missing to take that route
+
+The kernel tree here has **no HFS driver**: `bsd/miscfs/` contains `apfs bindfs deadfs devfs fifofs
+mockfs nullfs ramfs routefs specfs union` and nothing else, and `grep hfs bsd/conf/files` is empty.
+The HakiOS reference tree carries only the `hfs_format.h` / `hfs_mount.h` **headers** (in the
+MacOSX13.3 SDK), not the driver.
+
+So the HFSX route needs, in order:
+1. an HFS+ driver built into this kernel (or as a kext) — the ports that reached the UI have one in
+   their `ios16/` driver set,
+2. an HFSX image holding the merged OS + SystemOS contents, with
+   `/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64` as a real file,
+3. the loader pointed at it instead of the APFS root.
+
+**The goal is not met.** `launchd` runs as pid 1 and libignition completes; no userland follows.
