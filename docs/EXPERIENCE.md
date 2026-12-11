@@ -1403,3 +1403,47 @@ from the start. It is also the largest single change left: `init` would have to 
 being dynamically linked, which means whatever it does before the graft must not need libSystem.
 
 **The goal is not met.** `launchd` has never run on this port.
+
+### 15.37 The launchd handover was in the image all along, and never reached
+
+While chasing the pid-1 gate (15.35), two facts turned up that change the shape of the remaining work:
+
+1. **`/etc/rc` in `root.apfs` already contains `exec /sbin/launchd.ios`.** The build's default is
+   `RC=rc.launchd` (`userland/build.sh:426`), and `rc.launchd` is exactly:
+
+   ```
+   # Experiment: hand process 1 over to the real iOS launchd.
+   exec /sbin/launchd.ios
+   ```
+
+   Verified by reading the file out of the built image with the APFS reader.
+
+2. **`init` never gets there.** Every run with the dynamic test enabled stops at
+   `-- dynamic linking --`: 73 checks, no `=== N checks, N failed ===` line, no `=== init: done ===`.
+   `run_rc(in_image("/etc/rc"))` runs **after** the checks, so the handover is never executed.
+
+So the last blocker before `launchd` is not the shared region at all — it is that `test_dynamic()`
+does not return. It forks `hello_dyn`, the child dies (`Corpse allowed 1 of 5` is logged), and `init`
+does not continue. Removing the stderr pipe and the stale `dyld-as-program` probe did not change that.
+
+Attempting to disable `test_dynamic()` outright produced a worse result: **`init` stopped running
+altogether** — 0 checks, no `=== init: process` line, twice. The call was restored and `init` rebuilt
+(52,288 bytes, vs 52,184 with the call removed), but the run that would confirm the restoration had not
+been made when this section was written.
+
+### 15.38 What to do next, in order
+
+1. **Confirm the restore:** boot with the current `root.apfs` and check for `=== init: process` and 73
+   `[ ok ]` lines. If they return, the tree is back at the known-good baseline.
+2. **Make `test_dynamic()` non-blocking.** It is the only thing between 73 checks and
+   `exec /sbin/launchd.ios`. The child dies on its own; the parent must not wait for it
+   indefinitely. `wait4` with `WNOHANG` in a bounded loop, or simply skip the check when the binary is
+   present but the cache is not yet grafted.
+3. **Then `rc.launchd` runs, `init` execs `/sbin/launchd.ios` as pid 1, dyld starts in that process
+   with pid 1, `ignite()` sees `getpid() == 1` and grafts the cryptex** — which is the one thing
+   section 15.35 established cannot happen any other way.
+
+That is the shortest path from here to `launchd`, and every step of it is a change to `init`'s control
+flow, not to the kernel.
+
+**The goal is not met.** `launchd` has never run on this port.
