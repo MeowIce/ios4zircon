@@ -39,3 +39,10 @@ https://hackios.appaiproxy.com/SKILL.md):
   `~/.config/iosonand/agent-prefs.json`), then update after a boot or release as chosen;
 - always ask and show the file and caption before uploading any image or video;
 - only claim what a log, capture or pushed doc shows; unproven stays `unknown`.
+
+## Provenance rule (owner, 2026-12-11)
+
+`C:/Users/MeowIce/Documents/hakios-zircon/YukinoXNU-zircon` is a **reference only**: read it for measured facts
+(addresses, registers, behaviour observed on this phone), never copy code, build outputs or binaries from it into this
+port. In particular its `out/zircon/xnu/macos/kernel` and `payload.bin` are not used here; the XNU payload is built from
+this port's own base (`oosexgang/hakios-xnu-kernel`, branch `mtk`) and its own device package.
