@@ -55,9 +55,11 @@
 #define PLAT_OVL0_BASE          0x14402000ULL
 #define PLAT_OVL_TOUCH          0
 #define PLAT_DISP_MUTEX_BASE    0x14001000ULL
-/* LK's framebuffer: from chosen/atag,videolfb in LK's tree at run time; this is only the fallback. [phone] */
-#define PLAT_LK_FB_BASE         0x7ba10000ULL
-#define PLAT_LK_FB_SIZE         0x1df0000ULL
+/* LK's framebuffer [phone: measured 2026-12-11 from /proc/device-tree/chosen/atag,videolfb:
+ * fb_base 0xfd91f000, vramSize 0x26e0000, panel "n16u_42_02_0a_dsc_vdo_lcm_drv"; /proc/iomem lists
+ * fd91f000-ffffefff reserved. The loader reads it from LK's tree at run time; these are the fallbacks. */
+#define PLAT_LK_FB_BASE         0xfd91f000ULL
+#define PLAT_LK_FB_SIZE         0x26e0000ULL
 #define PLAT_LK_FB_PITCH        (1248u * 4u)
 #define PLAT_FB_PITCH_MAX       (2048u * 4u)
 
@@ -73,17 +75,19 @@
 #define PLAT_CHAIN_STUB_PA      0x4a000000ULL   /* [phone] */
 #define PLAT_DTB_PA             0x47c80000ULL
 
-/* ---- run marker and panic log [phone] ---- */
+/* ---- run marker and panic log [phone: to be placed by the probe; u-boot/iomem free DRAM] ---- */
 #define PLAT_MARKER_PA          0x22fe00000ULL
 #define PLAT_PANIC_LOG_BASE     0x22fe80000ULL
 #define MARK_RUNNING            0x4e52584eu /* "NXRN" */
 #define MARK_DONE               0x4e44584eu /* "NXDN" */
 
-/* ---- ramoops, Android's own zones [phone]: read from LK's tree (mtkfdt.h) when it has them; these are
- * placeholders until a probe prints the real ones. ---- */
-#define PLAT_RAMOOPS_CONSOLE      0x4811f000ULL
+/* ---- ramoops [phone: measured 2026-12-11, stock slot A, OS3.0.303.0.WNOMIXM] ----
+ * /sys/module/ramoops/parameters says mem_address=0x48090000, mem_size=0xe0000, console 0x40000,
+ * pmsg 0x10000; /proc/iomem shows the block as "reserved" 48080000-4817ffff. Layout: console first,
+ * then pmsg (Android's fs/pstore/ram.c order). ---- */
+#define PLAT_RAMOOPS_CONSOLE      0x48090000ULL
 #define PLAT_RAMOOPS_CONSOLE_SIZE 0x40000u
-#define PLAT_RAMOOPS_PMSG         0x48160000ULL
+#define PLAT_RAMOOPS_PMSG         0x480d0000ULL
 #define PLAT_RAMOOPS_PMSG_SIZE    0x10000u
 
 /* ---- storage: UFS, ufshci@112b0000 "mediatek,mt8183-ufshci" [dtb] ---- */
