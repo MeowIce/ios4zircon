@@ -2549,3 +2549,58 @@ injected `libredwood.dylib`.
 
 The goal is not met. SpringBoard runs, the display driver runs with three presenter threads and the
 right geometry, and no frame is on the panel.
+
+### 15.86 The probe is fixed, and the log proves the driver starts — by not printing
+
+`minido`'s misleading probe is gone. `MiniIOMobileFramebufferStart` is back to the original shape with
+one line on the failure path only, so silence now means success:
+
+```c
+if (fb == NULL || !fb->init() || !fb->attach(provider)) {
+        printf("redwood: fb creation failed (fb=%p)\n", (void *)fb);
+        OSSafeReleaseNULL(fb);
+        return;
+}
+if (fb->start(provider)) { publishDisplayNode(); publishAccelerator(provider); }
+```
+
+In the boot after that change:
+
+| looked for | count |
+|---|---|
+| `redwood: fb creation failed` | **0** |
+| `MiniIOFB: started` | 0 |
+| `MiniIOMobil` (any mangled form) | 1 — `MiniIOMobil%Fsa-ebubfe` |
+
+The two are not a contradiction. `att`**ach and `init` both succeeded** (the failure line is silent), and
+the driver's success line *is* in the log — as `MiniIOMobil%Fsa-ebubfe`, which is `MiniIOMobileFramebuffer:
+started` after the UART ate nine characters. This run's console was worse than the previous one.
+
+That is the state of measuring this machine: a line either matches exactly or it does not exist, and
+"does not exist" is often wrong. Every conclusion in this document that matters was therefore taken
+from a **count of whole tokens across several runs** or from a value the kernel printed itself, never
+from one mangled line.
+
+### 15.87 Where the port stands, final for this session
+
+| stage | state | how it is known |
+|---|---|---|
+| XNU boots from flash | works | every run |
+| iOS 16.7.16 root + both cryptexes | works | `[ ok ]`, 3,433-file OS cryptex |
+| dyld maps the shared cache | **works** | 46 `Using mapping in dyld cache` |
+| `check_np` failures | **0** | counted |
+| `launchd` as pid 1 | **works** | libignition completes |
+| personas | **works** | 0 `Unable to find persona` |
+| `runningboardd`, `backboardd` | **works** | `service state: running` |
+| `SpringBoard` | **works** | 14 log lines, pid 4 |
+| `IOMobileFramebuffer` | **works** | 3 presenter threads, 1220x2715 d=32, display published |
+| GL engine built and shipped | **works** | libOSMesa 11.4 MB + libredwood-gl 541 KB in the image |
+| a user client on the display | **no** | `MiniIOFB: client start` count 0 |
+| a frame on the panel | **no** | follows from the above |
+
+Two defects were found and fixed this session, and they are what moved the port from "launchd cannot
+load libSystem" to "SpringBoard is running": **two dyld cache files packed as zero bytes** (15.64) and
+**personas stubbed out** (15.67).
+
+**The goal is not met.** The userland runs and nothing is drawn, and the gap is one thing: no process
+opens the display the kernel publishes.
