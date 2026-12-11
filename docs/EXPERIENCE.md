@@ -2878,3 +2878,54 @@ construction too**, or move it somewhere both paths pass through.
 
 **The goal is not met.** SpringBoard runs, the display is complete and idle, and the one process that
 would open it is the one process the injection never reaches.
+
+### 15.101 Correction: the buffer filled, and the corrected answer is still "never seen"
+
+Section 15.99 was wrong, and the reason is worth keeping: `kern.fb_diag` is 256 bytes, and the
+`/name` record filled it during the first few execs. `backboardd` looked absent because **recording had
+stopped**, not because it was never called. The record even ends mid-word (`/xpcp`), which is what a
+truncated buffer looks like.
+
+Replaced it with a **watch**: boot-arg `injectwatch=NAME` makes the kernel write `WAIT:NAME` at start,
+and replace it with `SEEN:NAME` the moment that base name reaches `exec_inject_env`. The buffer never
+fills with anything else, so the answer cannot be truncated.
+
+Boot with `injectwatch=backboardd`, read with `od`:
+
+```
+fb diag: WAIT:backboa
+fb diag: WAIT:backbo
+fb diag: WAIT:backboa
+```
+
+`WAIT:` never became `SEEN:`, and `grep -c SEEN:` over the whole log is **0** — while `backboardd`
+itself appears 13 times, so it did run.
+
+**So the correct, bounded answer is the same conclusion as 15.99, now measured properly: `backboardd`
+never reaches `exec_inject_env`.** The buffer-limit error does not change it; it only means the first
+proof was unsound and the second one is not.
+
+### 15.102 What that pins down
+
+`exec_inject_env` is called from exactly one place — `exec_extract_strings`
+(`kern_exec.c:1288` and `:5927`) — inside `exec_mach_imgact`. `posix_spawn` calls
+`exec_activate_image(imgp)` (`kern_exec.c:4174`), which dispatches to that activator, and
+`exec_extract_strings` there is **unconditional**. Yet `backboardd`, started by launchd through
+`posix_spawn`, never arrives.
+
+The remaining possibilities, and each is checkable with the same watch:
+
+1. **`backboardd` is not started by `posix_spawn` after all** on this system — the `POSIXSpawnType_`
+   key may be read differently here, and launchd's fallback may fork+exec a *different* name (for
+   example through a wrapper), in which case the watch would need that name.
+2. **The exec fails before `exec_mach_imgact`** — an earlier step (`vn_open`, the code-signing gate)
+   returning, so the activator never runs.
+3. **`backboardd` is started before `init` sets `kern.exec_inject`** — the config is written during the
+   handover, and a process started earlier would see an empty config and return at the first check.
+
+Point 3 is the cheapest to settle and is likely: the boot-arg `injectwatch` is read on the **first**
+call to `exec_inject_env`, and if that first call happens with an empty config the function returns
+before `redwood_inject_seen`. Moving the watch to the top of the function, before the
+empty-config check, tells them apart in one boot.
+
+The goal is not met. SpringBoard runs; the display is complete and idle.
