@@ -1,4 +1,4 @@
-# iOS on `zircon` — Redmi Note 13 Pro+ 5G
+<img width="1920" height="1173" alt="ios4zircon" src="https://github.com/user-attachments/assets/0b7f2484-7e79-4269-a7db-246ffeaca681" />
 
 XNU (Darwin, iOS 16.5 user space) on the Mediatek **MT6886** (Dimensity 7200-Ultra), Mali-G610 MC4, with Android kept
 on slot B.
