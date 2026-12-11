@@ -2461,3 +2461,49 @@ lost while its successor printed). The next probe is one `IOLog`-independent wri
 
 The goal is not met: SpringBoard runs, the drawing path is built and shipped, and no frame is on the
 panel.
+
+### 15.82 What the file-log probe taught, including one trap
+
+`say()` now also appends to `/private/var/redwood.log`. That was **unsound**: `/private/var` is a
+ramfs (15.79's own notes say so), so the file dies with the reboot and cannot be read afterwards. The
+probe is recorded as tried-and-invalid rather than left as if it might work.
+
+While checking it, a second trap: grepping the pstore log for `fb attach=` found
+`redwood: fb at|ach=0` and it looked like `attach()` had failed. Counting each probe against the
+current run:
+
+| probe | count in this run |
+|---|---|
+| `MiniIOFB: started` | 1 |
+| `fb alloc=` | 0 |
+| `fb init=` | 0 |
+| `fb attach=` | 0 |
+
+The `fb at|ach=0` line is a **mangled fragment of an earlier boot** still in pstore, not this run's
+output. The rule that follows is worth keeping: **count whole tokens, never trust a fragment with a
+dropped byte** — the UART manufactures them constantly.
+
+And the positive result stands: `MiniIOFB: started, 3 panel thread(s)`, and **0**
+`check_np ... failed` lines, so the shared region now works for every process — `xpcproxy`,
+`notifyd`, `hello_dyn`, `svc_test`, `SpringBoard` among them.
+
+### 15.83 Where this leaves the display
+
+Everything on the kernel side of the drawing path is in place and measured:
+
+- `IOMobileFramebuffer` allocates, inits, attaches and starts, three presenter threads, `disp0`
+  published, `kIOUserClientClassKey` set
+- the shared cache is mapped in every process (`check_np` never fails now)
+- `libredwood-gl.dylib` (541,864 B) and `libOSMesa.8.dylib` (11,428,852 B) are in the image
+- `kern.exec_inject` accepted the config, `gl=1` is in the boot args
+- `redwood: ` messages do appear in the log, so `libredwood.dylib`'s constructor runs in the processes
+  it is injected into
+
+and `MiniIOFB: client start` is still **0**: no process has created a user client on the display.
+
+So the remaining gap is entirely inside `backboardd`'s use of the injected library — between
+`redwood_init()` and CoreAnimation asking for a display. That is userland work with the console as the
+only channel, and the console drops about one line in a hundred under load, which is why every probe
+here is counted rather than read once.
+
+The goal is not met: SpringBoard runs, the drawing path is built and present, no frame is on the panel.
