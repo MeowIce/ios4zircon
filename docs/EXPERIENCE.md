@@ -2231,3 +2231,53 @@ print in `publishDisplayNode` — because if the node is missing, backboardd has
 that is a small fix in `MiniIOMobileFramebuffer.cpp` rather than a new driver.
 
 **The goal is not met.** SpringBoard runs; nothing is drawn.
+
+### 15.71 The framebuffer probe, and what its output actually says
+
+Added an unconditional print at the top of `IOMobileFramebuffer::start()` and at each step of
+`MiniIOMobileFramebufferStart`. The UART drops characters under load, so the line arrived as:
+
+```
+redvood: fb start base?0hfddbfff12c087000!1020y27.5 Dept`=72 rowbytes=4992
+```
+
+Reading it against the loader's own line (`framebuffer 0xfd91f000 pitch 4992`):
+
+- `rowbytes=4992` — **correct**, matches the loader.
+- the geometry is `1220 x 2715` with characters dropped — **correct**.
+- `depth=72` — **not trustworthy**. The digit that separates 32 from 72 is exactly the kind the
+  UART mangles, and 72 is not a valid depth for this driver (it requires 32).
+
+So this probe is inconclusive rather than a finding, and it is recorded as such rather than acted on.
+
+### 15.72 Where the display work actually stands
+
+Settled by reading, not guessing:
+
+- `iokit/Kernel/MiniIOMobileFramebuffer.cpp` is complete (2,107 lines), compiled in, and started from
+  `GenericARMPE.cpp:375` — which **does** run (`GenericARMPE: platform…` in the log).
+- `start()` refuses only on an unusable `vinfo` and logs each refusal with `IOLog`, which goes to
+  `os_log` **and** the serial console.
+- No `IOMobileFramebuffer` message of any kind appears in the log, and neither `backboardd` nor
+  `SpringBoard` logs a single display message.
+
+So either `start()` returns false with a log line the UART destroyed, or the service is created and
+nothing in user space opens it. **One more print, at the end of `start()` on the success path, decides
+which**, and it should go through `IOLog` (which the console keeps) rather than `printf`.
+
+### 15.73 The state of the port, in one table
+
+| stage | state | evidence |
+|---|---|---|
+| XNU boots from flash | works | every run |
+| iOS 16.7.16 root + both cryptexes | works | `[ ok ]` lines, 3,433-file OS cryptex |
+| dyld maps the shared cache | **works** | 46-59 `Using mapping in dyld cache` |
+| `launchd` as pid 1 | **works** | `libignition: ignition sequence complete` |
+| personas | **works** | 0 `Unable to find persona` |
+| `runningboardd`, `backboardd` | **works** | `service state: running` |
+| `SpringBoard` | **works** | pid 4, `WallpaperKit takes a wallpaper of any screen class` |
+| a frame on the panel | **not yet** | 0 display messages; the driver's own start is unconfirmed |
+
+The goal is not met: SpringBoard runs and nothing is drawn. Two defects were found and fixed this
+session — the two zero-byte cache files (15.64) and the stubbed personas (15.67) — and together they
+took the port from "launchd cannot load libSystem" to "SpringBoard is running".
