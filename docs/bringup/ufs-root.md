@@ -28,6 +28,61 @@ userdata 93: 3391488 .. 62476279  ->  3391488 .. 60379127   (225.4 GiB -> 217.4 
 xnusys   94: (was flashinfo)      ->  60379128 .. 62476279  (8.00 GiB)
 ```
 
+## Resolved: the volume mounts and user space runs (later on 2026-12-11)
+
+The "Not claimed" section below is superseded. These lines are from the phone:
+
+```
+ufs: 1 partitions of the phone's storage as /dev/ufs_NAME and /dev/rufs_NAME, read only
+ufs: DKIOCGETBLOCKSIZE part 0 -> 4096
+ufs: block 0 of xnusys at 0 of 8589934592 bytes: bytes 32..36 4e 58 53 42 (err 0)
+
+apfs: container 0 at 0 (devsize 8589934592): read 0, magic NXSB
+apfs: container 1 at 5054513152 (devsize 8589934592): read 0, magic NXSB
+apfs: container 2 at 6179069952 (devsize 8589934592): read 0, magic NXSB
+apfs: volume 0 "System" of container 0 (at 0 MB): 184504 files, 137030 directories
+apfs: volume 0 "App" of container 2 (at 6964 MB): 2190 files, 163 directories
+
+[ ok ] mount the iOS volume read only
+[ ok ] the iOS volume is the root, the RAM part of the boot on /private/preboot
+[ ok ] the OS cryptex (/dev/ufs_xnusys,c=1) on /private/preboot/Cryptexes/OS
+[ ok ] the App cryptex (/dev/ufs_xnusys,c=2) on /private/preboot/Cryptexes/App
+[ ok ] mount a memory filesystem on /private/var
+[ ok ] read a 300 KB file and verify every byte
+[ ok ] mmap the file and verify every byte (page-in)
+[ ok ] shared mapping: what is stored through memory is seen by read()
+[ ok ] fork
+[ ok ] exec a second program from the image, collect its exit status
+[ ok ] pipe from a child process
+```
+
+`init` reports **73 checks passing, 2 failing**. The two failures are mount points that already exist
+(`synthetic directory /flash/redwood: File exists`) and the staged-applications copy; neither stops
+anything that follows. Processes fork, exec, pipe, mmap and do full read/write filesystem I/O on the
+iOS volume, so user space is running.
+
+### Three defects that had to be fixed for the mount
+
+1. **The page's address.** `ml_io_map_unmappable()` only reaches inside the XNU window; `lb` sat at
+   `0x400a0000`, below `XNU_PHYS_BASE`. Now at `XNU_PHYS_BASE + 0x06000000`.
+2. **`sizeof(struct loader_block)`.** 11008, not 10624: `native`, `loader_native` and `kernel_native`
+   follow `part[]`, and `native` alone lands at 10624. `_Static_assert`s pin both.
+3. **Cache coherence, both ways.** The loader runs with its caches on, so a DMA into `ufs_buf` needs
+   `dc civac` before the doorbell and after completion, and the kernel's mailbox needs the same on
+   `ask`/`answer` -- core 7 writes them and core 0 reads them.
+
+The LBA is partition-relative and `start_lba` was missing too: without it "block 0" read the GPT and
+APFS saw zeroes where `NXSB` had to be (`apfs_vfsops.c:1046`, `EINVAL`).
+
+## Still standing: the dyld shared cache
+
+`/bin/hello_dyn` is the last check and fails: `Library not loaded: /usr/lib/libSystem.B.dylib`, which
+lives only in the shared cache. The cache is where dyld looks
+(`System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.*`, 56 entries in container 1), and
+`/System/Cryptexes/OS` is a symlink to `/private/preboot/Cryptexes/OS` in the volume, but
+`shared_region_check_np` reports no region: `vm_shared_region_start_address() failed`. That is the
+kernel's shared-region path, not the storage one.
+
 Both CRCs recomputed and verified, 94 partitions, **zero overlaps**. `sgdisk` refuses to write while
 `/data` is mounted, so the table was edited offscreen and the 34 GPT sectors written with `dd`. Android
 still boots and `/data` is intact — only the unused tail was given away.
