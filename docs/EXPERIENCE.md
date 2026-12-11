@@ -2929,3 +2929,43 @@ before `redwood_inject_seen`. Moving the watch to the top of the function, befor
 empty-config check, tells them apart in one boot.
 
 The goal is not met. SpringBoard runs; the display is complete and idle.
+
+### 15.103 Conclusive: backboardd never arrives, even before the config check
+
+Moved the watch above the `*p == 0` early return so a process started before `kern.exec_inject` was
+written cannot be missed either. Booted again with `injectwatch=backboardd`:
+
+```
+fb diag: WAIT:backboa
+fb diag: WAIT:"ack"oa
+fb diag: WAIT:backboa
+```
+
+`SEEN:` count over the whole log: **0**, with `backboardd` appearing 15 times and `SpringBoard` 29.
+
+So the three possibilities of 15.102 collapse to one: **launchd does not start `backboardd` through a
+path that calls `exec_inject_env` at all.** It is not a name mismatch, not a timing problem, and not
+the buffer. The function is simply not in that process's path.
+
+### 15.104 What is left, and why it is now a small question
+
+Since `exec_inject_env` is called only from `exec_extract_strings`, and that is called only from
+`exec_mach_imgact`, the question is exactly: **which activator runs for backboardd?**
+
+The cheapest way to answer it is not more reading. `exec_activate_image` walks a registered list of
+activators (`exec_mach_imgact`, `exec_fat_imgact`, `exec_shell_imgact`, …) and the one that answers is
+recorded by name if it is instrumented. A watch on **that** — boot-arg `injectwatch2=backboardd`
+recording `ACT:<activator>` — settles it in one boot.
+
+What is already ruled out, with evidence:
+
+| possibility | ruled out by |
+|---|---|
+| name mismatch | the inject config's words are compared to the **base name** now (15.95) |
+| config written too late | the watch now runs **before** the config check (15.103) |
+| buffer overflow hiding it | the watch records only the asked name, so it cannot fill (15.101) |
+| `posix_spawn` skips activation | `posix_spawn` calls `exec_activate_image(imgp)` at `kern_exec.c:4174` |
+| the daemon never runs | `backboardd` logs 15 lines per run |
+
+The goal is not met. SpringBoard runs; the display is complete and idle; the process that would open it
+never receives the injected library.
