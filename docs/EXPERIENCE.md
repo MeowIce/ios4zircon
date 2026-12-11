@@ -811,3 +811,63 @@ no shared cache available
 
 That is static analysis of one file, not another flash cycle. Everything else on this path has been
 measured to the point where more boots will not add information.
+
+### 15.9 Ruled out by elimination: dyld makes no cache-mapping call at all
+
+The kernel has **four** places that print when a cache-mapping request arrives or fails, and none of
+them appears in any run:
+
+| Kernel site | Message it prints | Seen? |
+|---|---|---|
+| `vm_unix.c:3033` `map_with_linking_np` disabled | `map_with_linking_np: [pid(name)]: map__with_linking() was disabled` | no |
+| `vm_dyld_pager.c:1312` `vm_map_with_linking` no object | `vm_map_with_linking no object for file_control` | no |
+| `vm_unix.c:2746` map_and_slide → errno | `shared_region: ... map(): vm_shared_region_map_file() failed kr=0x...` | no |
+| `vm_map.c:2311` `vm_map_random_address_for_size` | `vm_map_random: range ... cannot take ... MiB` (added for this) | no |
+
+And `shared_region_check_np` — which dyld calls before deciding — is never called either:
+**0 trace lines of `check_np` in a 257-line shared-region trace.**
+
+So dyld does not consult the shared region, does not call `map_with_linking_np`, and does not call
+`map_and_slide`. It has already decided, before any of that, that there is no usable cache.
+
+### 15.10 Two silent rejections dyld can make, from its own strings
+
+```
+shared cache is too old, missing cache suffixes
+dyld cache '%s' not loaded: %s
+no shared cache available
+no shared cache in cryptex
+wrong platform to load into process
+shared cache file is for a different platform
+```
+
+The first is the one that fits every measurement: our cache is 41 parts from **iOS 16.7.16**, and the
+dyld in the volume is also 16.7.16 — so that should match. The second candidate is the platform, and
+the cache header reports `platform = 0`, `osVersion = 0`, `cacheType = 0` at the offsets read. A cache
+whose platform field is 0 is the **macOS/`dyld_v1` generic** value, and `dyld_get_active_platform()`
+returns `PLATFORM_IOS` (2) in this kernel; if dyld compares them, that is an immediate, silent reject
+before any mapping.
+
+That is the next thing to verify, and it is checkable offline: read the cache header's platform field
+correctly (its offset depends on header size, `0xC0` for the modern layout, and this cache's header is
+older), and compare with what `dyld_get_active_platform` returns here.
+
+### 15.11 What was tried and did not help, so nobody repeats it
+
+| Tried | Result |
+|---|---|
+| `maxSlide` zeroed at `0xF0` of the main chunk | verified `0x0` in the flashed image; no change — the syscall is never reached |
+| `/System/Volumes/Preboot` symlink added | flashed; the `skipping preserved mountpoint ... System/Volumes/Preboot` line is from the pre-switch side and harmless; no change |
+| `DYLD_SHARED_REGION=private` and five `DYLD_PRINT_*` variables | **no output at all** |
+| running `/usr/lib/dyld` directly | `ENOEXEC`, correct: it is `MH_DYLINKER` (filetype 7), not a program |
+| capturing dyld's stderr through a pipe in `init` | pipe read returned 0 bytes: dyld writes nothing on this path |
+| `ignition_level` gating | our boot-args never contained it, so dyld already skips ignition (`cbz w0, <skip>` per YukinoXNU's disassembly) |
+
+### 15.12 The state of the goal
+
+XNU boots, mounts the real iOS 16.7.16 root off the phone's flash, grafts both cryptexes, and runs
+userland: 73 of 75 checks, including `fork`, `exec`, `pipe`, `mmap`, and full read/write filesystem
+I/O on the iOS volume. What does not work is the one check that needs a dynamically linked binary, and
+its cause is inside dyld, before it talks to the kernel.
+
+**The goal is not met.** `launchd` has never started on this port.
