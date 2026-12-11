@@ -1054,40 +1054,48 @@ static void save_log(const struct span *sp, int nsp)
 	plog_putc('\n');
 	fbc.base = fb;
 
-	/* Mirror the last lines into the pmsg zone as well: Android's ramoops init resets the console zone
-	 * on every boot, so a log that lives only there is lost, while pmsg is what XNU-RET proved durable. */
-	if (RAMOOPS_PMSG && RAMOOPS_PMSG_SIZE > sizeof(struct ramoops_hdr)) {
-		uint32_t keep = RAMOOPS_PMSG_SIZE > 4096 ? 4096 : RAMOOPS_PMSG_SIZE / 2;
-		uint32_t size = PLOG_HDR->size, start = PLOG_HDR->start;
-		char mirror[4096];
-		uint32_t got = size < keep ? size : keep;
-		uint32_t from = (start + PLOG_CAP - got) % PLOG_CAP;
+	/*
+	 * Mirror the START of the log into the pmsg zone. The mount lines and the panic text are at the
+	 * head of what the kernel keeps; the tail is the stackshot's compressed kcdata, which reads as
+	 * binary. The console zone is reset by Android's ramoops init on every boot, so only this copy
+	 * survives -- and only the head is worth keeping.
+	 */
+	if (RAMOOPS_PMSG && RAMOOPS_PMSG_SIZE > sizeof(struct ramoops_hdr) && total) {
 		volatile struct ramoops_hdr *ph = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
 		volatile char *pd = (volatile char *)(RAMOOPS_PMSG + sizeof(struct ramoops_hdr));
 		uint32_t pcap = RAMOOPS_PMSG_SIZE - sizeof(struct ramoops_hdr);
-		uint32_t at2 = 0;
+		uint32_t at2;
 
 		if (ph->sig != RAMOOPS_SIG || ph->size > pcap) {
 			ph->sig = RAMOOPS_SIG;
 			ph->start = 0;
 			ph->size = 0;
 		}
-		if (pcap > 0) {
-			at2 = ph->start;
+		at2 = ph->start;
+		for (uint32_t i = 0; i < 24; i++) {
+			if (pcap) {
+				pd[at2] = '-';
+				if (++at2 == pcap) at2 = 0;
+				if (ph->size < pcap) ph->size++;
+			}
+			if (pcap) {
+				pd[at2] = '\n';
+				if (++at2 == pcap) at2 = 0;
+				if (ph->size < pcap) ph->size++;
+			}
 		}
-		for (uint32_t k = 0; k < got; k++) {
-			mirror[k] = PLOG_DATA[(from + k) % PLOG_CAP];
+		uint64_t want = total < 3000 ? total : 3000;
+		uint64_t k = 0;
+		for (int i = 0; i < nsp && k < want; i++) {
+			for (uint64_t j = 0; j < sp[i].n && k < want; j++, k++) {
+				unsigned char ch = (unsigned char)sp[i].p[j];
+				if (pcap == 0) break;
+				pd[at2] = (ch == '\t' || (ch >= 0x20 && ch < 0x7f)) ? (char)ch : (ch ? '.' : ' ');
+				if (++at2 == pcap) at2 = 0;
+				if (ph->size < pcap) ph->size++;
+			}
 		}
-		(void)mirror;
-		for (uint32_t k = 0; k < got; k++) {
-			if (pcap == 0) break;
-			pd[at2] = mirror[k];
-			if (++at2 == pcap) at2 = 0;
-			if (ph->size < pcap) ph->size++;
-		}
-		if (pcap) {
-			ph->start = at2;
-		}
+		if (pcap) ph->start = at2;
 		dcache_clean_range(RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE);
 	}
 }
@@ -1564,15 +1572,21 @@ void xnu_returned(uint64_t log_pa, uint64_t len, uint64_t reason, uint64_t code,
 	}
 	/* Did user space ever start? tasks_count is 1 while only the kernel's task exists. */
 	if (xsyms.tasks_count) {
+		uint32_t ntasks = rd32(kva_to_pa(xsyms.tasks_count));
 		out("tasks ");
-		out_dec(rd32(kva_to_pa(xsyms.tasks_count)));
+		out_dec(ntasks);
+		pmsg_tag("TASKS", ntasks);
 		if (xsyms.nprocs) {
+			uint32_t nproc = rd32(kva_to_pa(xsyms.nprocs));
 			out(" processes ");
-			out_dec(rd32(kva_to_pa(xsyms.nprocs)));
+			out_dec(nproc);
+			pmsg_tag("PROCS", nproc);
 		}
 		if (xsyms.initproc) {
+			uint64_t ip = *(volatile uint64_t *)kva_to_pa(xsyms.initproc);
 			out(" initproc ");
-			out_hex(*(volatile uint64_t *)kva_to_pa(xsyms.initproc));
+			out_hex(ip);
+			pmsg_tag("INITPROC", ip);
 		}
 		out("\n");
 	}
