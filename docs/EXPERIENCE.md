@@ -383,3 +383,187 @@ nothing downstream depends on it. Both were present while all 73 other checks pa
 7. **Verify the partition by name and size before `dd`.** A `_b` partition was one keystroke away.
 8. **Compute offsets from the artifact you actually flashed.**
 9. **Do not make a check pass by weakening it.**
+
+---
+
+## 12. What the reference ports do differently (read 2026-12-11, after the above)
+
+Two sources were read after section 9 was written, and they change the diagnosis. This section is
+what they say, with the parts that matter for *this* port called out.
+
+### 12.1 The registry
+
+`https://hakios-developers.com/#/port/` lists 10 ports in its feed, three of them MediaTek:
+
+| Codename | Chip | Darwin | State |
+|---|---|---|---|
+| `xaga` | Dimensity 8100 | 22.5.0 (20F66 / iOS 16.5) | home screen |
+| `kingkong9` | Helio G99 | 22.5.0 | home screen |
+| `beryllium`, `tulip`, `lynx`, `curtana`, `vince`, `a52q`, `shennong`, `sunfish` | Qualcomm | 16.7.16 – 27.2 | home screen |
+
+So three MediaTek phones reach the home screen on Darwin 22.5.0 — the same kernel generation as this
+port. The chip family is not the barrier.
+
+### 12.2 `YukinoXNU-zircon` — the same phone, further along
+
+`~/Documents/hakios-zircon/YukinoXNU-zircon` is a port for **this exact device** (MT6886, `zircon`,
+1220×2712). Its `EXPERIENCE.md` is 747 lines and reports far more progress than this one:
+
+```
+launchd=1  backboardd=56  runningboardd=0  SpringBoard=0  fb=1  surf=2  hint=0
+```
+
+and, at one point, **a visible lock screen**. Its failure is *later* than this port's: Apple logo, then
+black — tracing to two independent problems:
+
+1. A 1 ms button-HID poll blocking the HID work loop, so `backboardd` never opens IOMFB (`fbc=0`).
+2. With `fbc=1`, SpringBoard connects as system shell but never commits a first frame;
+   `CoreAnimation: Software renderer! Simulating crash!`.
+
+Neither is this port's failure. The important difference is **what the root filesystem is**.
+
+### 12.3 The architectural difference: HFSX on `userdata`, not APFS on a spare partition
+
+YukinoXNU boots with:
+
+```
+/sbin/launchd, /usr/lib/dyld                       <- real regular files on the root
+/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64     <- real file
+  + .01 .. .26, .27.dylddata, .28.dyldlinkedit, .29 .. .40,
+    .41.dylddata, .42.dyldlinkedit                                <- 44 real files
+```
+
+`build/check-ios-root.py` refuses an image unless `launchd`, `dyld` and **44 cache parts** are present
+as regular files and every cache part begins `dyld_v1`. The volume is a **journaled HFSX root, 264 GB,
+on `userdata`**, mounted by Apple's real HFS driver, whose source is vendored at
+`build/tools/hfs-627-source` (hfs-627).
+
+That single choice removes the problem this port is stuck on. On a full HFSX root:
+
+- `/usr/lib/libSystem.B.dylib` is a **real file**, not something that exists only inside a cache image.
+- dyld finds the cache at its normal path because `map_and_slide` succeeds — the cache is on a normal
+  mounted volume, not behind a split-container flash read.
+- `shared_region_check_np` gets a region because `launchd` is the first real process and it populates
+  it, exactly as on a device.
+
+This port instead has: a 4.8 GB APFS container on flash, split into three concatenated containers read
+through a loader mailbox, with the cache grafted in from container 1 through a symlink chain. Everything
+works — the cache is readable, the magic is right — but dyld declines it before any I/O
+(section 9), and the same files are *also* not present as ordinary files, so there is no fallback.
+
+**The most likely fix is therefore not in dyld at all. It is to put the iOS userland on a real
+journaled HFSX volume the way YukinoXNU does**, so that `libSystem` and the cache are ordinary files on
+a mounted filesystem instead of a graft onto a read-only APFS container chain.
+
+That means: Apple's `hfs-627` in the kernel (source is already vendored in the reference), a `userdata`
+carve-out for the root, and a bootstrap that writes the iOS files there. The APFS/loader work in this
+repo is not wasted — it is what proved the storage path — but it is not the path the other ports take,
+and it is the reason this one is behind them.
+
+### 12.4 What to take from the reference, exactly
+
+| Finding | Use here |
+|---|---|
+| HFSX journaled root on `userdata` | replaces the APFS-on-`xnusys` root; makes `libSystem` a real file |
+| `hfs-627` source vendored at `build/tools/hfs-627-source` | the driver to build into our kernel |
+| `build/check-ios-root.py` rules | a ready-made list of what a usable root must contain (44 cache parts, `launchd`, `dyld`) |
+| No-crypto test keybag at `/private/var/keybags/systembag.kb` with `KeyBagKeys` = a known string | how they got past the keybag without a real sealed volume |
+| Button HID poll moved off the HID work loop, or 10–20 ms | do this **before** any display work, or `fbc=0` recurs |
+| `fbc`/`surf`/`hint` counters in a periodic `ZIRCON MON` line | cheap visibility into what userland actually did |
+| Mute Apple's HID entitlement check by process name for `backboardd`/`SpringBoard` | unsigned binaries cannot present the entitlement |
+| QEMU GUI fixture (`build/xnu-gui-smoke.py`) for display/HID | a check that runs without flashing |
+
+### 12.5 What not to copy
+
+- Their 264 GB `userdata` root **overwrites `userdata`**. This port keeps Android on slot B and gave
+  away only the 8 GiB tail. Taking the HFSX route means deciding, explicitly, what happens to
+  `userdata` — a question for the owner, not a build script.
+- Their baseline was **lost** (`14ea…`, no backup, not on GitHub) and everything after it regressed.
+  Keep known-good boot images outside the tree, with hashes, before continuing.
+
+### 12.6 Revised next step
+
+1. Build `hfs-627` into the kernel from the vendored source and mount a **journaled HFSX** volume as
+   `/`, with the full iOS userland laid out at real paths, cache parts included as real files.
+2. Re-run `init`'s dynamic-linking check. If `libSystem` resolves there, dyld was never the bug.
+3. Only then go after display, and read section 12.4 first: the button-HID poll must be off the work
+   loop before IOMFB is expected to open.
+
+---
+
+## 13. Correction to section 12: no port uses HFSX. They all use `xnusys`.
+
+Section 12 concluded that the other ports boot a journaled HFSX root on `userdata`, and that this
+port should copy that. That was wrong, and it was wrong because it was inferred from **one**
+reference port (`YukinoXNU-zircon`) instead of read from the ports that actually reach the home
+screen. Checked on 2026-12-11 against five of the eight repositories:
+
+```
+grep -ic "hfsx|hfs-627|journaled hfs"   README of each port  ->  0, 0, 0, 0, 0
+```
+
+### What they actually do
+
+**`hakios-a32`** (Samsung Galaxy A32 4G, Helio G80, MT6769T, eMMC) — *the same shape as this port*:
+
+> The iOS system image lives in a partition of its own (`xnusys`, carved from the end of
+> `userdata`) and the kernel reads it off the eMMC as it needs it.
+>
+> storage | works, read only | the system image read off the eMMC as needed (`emmc_root=1`):
+> 4 GiB `xnusys`, ~2.5 GB of iOS
+
+**`hakios-x6739`** (MediaTek MT6893, Dimensity 8050, **UFS**) — reaches the iOS 16.5 **home screen**
+with native UFS, four CPUs, display, touch, Mali-G77 and Wi-Fi. Its iOS files come from the
+iPhone X `20F66` IPSW: the root filesystem DMG, the **OS cryptex** (2.7 GB, "the dyld shared cache
+(the framework code iOS runs)") and the App cryptex — the same three pieces this port has.
+
+**`hakios-kingkong9`** (MT6789, Helio G99) — "the tested route starts from slot A, **loads APFS
+images through UFS**, and returns to Android after a bounded run."
+
+So: **an `xnusys` partition carved from the tail of `userdata`, holding APFS images that the kernel
+reads off flash as needed.** That is exactly what this port built. `xnusys` was not the wrong
+architecture — it is *the* architecture, and the A32 port even uses the same carve-from-`userdata`
+tail that was done here (4 GiB there, 8 GiB here).
+
+### Where the real difference is, then
+
+`hakios-a32` reads its root **through the kernel's own eMMC driver** (`emmc_root=1`, MSDC0), and
+`hakios-x6739` through the kernel's own **UFS** driver. This port reads its root through a
+**loader mailbox** — the kernel leaves a request in a shared page and a core still running the
+loader answers it.
+
+That difference is exactly the shape of the remaining bug: `libSystem.B.dylib` exists only inside
+the cache, the cache is reachable, and dyld still declines it before any I/O. A kernel-native block
+device (`emmc_root`-style) publishes a normal `IOMedia` with a `BSD Name`, which is what
+`IOFindBSDRoot` wants and what `mount` wants — instead of a device that is served request by
+request from another core.
+
+**The likeliest next move is therefore not HFSX and not dyld. It is to give the kernel its own UFS
+block device** — the shape `redwood_ufshc.c` already half-implements (`ufs_native=1`, its own
+transfer list in the controller), so that `/dev/ufs_xnusys` is a real disk with a real strategy
+routine and the APFS driver talks to a normal device.
+
+### What still stands from section 12
+
+- Three MediaTek phones reach the home screen on Darwin 22.5.0. The chip family is not the barrier.
+- The button-HID 1 ms poll must be off the HID work loop before IOMFB will open (`fbc=0` otherwise).
+  That is from `YukinoXNU-zircon`, which also establishes that `backboardd` *does* have the HID
+  entitlement and the kernel simply cannot read the code-signing blob.
+- Their known-good baseline was lost with no backup. Keep images and hashes outside the tree.
+
+### What does not stand
+
+- "HFSX on `userdata` is the fix" — no port does this.
+- "The HFSX route costs Android's `/data`" — it would, but it is not the route.
+- The reading of `YukinoXNU-zircon`'s `hfs-627` and 264 GB volume as the project's architecture:
+  that is **their** variant, not the common one, and it is the one whose baseline was lost.
+
+### Revised next step (replaces 12.6)
+
+1. Implement the kernel's own UFS block device over this phone's controller (`UFSHC_PHYS
+   0x112b0000`, already patched), wiring `ufs_native` so `IOMedia` publishes `BSD Name:
+   ufs_xnusys`.
+2. Mount APFS from that device instead of through the loader mailbox.
+3. Re-run the dynamic-linking check. If `libSystem` resolves there, the mailbox was the problem.
+4. Then display, reading `docs/display-a32.md`: the panel needs a kick per frame, not one, and the
+   first kick shows the Apple logo and freezes — the symptom `YukinoXNU` also hit.
