@@ -17,7 +17,7 @@ scripts. No Python ships on the device.
 ## Global Constraints
 
 - Never write `boot_b`, `init_boot_b`, `vendor_boot_b`, `lk_b`, `dtbo_b`, `vbmeta_b`, or any `*_b` partition.
-- Every fastboot/adb command names the serial `EUUWU8WG5DP7RCXC` or is issued through `zircontool`, which does.
+- Every fastboot/adb command names the serial the phone (serial read at run time) or is issued through `zircontool`, which does.
 - No Apple files, no vendor firmware, no device dumps, no screenshots in the repository.
 - Every claim about hardware behaviour is backed by a log line, a photo, or a pushed doc; otherwise it stays `unknown`.
 - Loader is built `-mgeneral-regs-only -mstrict-align -fno-builtin` (MMU off: device memory).
@@ -92,7 +92,7 @@ fn decodes_wrapped_console_in_write_order() {
 **Files:** `docs/rescue.md`
 
 - [ ] **Step 1:** With slot B booting Android, run `adb reboot bootloader`; confirm `fastboot devices` shows
-      `EUUWU8WG5DP7RCXC fastboot` (measured 2026-12-11: OK).
+      the phone (serial read at run time) (measured 2026-12-11: OK).
 - [ ] **Step 2:** Confirm `fastboot getvar unlocked` prints `yes`, `fastboot getvar current-slot` prints `b`, and
       `fastboot getvar product` prints `zircon`. Record the three outputs verbatim in `docs/rescue.md`.
 - [ ] **Step 3:** Confirm the phone returns to Android with `fastboot reboot` and `sys.boot_completed=1`.

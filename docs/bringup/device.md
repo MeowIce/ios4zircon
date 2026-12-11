@@ -1,6 +1,6 @@
 # Device as measured, 2026-12-11
 
-Read with `adb` from the phone the owner plugged in (`EUUWU8WG5DP7RCXC`), plus `fastboot getvar` from the
+Read with `adb` from the phone the owner plugged in (the phone (serial read at run time)), plus `fastboot getvar` from the
 bootloader. Nothing here is inferred.
 
 | | |

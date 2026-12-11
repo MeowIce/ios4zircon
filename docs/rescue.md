@@ -4,7 +4,7 @@ Proven 2026-12-11, before anything is written.
 
 | Step | Command | Observed |
 |---|---|---|
-| Fastboot is reachable from Android | `adb reboot bootloader` | `fastboot devices` lists `EUUWU8WG5DP7RCXC fastboot` |
+| Fastboot is reachable from Android | `adb reboot bootloader` | `fastboot devices` lists the phone (serial read at run time) |
 | It is ours and unlocked | `fastboot getvar product`, `unlocked`, `current-slot` | `zircon`, `yes`, `b` |
 | Android comes back | `fastboot reboot` | `sys.boot_completed=1`, slot `_b` |
 

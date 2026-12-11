@@ -8,7 +8,7 @@ Every port, driver and record this project starts from. Commits verified with `g
 | Repo | Branch | Commit | Why |
 |---|---|---|---|
 | [oosexgang/hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel) | `mtk` | `a962798418fa1ebaa06554a69955803860907c6b` | XNU 8796 + MT6768 MediaTek port: loader, ramoops logging, MTK drivers |
-| [MeowIce/hakios-device-zircon](https://github.com/MeowIce/hakios-device-zircon) | `main` | `1db5b6d00e583733426ae7863821b8cd55f0c74a` | this phone's device package (fork of duchamp's, same commit) |
+| [hakios-device-zircon](https://github.com/MeowIce/hakios-device-zircon) | `main` | `1db5b6d00e583733426ae7863821b8cd55f0c74a` | this phone's device package (fork of duchamp's, same commit) |
 
 ## Device repositories (same SoC family / same part)
 
