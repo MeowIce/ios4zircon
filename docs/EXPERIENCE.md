@@ -2800,3 +2800,42 @@ boot, which it was not before.
 
 **The goal is not met.** SpringBoard runs, the display is complete and idle, and the injected library
 that would draw into it is never loaded.
+
+### 15.97 Only SpringBoard is injected; backboardd never is
+
+`kern_exec` now records every match of the injection config into `kern.fb_diag`, prefixed with `.`.
+Read back with `od` so no UART damage can be mistaken for content:
+
+```
+0000000   f   b       d   i   a   g   :       .   S   p   r   i   n   g
+0000020   B   o   a   r   d  \r  \n ...
+```
+
+**`.SpringBoard` and nothing else.** `backboardd` — the process that owns the display — is never
+matched, so `/redwood/lib/libredwood.dylib` is never put into its environment and its
+`redwood_init()` never runs. That is exactly why `kern.fb_client_opens` is 0 and why `diag0` never
+appeared, and it is consistent with every measurement since 15.88.
+
+Meanwhile SpringBoard **is** injected, and its library proves it: `libredwood-sb.dylib` is the only
+file with the `battery` message, and `redwood: battery UI: shows NO, set-shows NO` appears in the log.
+
+So the injection mechanism works, and it works through `exec` for SpringBoard but not for backboardd.
+The two differ in a way the plists show plainly:
+
+| | backboardd | SpringBoard |
+|---|---|---|
+| spawn mechanism | `POSIXSpawnType_` in its plist | `execve` from launchd |
+| injected | **no** | yes |
+
+`exec_inject_env` is called from `exec_mach_imgact` (`kern_exec.c:1288`) — the **mach-o image
+activator**. `posix_spawn` is a separate path in XNU and does not necessarily run that activator's
+string-extraction step.
+
+### 15.98 The fix, in one place
+
+`kern.fb_diag` also now records **every** path `exec_inject_env` is asked about (prefixed `/`), not only
+matches, so the next boot says directly whether `backboardd` reaches that function at all — which
+distinguishes "the name did not match" from "the code never ran for this process".
+
+The goal is not met. SpringBoard runs and is injected; the display is complete and idle; the process
+that would open it is never given the library.
