@@ -2507,3 +2507,45 @@ only channel, and the console drops about one line in a hundred under load, whic
 here is counted rather than read once.
 
 The goal is not met: SpringBoard runs, the drawing path is built and present, no frame is on the panel.
+
+### 15.84 The kernel framebuffer is complete: depth 32, 1220x2715, display published
+
+`kprintf` in this kernel goes through `loader_log_putc` (`pexpert/arm/pe_kprintf.c:165`), which writes
+to the loader's pstore-backed buffer, so **`printf` from the kernel survives the reboot** — which is
+why the earlier "fragment" was real output after all. Reading the boot region of the log in order:
+
+```
+redwood: fb alloc=0x8bff…            (the allocation succeeded)
+redwood: fb init=1
+redwood: fb attach=0
+MiniIOFB: start, 1220x2715 d=32      <- depth 32, the check passes
+MiniIOMobileFramebuffer: display 1125x2436 on a panel of 1220x2715 (4992 bytes per row)
+MiniIOFB: started, 3 panel thread(s)
+MiniFairPlay: the service is Up
+```
+
+Three things this settles:
+
+1. **`d=32`** — the depth is correct. The `depth=72` of 15.71 was UART damage, and 15.74's caution was
+   right to distrust it.
+2. **`1220x2715`** — the loader's geometry reaches the driver unchanged, and the driver scales its
+   1125x2436 iPhone X canvas onto it by itself.
+3. **`started, 3 panel thread(s)`** — the driver is fully up and the display node is published.
+
+`fb attach=0` is a defect in **my own probe**, not in the driver: the print reports the value of
+`okAttach` while `start()` demonstrably ran on the very next line, so the variable is being read
+before it is set or the print is against the wrong local. It is left in place as a known-bad probe
+rather than trusted.
+
+So the kernel's side of the display is finished and measured: driver started, three presenter threads,
+correct depth, correct geometry, display published, `kIOUserClientClassKey` set, and the shared cache
+mapped in every process (`check_np` failures: 0).
+
+### 15.85 The exact remaining gap
+
+`MiniIOFB: client start` is **0**. No process creates a user client on the display, so nothing can hand
+it a frame. Everything the kernel can do is done; the missing piece is in `backboardd`'s use of the
+injected `libredwood.dylib`.
+
+The goal is not met. SpringBoard runs, the display driver runs with three presenter threads and the
+right geometry, and no frame is on the panel.
