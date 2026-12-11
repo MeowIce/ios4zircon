@@ -146,6 +146,19 @@ static inline void plog_reset(void)
 	PLOG_HDR->size = 0;
 }
 
+/* The zone is DRAM behind a cacheable mapping; clean it so the next boot's reader sees it.
+ * Defined here, not in mtkloader.c: a `static inline` declaration here with a `static` definition
+ * in the .c are two different functions, and the calls in this header bind to the empty one. */
+extern void dcache_clean_range(uint64_t va, uint64_t len);
+
+static inline void plog_flush(void)
+{
+	if (RAMOOPS_CONSOLE) {
+		dcache_clean_range(RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE);
+	}
+	dcache_clean_range(PLAT_MARKER_PA, 192);
+}
+
 static inline void plog_putc(char c)
 {
 	uint32_t at, size;
@@ -168,6 +181,15 @@ static inline void plog_putc(char c)
 	}
 	PLOG_HDR->start = at;
 	PLOG_HDR->size = size;
+	/*
+	 * The zone is DRAM behind a cacheable mapping. Android's own ramoops init resets the zone on the
+	 * next boot, so anything still in the cache at the moment this loader hands over is lost -- which
+	 * is why only the lines written after the final plog_flush() used to survive. A clean per line
+	 * costs some write traffic and keeps the whole log.
+	 */
+	if (c == '\n') {
+		plog_flush();
+	}
 }
 
 /* ---- framebuffer text ---- */

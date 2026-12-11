@@ -210,10 +210,18 @@ static uint64_t ufs_xnu_lba, ufs_xnu_blocks;    /* where it is, in 4 KB blocks o
 #define ANDROID_PA          PLAT_ANDROID_PA
 #define CHAIN_STUB_PA       PLAT_CHAIN_STUB_PA
 
-/* Run state, kept in DRAM across the watchdog reset (three copies: a bit may flip). */
+/* Run state. The flags live in the ramoops pmsg zone, not at MARKER_PA: that address is a
+ * firmware-reserved range on the MT6886 (/proc/iomem 23f000000-23f1fffff) and read 0 at every
+ * boot, so the rescue path never ran and XNU's log was never saved. The pmsg zone is proven to
+ * survive a reset -- the XNU boot request travels in it. */
 #define MARKER_PA           PLAT_MARKER_PA
 #define MARK_RUNNING        0x4e52584eu /* "NXRN" */
 #define MARK_DONE           0x4e44584eu /* "NXDN" */
+
+static const char run_flag[] = "ZIRCON-RUNNING";
+static const char done_flag[] = "ZIRCON-XNU-DONE";
+static int pmsg_put(const char *flag, uint32_t n);
+static int pmsg_take(const char *flag, uint32_t n);
 
 #define MH_MAGIC_64         0xfeedfacfu
 #define LC_SEGMENT_64       0x19
@@ -343,7 +351,6 @@ extern void watcher_entry(void);
 extern void boot_core_entry(void);
 extern int64_t psci_cpu_off(void);
 extern void mmu_on(uint64_t l1_table);
-extern void dcache_clean_range(uint64_t va, uint64_t len);
 extern uint64_t irq_wait(uint64_t until_ticks);
 
 /* set by the IRQ handler in start.S */
@@ -475,15 +482,28 @@ static void out_dec(uint64_t v)
 
 static void marker_set(uint32_t v)
 {
-	for (int i = 0; i < 3; i++) {
-		wr32(MARKER_PA + 64 * i, v);
+	if (v == MARK_RUNNING) {
+		pmsg_put(run_flag, sizeof(run_flag) - 1);
+	} else if (v == MARK_DONE) {
+		pmsg_put(done_flag, sizeof(done_flag) - 1);
 	}
 }
 
+/*
+ * A run that is still in progress outranks a DONE left by an earlier one: the done flag is written by
+ * xnu_returned() and by the UFS stages, and nothing removes it when the next run starts. So a stale
+ * DONE must never shadow a fresh RUNNING, or the next boot would skip the rescue and lose the log.
+ */
 static uint32_t marker_get(void)
 {
-	uint32_t a = rd32(MARKER_PA), b = rd32(MARKER_PA + 64), c = rd32(MARKER_PA + 128);
-	return (a == b || a == c) ? a : (b == c ? b : 0);
+	if (pmsg_take(run_flag, sizeof(run_flag) - 1)) {
+		(void)pmsg_take(done_flag, sizeof(done_flag) - 1);   /* an older run's; this one is what counts */
+		return MARK_RUNNING;
+	}
+	if (pmsg_take(done_flag, sizeof(done_flag) - 1)) {
+		return MARK_DONE;
+	}
+	return 0;
 }
 
 /* ---- the display ---- */
@@ -1769,13 +1789,6 @@ static void timer_probe(void)
 static uint64_t watcher_l1[512] __attribute__((aligned(4096)));
 static volatile uint64_t watcher_started __attribute__((aligned(64)));
 
-static void plog_flush(void)
-{
-	if (RAMOOPS_CONSOLE) {
-		dcache_clean_range(RAMOOPS_CONSOLE, RAMOOPS_CONSOLE_SIZE);
-	}
-	dcache_clean_range(MARKER_PA, 192);
-}
 
 /*
  * XNU never came back (no timer, a hang): with its caches visible through our own cacheable
@@ -3651,6 +3664,34 @@ static int pmsg_take(const char *flag, uint32_t n)
 	return found;
 }
 
+/* Append a flag to the zone and clean the cache, so the next loader reads it from DRAM. */
+static int pmsg_put(const char *flag, uint32_t n)
+{
+	volatile struct ramoops_hdr *h = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
+	volatile char *d = (volatile char *)(RAMOOPS_PMSG + sizeof(struct ramoops_hdr));
+	uint32_t cap = RAMOOPS_PMSG_SIZE - sizeof(struct ramoops_hdr);
+
+	if (!RAMOOPS_PMSG || RAMOOPS_PMSG_SIZE <= sizeof(struct ramoops_hdr)) {
+		return 0;
+	}
+	if (h->sig != RAMOOPS_SIG || h->size > cap) {
+		h->sig = RAMOOPS_SIG;
+		h->start = 0;
+		h->size = 0;
+	}
+	for (uint32_t k = 0; k < n; k++) {
+		d[h->start] = flag[k];
+		if (++h->start == cap) {
+			h->start = 0;
+		}
+		if (h->size < cap) {
+			h->size++;
+		}
+	}
+	dcache_clean_range(RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE);
+	return 1;
+}
+
 static int xnu_requested(void)
 {
 	return pmsg_take(boot_xnu_flag, sizeof(boot_xnu_flag) - 1);
@@ -4851,7 +4892,7 @@ static int ufs_for_xnu(void)
 
 void mtkloader_main(uint64_t dtb)
 {
-	uint32_t mark = marker_get();
+	uint32_t mark;
 
 	struct lk_facts lk;
 
@@ -4867,6 +4908,15 @@ void mtkloader_main(uint64_t dtb)
 		lk_facts_ramoops_zones(&lk, &ramoops_console, &ramoops_console_size, &ramoops_pmsg, &ramoops_pmsg_size);
 	}
 	display_find();
+	plog_reset();
+	mark = marker_get();            /* after the zones: LK's tree may move them */
+	out("marker: ");
+	out_dec(mark);
+	out(" pmsg ");
+	out_hex(ramoops_pmsg);
+	out(" console ");
+	out_hex(ramoops_console);
+	out("\n");
 	fbcon_init(fb_base, fb_pitch, 0, PLAT_FB_SCALE);
 
 	if (mark == MARK_DONE) {
@@ -4875,6 +4925,8 @@ void mtkloader_main(uint64_t dtb)
 	}
 	if (mark == MARK_RUNNING) {
 		rescue_log();
+		/* DRAM is behind the cache: clean the zone before Android's own ramoops init resets it. */
+		plog_flush();
 		dbg_delay_ms(5000);
 		chain_android();
 	}

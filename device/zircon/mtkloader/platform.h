@@ -85,10 +85,13 @@
 #define MARK_RUNNING            0x4e52584eu /* "NXRN" */
 #define MARK_DONE               0x4e44584eu /* "NXDN" */
 
-/* ---- ramoops [phone: measured 2026-12-11, stock slot A, OS3.0.303.0.WNOMIXM] ----
- * /sys/module/ramoops/parameters says mem_address=0x48090000, mem_size=0xe0000, console 0x40000,
- * pmsg 0x10000; /proc/iomem shows the block as "reserved" 48080000-4817ffff. Layout: console first,
- * then pmsg (Android's fs/pstore/ram.c order). ---- */
+/* ---- ramoops [phone: measured 2026-12-11, evidence in docs/bringup/xnu-first-run.md] ----
+ * cmdline: ramoops.mem_address=0x48090000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000
+ * ramoops.pmsg_size=0x10000, ftrace_size=0x1000. Zones: console 0x48090000.., pmsg 0x480d0000..0x480dffff
+ * (ftrace sits after pmsg on this kernel). Both are proven on the phone: the loader's console text
+ * appeared in console-ramoops-0, and a "DARWIN-REDWOOD:BOOT-XNU" line written to /dev/pmsg0 was taken
+ * by the loader and started XNU. Do not move pmsg to 0x480d1000 on the theory that ftrace comes first:
+ * that was tried and the marker was then never seen. ---- */
 #define PLAT_RAMOOPS_CONSOLE      0x48090000ULL
 #define PLAT_RAMOOPS_CONSOLE_SIZE 0x40000u
 #define PLAT_RAMOOPS_PMSG         0x480d0000ULL
