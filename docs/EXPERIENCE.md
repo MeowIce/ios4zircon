@@ -1760,3 +1760,70 @@ the files are rejected for size, for stat, or for the fixed range, and that is a
 than another guess.
 
 The goal is not met.
+
+### 15.53 The sub-cache files open fine, so preflight rejects them elsewhere
+
+Added a probe to `init` that opens the sub-cache files by the same names dyld uses:
+
+```
+cache path /System/Library/Caches/com.apple.dyld: 0 (there)
+cache path /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64: 0 (there)
+cache path /System/Cryptexes/OS: 0 (there)
+sub-cache .01: 3
+sub-cache .02: 3
+sub-cache .03: 3
+sub-cache .04: 3
+sub-cache .10: 3
+sub-cache .40: 3
+sub-cache .41: -1
+sub-cache .42: -1
+sub-cache files opened: 6 of 8 (dyld needs at least 2)
+```
+
+**Six of the eight open.** `.41` and `.42` do not exist, which is correct: those suffixes are the
+`.dylddata` / `.dyldlinkedit` companions of `.41`/`.42` that this cache does not have.
+
+So `preflightSubCacheFile`'s `openat` is **not** what rejects the files — the paths resolve. The rejection
+is in `preflightCacheFile` (`0x3a48c`), which the sub-cache preflight calls after a successful open:
+
+```asm
+3a320  add x1, sp, #8
+3a324  mov x0, x23
+3a328  bl   openat
+3a32c  cmn  w0, #1
+3a330  b.eq 0x3a354          ; failed
+3a334  mov  x3, x0
+3a338  mov  w8, #1
+3a33c  strb w8, [x19, #24]   ; "mapped" flag set
+3a340  mov  x0, x21
+3a344  mov  x1, x19
+3a348  mov  x2, x20
+3a34c  bl   preflightCacheFile      ; <- the per-file validity check
+...
+3a358  ldr  w8, [x0]
+3a35c  cmp  w8, #2           ; errno == ENOENT -> skipped silently
+3a360  b.ne 0x3a378         ; anything else -> fatal
+```
+
+### 15.54 The narrowing, stated exactly
+
+| Question | Answer, measured |
+|---|---|
+| Is the cache on the volume? | yes — OS cryptex, 3,433 files |
+| Does the path resolve? | yes — the build's symlink target is correct in `system.apfs` |
+| Does the main file read? | yes — `open: 3, read 32: dyld_v1` |
+| Do the sub-files open? | yes — 6 of 8, dyld needs 2 |
+| Does dyld call `map_and_slide_2`? | **no — zero calls** |
+| Why? | `mapSplitCacheSystemWide` branches to its give-up path, which sets path = NULL and the error to `Could not vm_allocate fixed range for dynamic config data` |
+
+Everything the cache needs is reachable, and dyld still declines. The only two candidates left are
+`preflightCacheFile`'s own validation of the opened file, and the `vm_allocate` of a fixed address range
+that the give-up path performs and that also failed. **The `vm_allocate` line is the more interesting
+one**: it is an address-space reservation of a *fixed* range, which is exactly the kind of thing a port
+with a non-standard VM layout can break, and it is independent of the cache contents.
+
+The next probe is `preflightCacheFile`'s return value per file: it says whether the file is rejected
+for its header, its size, or accepted. That is one print in dyld's path, reachable through the
+`preflightSubCacheFile` call already located at `0x3a34c`.
+
+The goal is not met.
