@@ -2659,3 +2659,40 @@ a boot argument, at each of the two early returns. It says in one boot which of 
 neither `panic` nor its string can be lost.
 
 The goal is not met. SpringBoard runs; the display is complete on the kernel side and never opened.
+
+### 15.90 A sysctl counter that user space can read, and the pitfall it walked into
+
+To get a display answer that no UART damage can hide, the driver now counts rather than prints:
+
+```c
+static int redwood_fb_client_opens;
+static int redwood_fb_client_calls;
+SYSCTL_INT(_kern, OID_AUTO, fb_client_opens, CTLFLAG_RD | CTLFLAG_LOCKED, &redwood_fb_client_opens, …);
+SYSCTL_INT(_kern, OID_AUTO, fb_client_calls, CTLFLAG_RD | CTLFLAG_LOCKED, &redwood_fb_client_calls, …);
+```
+
+incremented in `IOMobileFramebufferUserClient::start()` and in its `externalMethod()`. Read from user
+space with `sysctlbyname`, a number cannot be mangled.
+
+**Reading it from `init` was the pitfall, and it cost three boots.** `init` runs *before* launchd, so:
+
+- a read at the top of `init` is always `0` (nothing has opened the display yet) — and indeed
+  `early fb counters: opens 0 calls 0` appeared, which only proves the sysctl exists;
+- a read at the **end** of `init` never happens, because `test_dynamic()` blocks before `run_rc()`
+  (15.37) — `=== init: process` is the last thing in the log;
+- a read inside the `handover` branch never happens either, because `exec /sbin/launchd` replaces the
+  process.
+
+The right place is a **launchd job**, which is what `svc_test` is. It now prints the counters twelve
+times half a second apart, so that the value *after* backboardd and SpringBoard have been given their
+chance is recorded and repeated.
+
+### 15.91 The device had to be rescued once this session
+
+One `wait-android.sh 300` ran past its own deadline while a flash was waiting for fastboot, and the
+device sat in fastboot. It was recovered with `fastboot flash boot_a` plus `fastboot reboot`, and
+`sys.boot_completed` is 1 again. Recorded because the rule in AGENTS.md exists for exactly this: every
+flash needs its own bounded wait, and a long chain of `&&` between `adb` and `fastboot` is a device
+that can be left in the bootloader.
+
+The goal is not met.
