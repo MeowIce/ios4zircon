@@ -1827,3 +1827,50 @@ for its header, its size, or accepted. That is one print in dyld's path, reachab
 `preflightSubCacheFile` call already located at `0x3a34c`.
 
 The goal is not met.
+
+### 15.55 Every check dyld performs on the cache passes, measured
+
+Read `preflightCacheFile` (`0x3a48c`) instruction by instruction and tested each condition it applies:
+
+| dyld's check | instruction | measured from `init` |
+|---|---|---|
+| `fstat64` the file | `0x3a4e8` | succeeds |
+| `pread(fd, buf, 16384, 0)` must return **exactly 16384** | `0x3a51c`, `cmp x0,#4,lsl#12`, `b.ne` reject | **`16384-byte pread: 16384`** |
+| 16-byte magic equals `dyld_v1   arm64\0` | `0x3a52a`–`0x3a558` | **byte-for-byte equal** |
+| `.development` variant (`enable-dylibs-to-override-cache` ≤ 1023 bytes) | `0x3a1f0`–`0x3a1f8` | the trigger file is **absent**, so the plain name is used |
+| sub-cache files open | `0x3a328` `openat` | **6 of 8 open** (dyld needs 2) |
+
+```python
+expected = struct.pack("<QQ",
+    31076 | (25708<<16) | (30303<<32) | (8241<<48),
+    8224  | (29281<<16) | (13933<<32) | (52<<48))
+# b'dyld_v1   arm64\x00'  == the file's first 16 bytes
+```
+
+The main cache declares `subCacheArrayOffset = 174064`, `subCacheArrayCount = 42` (header offset
+`0x188`), and `mappingCount = 1`, `imagesCount = 0` — that last pair is normal for a **split** cache:
+the data lives in `.01` … `.42` (114 MB, 98 KB, …), which the cryptex has and which open here.
+
+### 15.56 So the decision is not in `mapSplitCacheSystemWide`
+
+Every input that function checks is correct, and it is not reached — `map_and_slide_2` is called zero
+times, and the only two `check_np` calls come first. Reading the entry:
+
+```asm
+39d14  bl   preflightMainCacheFile
+39d18  mov  x8, x0
+39d1c  mov  w0, #0
+39d20  cbz  w8, 0x39e24        ; 0 = success -> the function's normal return
+```
+
+so a return of 0 there is success, and the code continues to the sub-cache count at `0x39d24`. The
+give-up path (`0x39dd8`) is only reached from `cmp w24, #2 ; b.lo`, which needs **fewer than 2
+sub-caches** — impossible here, since the header declares 42 and 6 names open outright.
+
+**The remaining explanation is that dyld never calls `mapSplitCacheSystemWide` at all for this process.**
+The two `check_np` calls happen in the *caller*, and the caller decides the cache is unusable before
+dispatching. That decision is in `loadDyldCache`/`CacheFinder`, which is the one place not yet read
+line by line, and it is where the next probe belongs.
+
+The goal is not met. This section records a complete negative result: the cache, its path, its header,
+its magic, its 16 KB read and its sub-files are all exactly what dyld asks for, and dyld still declines.
