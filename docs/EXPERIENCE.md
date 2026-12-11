@@ -1031,3 +1031,54 @@ position it is designed for.
 | `system.apfs` on flash | `System/Volumes/Preboot` symlink and the `com.apple.dyld` link present |
 | cryptex on flash | `maxSlide` zeroed at `0xF0` of the main chunk |
 | trigger | `misc` at 1 MiB; works |
+
+### 15.21 Hoisting the dynamic test: right diagnosis, wrong order
+
+`test_dynamic()` was moved to immediately after `restore_var()`, before `test_files`,
+`test_writable` and `test_memory`, on the reasoning of section 15.19: give dyld the region before
+init has scattered its own mappings.
+
+It half-worked, and the half that worked is informative:
+
+```
+shared_region: [3(hello_dyn)] check_np(0x16f8f7b80) <- 0x180000000 0
+shared_region: [4(hello_dyn)] check_np(0x16ebe3b80) <- 0x180000000 0
+```
+
+`check_np` now answers **success** with the stock kernel — because by the time `hello_dyn` asks, the
+region is no longer empty: dyld has mapped the cache into it. And, as in section 15.17,
+**`Library not loaded: libSystem.B.dylib` does not appear anywhere in the run.**
+
+But `init` then stops right after `-- memory --`, before the 64 MB anonymous mmap completes, with 63
+checks passed and no panic. Same place as section 15.18, different cause: the 64 MB `mmap` is now
+competing with a shared region that dyld has **filled**, rather than one that was empty.
+
+So: the region must be filled for dyld, and it must not be filled when `test_memory` runs. Those two
+requirements are in the same address space, and no ordering of the existing tests satisfies both.
+
+**The shape that would:** do the dynamic test **last**, which is where it was, and make the region
+non-empty at that point without running a dynamic binary first — i.e. have `init` populate the region
+itself, or run `hello_dyn` in a child whose region is separate from init's. The second is the real
+answer: on a device each process gets its own region from `vm_map_exec`, and `init`'s memory tests and
+a child's dyld should never be looking at the same one. That they are is the actual bug, and it is in
+`vm_map_exec`/`shared_region_get`, not in the ordering of `init`'s tests.
+
+### 15.22 Where this leaves the work, honestly
+
+Three things are now established by measurement and none of them is a guess:
+
+1. **The dyld refusal is the empty shared region.** `check_np` returning `ENOMEM` stops dyld before
+   `map_and_slide`; whenever `check_np` succeeds, `Library not loaded: libSystem` never appears.
+2. **`hello_dyn` still does not run to completion**, either way. It exits as a corpse in both
+   configurations.
+3. **`init` now stops at `-- memory --`** whenever dyld has filled the region first, with no panic and
+   63 checks passed.
+
+The next step is a kernel question, not a userland one: **why do `init` and its child share one
+shared region**, when each `exec` should be given its own. `vm_map_exec` creates it per task
+(`shared_region: create(root=0, cpu=<...>, 64bit=1, pgshift=14, reslide=0, driverkit=0,
+base=0x180000000, size=0x100000000)` appears once per boot in the trace, not once per process), and
+`shared_region_get` hands the same one to every task with matching parameters. That lookup is what
+makes `init`'s memory and a child's dyld collide.
+
+`init` is back to its original order; the hoist was reverted. The kernel is stock.
