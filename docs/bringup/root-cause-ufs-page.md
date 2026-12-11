@@ -103,3 +103,44 @@ exactly what `redwood_ufs_init()` reads, and the field layout and validation rul
 | `native.ucd_offset` | ≥ 32 × 32, 128-aligned |
 | `native.ucd_size` | ≥ `1024 + 16 × (slot_buffer / 256K + 1)`, 128-aligned |
 | `native.area_size` | ≥ `ucd_offset + 32 × ucd_size` |
+
+## Resolved, measured on the phone (2026-12-11, after the rebuild)
+
+The page works. Everything above that says otherwise is superseded by these runs.
+
+```
+loader page at 0x146000000: ufs_xnusys, 2097152 blocks
+ufs: 1 partitions of the phone's storage as /dev/ufs_NAME and /dev/rufs_NAME, read only,
+     through the loader's page at 146000000 and its 24 KB buffer
+ufs: DKIOCGETBLOCKSIZE part 0 -> 4096
+ufs: first read: part 0 blkno 0 bsize 4096 len 4096 size 8589934592
+```
+
+Three things had to be right, and each was found by a run:
+
+1. **The page's address must be inside the XNU window.** `ml_io_map_unmappable()` only reaches memory the
+   kernel was given; the loader's own `lb` sat at `0x400a0000`, below `XNU_PHYS_BASE` (`0x140000000`). The
+   magic then read as garbage and `redwood_ufs_init()` returned with no message. It is now at
+   `XNU_PHYS_BASE + 0x06000000` and the buffer at `+0x06010000`.
+2. **`sizeof` must match.** The kernel's `struct loader_block` carries `native`, `loader_native` and
+   `kernel_native` after `part[]`: **11008 bytes**, with `native` at 10624. A page that stopped at `part[]`
+   was 10624 and refused by size alone. `_Static_assert`s in the loader now pin both numbers.
+3. **The request's LBA is partition-relative.** `ufs_read_mailbox()` sends `lba` counted from the partition's
+   first block; the device counts from the unit's first. Without `start_lba` added, "block 0" read the GPT
+   and APFS saw `00 00 00 00` where `NXSB` had to be, so `mount` returned `EINVAL` from
+   `apfs_vfsops.c:1046`. Fixed in `lb_answer_once()` as `start_lba + lba + off`.
+
+## Where it stands now
+
+This is the boot that works: `flashboot.apfs` (4 MB) as `md0`, `root.apfs` (4 MB) as `md1`,
+`rd=md0 root_apfs=ufs_xnusys`. User space starts and reaches the storage:
+
+```
+=== init: process 1, started as /redwood/sbin/init ===
+-- the iOS root volume on /dev/ufs_xnusys as the root --
+[ ok ] sysctl: kernel identifies itself
+```
+
+What is left is the block read returning the right bytes, and the loader answering until the kernel
+has what it needs. The kernel is on core 7 (`XNU_BOOT_CORE=7`) so that core 0 can answer
+(`lb_serve()`), which is the shape the reference uses.

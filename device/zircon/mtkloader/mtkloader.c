@@ -262,8 +262,16 @@ static int lb_answer_once(void);
 static uint64_t lb_ms(void);
 static int ufs_read10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize);
 static int lb_serve_armed;
+static volatile uint64_t *lb_live;      /* loader_live: { magic, heartbeat, ... } */
+
+/* The kernel's heartbeat, or 0 when the address is not known yet. */
+static uint64_t
+lb_heartbeat(void)
+{
+	return lb_live != NULL ? lb_live[1] : 0;
+}
 #ifndef XNU_SERVE_SECONDS
-#define XNU_SERVE_SECONDS   120
+#define XNU_SERVE_SECONDS   45
 #endif
 static uint64_t ufs_page_pa;
 #define UFS_PAGE_PA  (XNU_PHYS_BASE + 0x06000000ULL)    /* inside the XNU window, below SYSTEM_PA */
@@ -3375,10 +3383,14 @@ static void __attribute__((noreturn)) boot_core_jump(uint64_t entry_pa, uint64_t
 	 */
 	if (lb_serve_armed) {
 		lb_serve(XNU_SERVE_SECONDS);
-	} else {
-		core0_off = 1;
-		core0_off = 0x100u | ((uint64_t)psci_cpu_off() & 0xffu);   /* only if it comes back: a refusal */
+		/*
+		 * Out of time: reset into the bootloader, which brings Android up. Parking here instead
+		 * is what left the phone dark -- nothing else on the machine can recover it.
+		 */
+		reset_board();
 	}
+	core0_off = 1;
+	core0_off = 0x100u | ((uint64_t)psci_cpu_off() & 0xffu);   /* only if it comes back: a refusal */
 	for (;;) {
 		__asm__ volatile("wfe");
 	}
@@ -3498,6 +3510,8 @@ static void __attribute__((noreturn)) run_xnu(void)
 	find_syms(pi.kernel, &s);
 	xsyms = s;
 	xkernel = pi.kernel;
+	/* loader_live, through the direct map: lb_serve() reads the kernel's heartbeat there */
+	lb_live = s.live ? (volatile uint64_t *)kva_to_pa(s.live) : NULL;
 
 	/* XNU's console colors (32 bpp column) opaque. */
 	if (s.vc_colors) {
@@ -4536,7 +4550,9 @@ lb_answer_once(void)
 			blocks = (uint32_t)(UFS_BUF_SIZE / bsize);
 			bytes = blocks * bsize;
 		}
-		if (blocks == 0 || ufs_read10(p->part[part].lun, (uint32_t)(lba + off), (uint16_t)blocks, bsize)) {
+		/* the kernel's lba counts from the partition's first block; the device's does not */
+		if (blocks == 0 || ufs_read10(p->part[part].lun,
+		    (uint32_t)(p->part[part].start_lba + lba + off), (uint16_t)blocks, bsize)) {
 			out("loader: read 10 failed: lun ");
 			out_dec(p->part[part].lun);
 			out(" lba ");
@@ -4549,7 +4565,7 @@ lb_answer_once(void)
 			p->answer.failed++;
 			return 1;
 		}
-		memcpy((void *)UFS_BUF_PA, (const void *)ufs_buf, bytes);
+		memcpy((void *)(UFS_BUF_PA + off * bsize), (const void *)ufs_buf, bytes);
 		off += blocks;
 	}
 	p->answer.status = 0;
@@ -4572,14 +4588,37 @@ lb_serve(uint64_t seconds)
 	out("loader: serving the kernel's reads, transfer list running\n");
 	deadline = lb_ms() + seconds * 1000;
 
+	uint64_t last_beat = lb_heartbeat(), beat_at = lb_ms(), stalled = 0;
+
 	while (lb_ms() < deadline) {
 		if (p->loader_native.take_back != 0) {
+			out("loader: the kernel took the controller back\n");
 			break;
 		}
 		if (!lb_answer_once()) {
 			for (volatile int i = 0; i < 4000; i++) {
 			}
 		}
+		/*
+		 * The heartbeat goes up about once a second while the kernel runs. Still for three
+		 * seconds with no request to answer: it has stopped (halt, panic, or it left), and this
+		 * core is all that is left. Say so and let the caller reset into Android.
+		 */
+		if (lb_live != NULL) {
+			uint64_t beat = lb_heartbeat();
+
+			if (beat != last_beat) {
+				last_beat = beat;
+				beat_at = lb_ms();
+				stalled = 0;
+			} else if (lb_ms() - beat_at > 3000 && !lb_answer_once()) {
+				stalled = 1;
+				break;
+			}
+		}
+	}
+	if (stalled) {
+		out("loader: the kernel's heartbeat stopped, ");
 	}
 	out("loader: served ");
 	out_dec(lb_served);
