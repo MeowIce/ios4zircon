@@ -2396,3 +2396,68 @@ and "a frame is on the panel" is the drawing path, and it needs one of:
    (`userland/src/eagl.c:4038` matches it by class name), so this is a smaller change than a driver.
 
 Both are real work and neither is a guess. The goal is not met: SpringBoard runs, nothing is drawn.
+
+### 15.80 Built Mesa with panfrost, and the injection chain read in full
+
+The drawing path needs an OpenGL ES implementation, and the tree has one: `tools/mk-mesa.sh` builds
+Mesa 25.0.7 with `DRIVERS="softpipe,panfrost"` — **softpipe** is a rasterizer in plain C and
+**panfrost** is the Mali driver, which is this phone's GPU family. Built it:
+
+```
+mk-mesa.sh: Mesa 25.0.7 (softpipe,panfrost): .../libOSMesa.8.dylib, 11428852 bytes, 1296 gl* functions
+```
+
+Three host problems had to be solved first, and all three are recorded because they will bite again:
+
+1. **No `pip`, no `venv`.** `python3 -m venv` fails on this machine (`ensurepip` is not installed) and
+   `sudo apt-get` wants a password. `get-pip.py --user --break-system-packages` works, and
+   `pip install --user --break-system-packages meson ninja mako pyyaml packaging` gives the tools.
+   `mk-mesa.sh` now prefers `$HOME/.local/bin` when no venv exists.
+2. **`llvm-ar` / `llvm-ranlib` are not on PATH**, so the script fell back to `ar`/`ranlib` and the
+   archives came out without a table of contents (`ld: archive has no table of contents file`). The
+   Theos toolchain directory has both and must be **first** on PATH.
+3. The build then completes: 11.4 MB `libOSMesa.8.dylib`.
+
+Then the userland was rebuilt with `GL=1` and the image carries the drawing path:
+
+```
+lib/libredwood-gl.dylib   541864 bytes
+lib/libOSMesa.8.dylib   11428852 bytes
+```
+
+### 15.81 The injection chain, read end to end, and where it stops
+
+`init` sets `kern.exec_inject` from `/etc/inject.conf`, and the kernel turns that into
+`DYLD_INSERT_LIBRARIES` at exec time (`bsd/kern/kern_exec.c:5703`, `exec_inject_env`):
+
+- the config string is `LIBRARY NAME NAME ...`, groups separated by `;`
+- the names are compared against **`imgp->ip_ndp->ni_cnd.cn_nameptr`** — the **file name**, same
+  length, `strncmp(word, name, namelen)`
+- `/usr/libexec/backboardd` has file name `backboardd`, and the config's first word is `backboardd`,
+  so the match holds
+- the device log shows `init: library insertion: /redwood/lib/libredwood.dylib backboardd …`, so the
+  sysctl was accepted
+
+and `inject.c`'s `opengl_es()` is what decides to load `libredwood-gl.dylib`:
+
+```c
+if (access(REDWOOD_GL, R_OK) != 0) return;      /* /redwood/lib/libredwood-gl.dylib, present */
+...
+if (wanted < 0) { gpu = IOServiceGetMatchingService(…"RedwoodGPU"); … "RedwoodMali"; wanted = gpu != 0; }
+if (!wanted) { say("… CoreAnimation keeps its software renderer\n"); return; }
+```
+
+with boot-arg **`gl=1`** forcing `wanted = 1` even with no GPU. `gl=1` was added and is in the boot
+args.
+
+**And still no client:** `MiniIOFB: client start` and `MiniIOFB: client call` are both **0**, in a run
+where the driver reports `started, 3 panel thread(s)`.
+
+So the remaining unknown is narrower than it has ever been: whether `libredwood.dylib` is actually
+loaded into `backboardd` and whether `opengl_es()` returns from the `say()` above. Neither line appears
+in the log, and the UART has repeatedly eaten exactly this kind of single line (`MiniIOFB: start,` was
+lost while its successor printed). The next probe is one `IOLog`-independent write — a file in
+`/private/var` from `opengl_es()` — because a file cannot be mangled by the UART.
+
+The goal is not met: SpringBoard runs, the drawing path is built and shipped, and no frame is on the
+panel.
