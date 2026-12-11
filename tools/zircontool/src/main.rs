@@ -30,6 +30,7 @@ fn help() {
     );
 }
 
+/// The phone: --serial, else the only device adb reports, else the environment's ANDROID_SERIAL.
 fn serial(args: &[String]) -> String {
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -39,47 +40,71 @@ fn serial(args: &[String]) -> String {
             }
         }
     }
-    "zircon".into()
+    if let Ok(s) = env::var("ANDROID_SERIAL") {
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    if let Ok(out) = Command::new("adb").arg("devices").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let ids: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.len() == 1 {
+            return ids[0].to_string();
+        }
+        if ids.len() > 1 {
+            eprintln!("zircontool: several phones; pass --serial (one of: {})", ids.join(", "));
+            exit(2);
+        }
+    }
+    eprintln!("zircontool: no phone on adb; connect it or pass --serial");
+    exit(1)
 }
 
-/// dd the pstore partition out of the phone and decode it. Root is required on the phone.
+/// Read the console and pmsg zones Android exposes under /sys/fs/pstore (root adb), decode and print them.
 fn boot_log(args: &[String], panic_only: bool) {
     let s = serial(args);
-    let out = env::temp_dir().join("zircontool-pstore.bin");
-    let sh = format!("su -c 'dd if=/dev/block/by-name/pstore of=/data/local/tmp/pstore.bin'");
-    let ok = Command::new("adb")
-        .args(["-s", &s, "shell", &sh])
-        .status()
-        .map(|st| st.success())
-        .unwrap_or(false);
-    if !ok {
-        eprintln!("zircontool: adb failed; is the phone connected and rooted? (serial {s})");
-        exit(1);
-    }
-    let pull = Command::new("adb")
-        .args(["-s", &s, "pull", "/data/local/tmp/pstore.bin"])
-        .arg(&out)
-        .status();
-    if !pull.map(|st| st.success()).unwrap_or(false) {
-        eprintln!("zircontool: could not pull the pstore partition");
-        exit(1);
-    }
-    let buf = std::fs::read(&out).unwrap_or_default();
-    let text = match decode(&buf) { Ok(t) => t, Err(e) => { eprintln!("zircontool: pstore decode failed: {e:?}"); exit(1); } };
-    if text.is_empty() {
-        eprintln!("zircontool: no console text found in {}", out.display());
-        exit(1);
-    }
-    if panic_only {
-        let tail: Vec<&str> = text.lines().rev().take(200).collect();
-        for line in tail.into_iter().rev() {
-            println!("{line}");
+    let mut printed = 0usize;
+    for (file, label) in [
+        ("/sys/fs/pstore/console-ramoops-0", "console"),
+        ("/sys/fs/pstore/pmsg-ramoops-0", "pmsg"),
+    ] {
+        let out = Command::new("adb").args(["-s", &s, "exec-out", "cat", file]).output();
+        let buf = match out {
+            Ok(o) if o.status.success() => o.stdout,
+            _ => continue,
+        };
+        if buf.is_empty() {
+            continue;
         }
-    } else {
-        println!("{text}");
+        let text = decode(&buf).unwrap_or_else(|_| {
+            buf.iter().map(|b| if *b == 0 { '\n' } else { *b as char }).collect()
+        });
+        if text.trim().is_empty() {
+            continue;
+        }
+        printed += 1;
+        if panic_only {
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines.iter().rev().take(120).collect::<Vec<_>>();
+            println!("== {label} (tail) ==");
+            for line in tail.into_iter().rev() {
+                println!("{line}");
+            }
+        } else {
+            println!("== {label} ==");
+            println!("{}", text.trim_end());
+        }
+    }
+    if printed == 0 {
+        eprintln!("zircontool: no pstore text on {s} (root? the zones are root-only)");
+        exit(1);
     }
 }
-
 
 /// image pack <stock.img> <program.bin> <out.img> | image unpack <img> <out-dir>
 fn image(args: &[String]) {
