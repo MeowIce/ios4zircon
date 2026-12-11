@@ -64,3 +64,42 @@ Option 2 is the one to try first: it is a struct and a few constants, and it nee
 - The kernel: starts, and returns cleanly with its log.
 
 Only the storage handover contract is missing.
+
+## Option 2 ruled out (2026-12-11, later)
+
+`bsd/dev/redwood_ufshc.c` line 76 pins the controller:
+
+```c
+#define UFSHC_PHYS          0x1d84000ULL   /* ufshc@1d84000, "ufs_mem", in the phone's Android device tree */
+```
+
+and `ufshc_probe()` line 1154 rejects anything else:
+
+```c
+if (loader->hc_pa != UFSHC_PHYS || loader->area_pa == 0 || ...) return false;
+```
+
+zircon's UFSHC is at `0x112b0000` (`platform.h`, from the phone's own device tree). No loader page can
+satisfy that comparison: it is a compile-time constant for another SoC. The prebuilt
+`mach.development.bcm2837` in the base repository therefore boots on this phone but cannot drive its
+storage, which is consistent with every run so far.
+
+Consequence: the kernel must be rebuilt from source with `UFSHC_PHYS` set to `0x112b0000`, and the tree
+checked for other MT6768/MT6985 constants. That needs theos with the Linux cctools and the iPhoneOS16.5
+SDK (`xnu-deps/setup.sh`), not a source edit alone.
+
+The loader-side work is not wasted: `struct loader_block` ("RDWBLOCK" v3) plus `ufs_shared_pa=` is
+exactly what `redwood_ufs_init()` reads, and the field layout and validation rules are now known:
+
+| field | required value |
+|---|---|
+| `magic` | `0x4b434f4c42574452` "RDWBLOCK" |
+| `version` | 3 |
+| `size` | `sizeof(struct loader_block)` |
+| `parts` | ≤ 160 |
+| `buffer_pa` | a kernel-readable buffer, `buffer_size` bytes |
+| `native.hc_pa` | must equal the compiled `UFSHC_PHYS` (the 0x1d84000 problem) |
+| `native.slots` | must equal 32 |
+| `native.ucd_offset` | ≥ 32 × 32, 128-aligned |
+| `native.ucd_size` | ≥ `1024 + 16 × (slot_buffer / 256K + 1)`, 128-aligned |
+| `native.area_size` | ≥ `ucd_offset + 32 × ucd_size` |
