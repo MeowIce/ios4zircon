@@ -1525,3 +1525,58 @@ dyld's `mapSplitCacheSystemWide`, whose only cache-path decisions are inside
   message — inside `launchd.ios`. The check_np failure precedes every message.
 
 **The goal is not met.** `launchd` starts as pid 1 but cannot load libSystem, so there is no userland.
+
+### 15.42 Research: every port hits this, and one has solved it
+
+Searched the other ports for this exact failure. `check_np ... vm_shared_region_start_address() failed`
+after launchd starts is **the same wall on every XNU-on-Android port**:
+
+| Port | Device | State at the cache |
+|---|---|---|
+| `UniXNU-caihong` | OnePlus Pad Pro, SM8650 | archived at this wall; HFS+ image built but never booted |
+| `UniXNU-miro` | Snapdragon | open problem, cache directory reads but dyld does not map |
+| `UniXNU-Ace5` | OnePlus Ace 5, SM8650 | **reached Hello/Setup with working touch** |
+| this port | Redmi Note 13 Pro+, MT6886 | same wall |
+
+`UniXNU-caihong` states the interlock explicitly, and it is the clearest statement of the problem
+anywhere:
+
+```
+root auth -> verified block -> SystemOS cryptex mount -> dyld shared cache -> launchd
+```
+
+The patches can bypass "authentication failed" but cannot bypass the dependencies *behind* it. And:
+**iOS 16+ keeps the dyld shared cache in the SystemOS cryptex, not on the root volume.**
+
+`UniXNU-OnePlus-Ace5` (`tycykp/UniXNU-OnePlus-Ace5`, measured 2026-10-22/23) reached the goal by
+removing the interlock instead of fighting it:
+
+> 采用上游迁移基线和全量日志镜像后，用户确认已经出现 Hello／设置界面
+> (after adopting the upstream migration baseline and the full-log image, the user confirmed the
+> Hello / Setup UI appeared)
+
+and their hardware table records `User interface | Verified | Hello / Setup starts` and
+`Display and touch | Verified | Full 1264×2780 panel coverage and aligned touch in Setup; UIKit uses a
+scaled 1125×2436 canvas`.
+
+**Their root volume is HFSX, and the cache is real files on it.** `UniXNU-caihong` describes the same
+plan for itself: HFS+ has no "sealed system volume" concept, so merging OS + SystemOS into one HFS+
+volume puts the shared cache at `/System/Library/Caches/com.apple.dyld/` and **the cryptex never has to
+be mounted at all**.
+
+### 15.43 Correction to section 12
+
+Section 12 rejected an HFSX root volume on the grounds that "zero of the eight named ports use HFSX".
+That check was wrong: `UniXNU-OnePlus-Ace5` **does** use HFSX, and it is the one port that reached the
+UI. The rejection was based on a survey that missed the decisive data point.
+
+The HFSX route is not a detour. It is:
+- the only route in this family of ports that is *known to work*,
+- it makes `ignition`/`graft` unnecessary (no cryptex to graft),
+- it makes the root-auth interlock irrelevant (no sealed volume),
+- and it puts the cache exactly where the kernel's first search path already points.
+
+**This port already has the APFS reader and the system image.** The work is to build an HFSX volume
+holding the merged OS + SystemOS contents, with the cache as real files, and boot it.
+
+**The goal is not met.** `launchd` starts as pid 1 but no userland follows.
