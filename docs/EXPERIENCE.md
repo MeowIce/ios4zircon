@@ -1217,3 +1217,90 @@ DriverKit path. Both are readable in the same function.
 **Also worth noting:** `dyld[3]: PATH=/bin:/usr/bin` and the rest of `DYLD_PRINT_ENV` output *do* appear,
 so dyld honours its debug environment. Section 15.7's "dyld prints nothing" was another consequence of
 `DYLD_SHARED_REGION=private`, not of restriction.
+
+### 15.29 `ignition_level=1` makes no difference
+
+The loader was rebuilt with `ignition_level=1` added to its boot arguments and the run confirmed it:
+
+```
+boot-args: debug=0x8 serial=3 rd=md0 root_apfs=ufs_xnusys cpus=1 ignition_level=1
+           loader_return_after=0 ufs_lun=2 ufs_lba=60379128 ufs_blocks=2097152 ufs_shared_pa=5469372416
+
+hello_dyn[5] leaves with reason namespace 6 code 0x1:
+    Library not loaded: /usr/lib/libSystem.B.dylib
+```
+
+Identical to the run without it. And **no `ignition` output at all** — no `ignition disabled`, no
+`libignition: ...`, no `ignition sequence complete`. dyld parses the argument (the gate at `0x607a8`
+stores a non-zero level when it is present) and then produces no message from the ignition path
+either way.
+
+### 15.30 The ignition code, read from the binary
+
+`dyld::CacheFinder::CacheFinder` at `0x17b94`:
+
+```asm
+17b94  bl  ignite
+17b98  cbz w0, 0x17be0          ; ignite() == 0 -> skip
+17ba4  ldr w8, [x20, #144]
+17ba8  cmp w8, #1
+17bac  b.ne 0x17c00
+17bb8  bl  console               ; the "ignition disabled" message when it did not run
+```
+
+and `_arguments_init` at `0x607a8`:
+
+```asm
+607a8  adrp/add  x1 = "ignition_level"
+607b4  bl  dyld_parse_boot_arg_int
+607b8  cbz w0, 0x607c8          ; absent -> level stays 0
+607c0  adrp x9, #163840
+607c4  str x8, [x9, #280]       ; present -> store the level
+```
+
+`graft_select_fire` at `0x5e748` is the function that actually grafts, and its strings, decoded by
+pairing `adrp`/`add` over the function body, are:
+
+```
+libignition: %d: %12s: cryptex graft point not present; not using fallback
+libignition: %d: %12s: dylib cache directory present; not overriding
+no dylib cache directory
+libignition: %d: %12s: failed to stat dylib cache directory: %d
+dylib cache path not a directory
+libignition: %d: %12s: not forcing root fallback
+```
+
+**None of these appear in any run.** `graft_select_fire` is reached only through a function pointer
+(no direct `bl` from anywhere in `__text`), and nothing prints, so it is never entered.
+
+### 15.31 Where this converges with `UniXNU-caihong`
+
+`Axiang-dev/UniXNU-caihong` (section 14.4) documented the identical wall and the reason it cannot be
+worked around in userland:
+
+> the blob sysctl belongs to the img4 interface, which is registered by iBoot/AMFI through
+> `img4_interface_register()`. `img4if` is NULL in this port and nothing in-kernel can supply a real
+> blob.
+
+YukinoXNU reached the same conclusion from the other side (`004adda`): with `ignition_level` **absent**
+dyld skips ignition entirely, and that was their fix — because their root volume had a full
+`/System/Library/Caches/com.apple.dyld/` of **real files** on HFSX, so skipping ignition was harmless.
+Their disassembly note says it plainly: "argument ABSENT → skip ignition".
+
+This port has the cache **inside a cryptex**, which is what ignition exists to graft. Skipping ignition
+leaves nothing; enabling it asks for an img4 blob that does not exist. Both routes dead-end, which is
+consistent with every measurement in this section.
+
+### 15.32 The two ways out, stated plainly
+
+1. **Put the cache on the root volume as real files** — the HFSX route of section 12, which three
+   external ports use and which makes ignition unnecessary. Costs the 264 GB `userdata` partition.
+2. **Supply a working img4 interface** so `security.mac.img4.ignition_blob` returns something, so
+   `ignite()` can graft the cryptex. That is kernel work against a subsystem this port does not have.
+
+There is no third option that this port can reach: the cache is in a cryptex, the cryptex needs
+ignition, and ignition needs img4.
+
+**The goal is not met.** `launchd` has never run on this port. What works is measured and documented:
+XNU boots from flash, mounts the iOS 16.7.16 root, grafts both cryptexes as block devices, runs 73 of
+75 userland checks, and fails only on the dynamically linked binary.
