@@ -1117,3 +1117,45 @@ error) while 15.21's does not.
 
 **Rule taken from this:** check the `Darwin Kernel Version` timestamp against the build's mtime before
 believing any result. A reverted source is not a reverted binary.
+
+### 15.24 The hoist, measured properly: it changes nothing
+
+With the **verified stock kernel** (`Fri Dec 11 23:51:32`) and `test_dynamic()` hoisted to right after
+`restore_var()`:
+
+```
+shared_region: [3(hello_dyn)] check_np(0x16f04fb80) vm_shared_region_start_address() failed
+shared_region: [3(hello_dyn)] check_np(0x16f04fb80) <- 0x0 12
+hello_dyn[3] leaves with reason namespace 6 code 0x1:
+    Library not loaded: /usr/lib/libSystem.B.dylib
+```
+
+Identical to the un-hoisted baseline except for the pid. So the ordering of `init`'s tests has **no
+effect**: the region is empty when the first dynamic exec happens either way, and dyld refuses either
+way. Section 15.21's "the hoist works for dyld" was entirely the patched kernel.
+
+The hoist was reverted.
+
+### 15.25 What is actually true after this turn
+
+| Claim | Status | Evidence |
+|---|---|---|
+| dyld refuses because `check_np` returns `ENOMEM` | **true** | 18 `check_np` lines, all `<- 0x0 12` |
+| making `check_np` answer with the base removes the libSystem error | **true** | 15.17, measured on the patched kernel |
+| that one-liner breaks `init`'s 64 MB anonymous `mmap` | **true** | 15.18, run stops after `-- memory --` |
+| reordering `init`'s tests helps | **false** | 15.24, identical outcome |
+| the region is shared between `init` and its children by design | **true** | `vm_shared_region_lookup` matches on `sr_root_dir`, root `/` for both |
+| `pmap_trim` keeps `mmap` out of a *mapped* region | **true** | `vm_shared_region_map_file_final` calls it after a successful map |
+
+The two true statements about `check_np` are the whole problem: it must answer *truthfully* for an
+empty region (which is `KERN_INVALID_ADDRESS`, or dyld gets a region with nothing in it and crashes
+anyway), while dyld needs a *usable* region to proceed.
+
+The only honest way through is to make the region **non-empty before the first dynamic exec**, without
+making `mmap` land in it. That means `init` itself must map the cache — call
+`shared_region_map_and_slide_2_np` with the same arguments dyld would — before any dynamic binary
+runs. Then `check_np` answers with a real, already-mapped base, dyld reuses it, `pmap_trim` has run, and
+`init`'s own `mmap` cannot collide.
+
+That is a userland change in `init`, not a kernel change: populate the region the way `launchd` does on
+a device, which is exactly the role this port has given to `init`.
