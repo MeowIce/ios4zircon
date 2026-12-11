@@ -1053,6 +1053,43 @@ static void save_log(const struct span *sp, int nsp)
 	}
 	plog_putc('\n');
 	fbc.base = fb;
+
+	/* Mirror the last lines into the pmsg zone as well: Android's ramoops init resets the console zone
+	 * on every boot, so a log that lives only there is lost, while pmsg is what XNU-RET proved durable. */
+	if (RAMOOPS_PMSG && RAMOOPS_PMSG_SIZE > sizeof(struct ramoops_hdr)) {
+		uint32_t keep = RAMOOPS_PMSG_SIZE > 4096 ? 4096 : RAMOOPS_PMSG_SIZE / 2;
+		uint32_t size = PLOG_HDR->size, start = PLOG_HDR->start;
+		char mirror[4096];
+		uint32_t got = size < keep ? size : keep;
+		uint32_t from = (start + PLOG_CAP - got) % PLOG_CAP;
+		volatile struct ramoops_hdr *ph = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
+		volatile char *pd = (volatile char *)(RAMOOPS_PMSG + sizeof(struct ramoops_hdr));
+		uint32_t pcap = RAMOOPS_PMSG_SIZE - sizeof(struct ramoops_hdr);
+		uint32_t at2 = 0;
+
+		if (ph->sig != RAMOOPS_SIG || ph->size > pcap) {
+			ph->sig = RAMOOPS_SIG;
+			ph->start = 0;
+			ph->size = 0;
+		}
+		if (pcap > 0) {
+			at2 = ph->start;
+		}
+		for (uint32_t k = 0; k < got; k++) {
+			mirror[k] = PLOG_DATA[(from + k) % PLOG_CAP];
+		}
+		(void)mirror;
+		for (uint32_t k = 0; k < got; k++) {
+			if (pcap == 0) break;
+			pd[at2] = mirror[k];
+			if (++at2 == pcap) at2 = 0;
+			if (ph->size < pcap) ph->size++;
+		}
+		if (pcap) {
+			ph->start = at2;
+		}
+		dcache_clean_range(RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE);
+	}
 }
 
 /*
