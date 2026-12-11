@@ -1874,3 +1874,66 @@ line by line, and it is where the next probe belongs.
 
 The goal is not met. This section records a complete negative result: the cache, its path, its header,
 its magic, its 16 KB read and its sub-files are all exactly what dyld asks for, and dyld still declines.
+
+### 15.57 The dispatch chain, read end to end
+
+`loadDyldCache` (`0x11350`) is where the choice is made, and it is only four instructions wide:
+
+```asm
+1136c  ldrb w8, [x0, #4]
+11370  cbz  w8, 0x11388          ; options flag clear
+11374  ...                       ; flag set -> tail-call mapSplitCachePrivate
+11388  bl   reuseExistingCache   ; the path this port takes
+11394  cbz  w0, 0x113b0          ; reuse failed -> fall through
+113b0  ...
+113c0  b    mapSplitCacheSystemWide
+```
+
+The flag at `[options+4]` is the one `DYLD_SHARED_REGION=private` sets; it is clear here, so dyld takes
+`reuseExistingCache`. Reading that (`0x39b14`):
+
+```asm
+39b48  add  x0, sp, #16
+39b4c  bl   __shared_region_check_np      ; <- the two calls the probe saw
+39b50  cbz  w0, 0x39b5c
+39b54  mov  w0, #0                        ; check_np failed -> return 0
+39b58  b    0x39c48
+39b5c  ldr  x19, [sp, #16]                ; the region's base address
+39b60  adrp/add x1 = <string>
+39b68  mov  x0, x19
+39b6c  bl   strcmp                        ; compare the cache magic at that address
+39b70  cbz  w0, 0x39b88                   ; matches -> reuse it
+```
+
+**So `reuseExistingCache` calls `check_np`, and when `check_np` fails it returns 0 immediately** — it
+never even reaches the `strcmp` that would recognise a cache. That is the two `check_np` calls in the
+log, and it is why `mapSplitCacheSystemWide` runs next.
+
+### 15.58 The whole picture, in one place
+
+```
+XNU boots, xnusys mounts, cryptexes graft                          WORKING
+init hands process 1 to /sbin/launchd (execve keeps the pid)       WORKING
+launchd.ios runs as pid 1, libignition completes                   WORKING
+dyld: loadDyldCache -> flag clear -> reuseExistingCache            WORKING
+      reuseExistingCache -> check_np -> ENOMEM -> return 0         FAILS
+dyld: -> mapSplitCacheSystemWide                                   reached
+      -> preflightMainCacheFile: ALL CHECKS PASS (15.55)           PASSES
+      -> gives up: path = NULL, error = "Could not vm_allocate
+         fixed range for dynamic config data"                      FAILS
+so no cache is mapped, the region stays empty, dyld declines
+```
+
+**The one primitive that ties the two failures together is `vm_allocate`.** `check_np` fails because the
+region is empty, and the give-up path fails on a `vm_allocate` (`VM_FLAGS_ANYWHERE`, `w3 = 1` at
+`0x39e08`) that dyld needs *before* it can map. A port whose VM map cannot satisfy that allocation
+produces exactly this pair of symptoms, and it is consistent with every measurement in 15.39-15.57:
+the cache is perfect and dyld still cannot use it.
+
+That makes the next step a kernel one, and a specific one: **why does `vm_allocate` of a modest
+anonymous range fail in a process that has just exec'd at pid 1?** The probe belongs in
+`vm_allocate_named_entry`/`vm_map_enter`'s failure path with the requested size printed, and the answer
+decides whether this is an address-space limit, a map-full condition, or a port-specific VM layout
+problem.
+
+The goal is not met.
