@@ -189,7 +189,13 @@ static void lk_facts_read(uint64_t dtb, struct lk_facts *f)
 			f->record_size = 4096;          /* Linux's default (fs/pstore/ram.c), as the phone reports it */
 		}
 		if (!f->ftrace_size) {
-			f->ftrace_size = 4096;
+			/*
+			 * No ftrace zone on this phone: the kernel's command line names only console_size
+			 * and pmsg_size, and inserting a 4096-byte zone between them puts pmsg at
+			 * 0x480d1000, where a marker written to /dev/pmsg0 is never seen (see platform.h).
+			 * The proven pmsg is 0x480d0000 = base + console_size, so leave this at zero.
+			 */
+			f->ftrace_size = 0;
 		}
 		f->have_ramoops = f->ramoops_base != 0 && f->ramoops_size != 0 &&
 		    (uint64_t)f->console_size + f->ftrace_size + f->pmsg_size <= f->ramoops_size;

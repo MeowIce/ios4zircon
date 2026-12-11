@@ -92,12 +92,13 @@
 #define MARK_DONE               0x4e44584eu /* "NXDN" */
 
 /* ---- ramoops [phone: measured 2026-12-11, evidence in docs/bringup/xnu-first-run.md] ----
- * cmdline: ramoops.mem_address=0x48090000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000
- * ramoops.pmsg_size=0x10000, ftrace_size=0x1000. Zones: console 0x48090000.., pmsg 0x480d0000..0x480dffff
- * (ftrace sits after pmsg on this kernel). Both are proven on the phone: the loader's console text
- * appeared in console-ramoops-0, and a "DARWIN-REDWOOD:BOOT-XNU" line written to /dev/pmsg0 was taken
- * by the loader and started XNU. Do not move pmsg to 0x480d1000 on the theory that ftrace comes first:
- * that was tried and the marker was then never seen. ---- */
+ * cmdline: ramoops.mem_address=0x48090000 mem_size=0xe0000 console_size=0x40000 pmsg_size=0x10000.
+ * The constants below are only the fallback for when LK's tree cannot be read. The real zones are
+ * walked by lk_facts_ramoops_zones() as Linux's ramoops_probe() lays them out, which on this phone
+ * is the dump records over 0x90000 first, console at 0x48120000 (0x40000), pmsg at 0x48160000
+ * (0x10000) -- the addresses the loader prints as "marker: ... pmsg 0x48160000 console 0x4811f000",
+ * and the ones a marker written to /dev/pmsg0 has been proven to reach. Do not "correct" these to
+ * those: they are a different path. ---- */
 #define PLAT_RAMOOPS_CONSOLE      0x48090000ULL
 #define PLAT_RAMOOPS_CONSOLE_SIZE 0x40000u
 #define PLAT_RAMOOPS_PMSG         0x480d0000ULL

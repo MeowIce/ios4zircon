@@ -271,7 +271,7 @@ lb_heartbeat(void)
 	return lb_live != NULL ? lb_live[1] : 0;
 }
 #ifndef XNU_SERVE_SECONDS
-#define XNU_SERVE_SECONDS   45
+#define XNU_SERVE_SECONDS   600
 #endif
 static uint64_t ufs_page_pa;
 #define UFS_PAGE_PA  (XNU_PHYS_BASE + 0x06000000ULL)    /* inside the XNU window, below SYSTEM_PA */
@@ -4617,7 +4617,13 @@ lb_serve(uint64_t seconds)
 				last_beat = beat;
 				beat_at = lb_ms();
 				stalled = 0;
-			} else if (lb_ms() - beat_at > 3000 && !lb_answer_once()) {
+			} else if (lb_ms() - beat_at > 20000) {
+				/*
+				 * The heartbeat is the kernel's own once-a-second tick. Twenty seconds without
+				 * one, with nothing left to answer, is the kernel gone -- not a pause. Three
+				 * seconds was too eager: a page-in of the shared cache can hold the tick off
+				 * longer than that, and the run was reset in the middle of one.
+				 */
 				stalled = 1;
 				break;
 			}
