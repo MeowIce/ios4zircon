@@ -2604,3 +2604,58 @@ load libSystem" to "SpringBoard is running": **two dyld cache files packed as ze
 
 **The goal is not met.** The userland runs and nothing is drawn, and the gap is one thing: no process
 opens the display the kernel publishes.
+
+### 15.88 The un-manglable answer: no client, definitively
+
+The console drops lines, so "no line" could not be told from "no event" (15.86). A **panic is one fixed
+string in a region the UART cannot damage**, and its answer is binary. Added a gated one-shot:
+
+```c
+IOMobileFramebufferUserClient::start(IOService * provider)
+{
+        if (PE_parse_boot_argn("fbpanic", NULL, 0)) {
+                panic("REDWOOD-FB-CLIENT-OPENED");
+        }
+        ...
+```
+
+Booted with `fbpanic=1`. Verified the probe was armed — the boot line reads
+`… ignition_level=0 gl=1 fbpanic=1 loade…` and `fbpanic` appears twice in the run. And then:
+
+| looked for | count |
+|---|---|
+| `REDWOOD-FB-CLIENT-OPENED` (panic) | **0** |
+| `SpringBoard` | 17 |
+| `panic` (any) | 3 — the word in boot-args and a config key, no panic from this probe |
+
+**So no process opens the display, and that is now measured rather than inferred.** Every earlier "0
+client start" line was consistent with this; this proves it.
+
+### 15.89 Where the chain actually stops
+
+With the display side now proven complete on the kernel's half, the gap is inside `backboardd`'s use
+of `/redwood/lib/libredwood.dylib`. The library's own entry point is a constructor:
+
+```c
+__attribute__((constructor)) static void redwood_init(void)
+{
+        const char *name = getprogname();
+        size_t length = 0;
+        const void *cache = _dyld_get_shared_cache_range(&length);
+
+        if (name == NULL || cache == NULL) {
+                return;                     /* <-- a silent early return */
+        }
+        slide = (uintptr_t)cache - CACHE_BASE;
+        if (strcmp(name, "backboardd") == 0) { … opengl_es(); … }
+```
+
+Two silent exits before anything backboardd-specific happens: `getprogname()` and
+`_dyld_get_shared_cache_range()`. Neither logs. And the console cannot be relied on to show whether
+the constructor ran at all.
+
+The next probe is the same trick as this one, on the library side: `panic("REDWOOD-INIT-<name>")` behind
+a boot argument, at each of the two early returns. It says in one boot which of the two is taken, and
+neither `panic` nor its string can be lost.
+
+The goal is not met. SpringBoard runs; the display is complete on the kernel side and never opened.
