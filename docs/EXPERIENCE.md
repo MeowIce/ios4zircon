@@ -3324,3 +3324,49 @@ inside backboardd would settle it in one boot.
 **The goal is not met.** SpringBoard runs; the display driver runs with three presenter threads at the
 correct geometry; and the library that would draw into it is never loaded, for a reason that is now
 provably *not* on the kernel side of the boundary.
+
+### 15.121 The library is reachable from a launchd process: stat=0, 118736 bytes
+
+Point 3 of 15.120 tested directly — a `stat("/redwood/lib/libredwood.dylib")` from `svc_test`, which
+runs as a launchd job exactly as backboardd does:
+
+```
+svc_test redwood lib: stat=0 errno=0 size=118736
+```
+
+(`od` of the raw line; the console mangled one character per word but the numbers are intact.)
+
+So the path resolves, the bind mount is visible to a `posix_spawn`ed task, and the file is the same
+118,736 bytes that `root.apfs` holds. Nothing on the filesystem side is in the way either.
+
+### 15.122 Every candidate is now closed except dyld's own code
+
+The table is complete, and each row is a measurement, not a deduction:
+
+| link | result |
+|---|---|
+| config reaches the kernel | 288 B, first byte `/` |
+| `exec_inject_env` matches backboardd | `SEEN:backboardd` |
+| variable built | correct name and path |
+| `exec_add_user_string` | `ADD0:backboardd` |
+| survives into the final environment | `ENV1:backboardd` |
+| the value itself | `DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood.dylib` |
+| dyld runs in backboardd | `check_np [7(backBoardd)]` |
+| not `CS_RESTRICT` | cleared; no change |
+| library validation | disabled tree-wide (`cs_require_lv` returns 0) |
+| library reachable from a launchd task | `stat=0`, 118,736 B |
+| **library loaded into backboardd** | **never** |
+
+There is no remaining kernel, filesystem, or naming explanation. What is left is inside dyld: this port
+runs the **cache-resident** dyld (`/usr/lib/dyld` is a 22 KB stub; the code is in the shared cache), and
+that dyld builds its `ProcessConfig` from the exec parameters the kernel passes rather than only from
+`envp` for some variables.
+
+The next probe is therefore on the dyld side, and it must not depend on the console: `libredwood.dylib`
+already can write `kern.fb_diag`, but only once loaded. A **second** small library that the config names
+for backboardd *alongside* `libredwood.dylib` — one whose only job is to write a tag and exit — tells
+whether **any** injected library loads, which separates "dyld refuses all insertions here" from "dyld
+refuses this one library for a reason of its own".
+
+**The goal is not met.** SpringBoard runs; the display driver runs; the kernel hands backboardd exactly
+the right environment; the library is present and reachable; and dyld does not load it.
