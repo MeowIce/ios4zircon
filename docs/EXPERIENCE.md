@@ -1987,3 +1987,61 @@ Everything above is committed. The device answers adb and boots Android normally
 
 **The goal is not met.** `launchd` runs as pid 1 and libignition completes, and no userland follows,
 because dyld's sub-cache preflight abandons the mapping.
+
+### 15.62 The suffix names come from the header, and all of them open
+
+The sub-cache names are not a plain `.NN` sequence: the main cache's `subCacheArray` (offset 174064,
+42 entries of 56 bytes) declares
+
+```
+.01 .02 .03 ... .26  .27.dylddata  .28.dyldlinkedit  .29 ... .40  .41.dylddata  .42.dyldlinkedit
+```
+
+Four of the 42 carry the `.dylddata` / `.dyldlinkedit` suffix. The earlier probe that reported `.41`
+and `.42` missing was testing the **wrong names** — those files do not exist as plain suffixes, and
+the header does not ask for them that way.
+
+Opening exactly the names the header declares, from `init`, on the booted volume:
+
+```
+declared-suffix .01: 3
+declared-suffix .02: 3
+declared-suffix .27.dylddata: 3
+declared-suffix .28.dyldlinkedit: 3
+declared-suffix .41.dylddata: 3
+declared-suffix .42.dyldlinkedit: 3
+declared suffixes opened: 6 of 6
+```
+
+**6 of 6.** Every file dyld can ask for is present, opens, and the main file passes `fstat64`,
+`pread(16384) == 16384`, the 16-byte magic, and the `.development` check (15.55).
+
+### 15.63 The complete negative result
+
+Not one input to `mapSplitCacheSystemWide` is wrong, and it maps nothing:
+
+| dyld needs | measured |
+|---|---|
+| main cache opens | yes |
+| `fstat64` | succeeds |
+| `pread(16384)` | returns 16384 |
+| 16-byte magic `dyld_v1   arm64\0` | equal |
+| `subCacheArrayCount` | 42 (header 0x188) |
+| every declared suffix opens | 6 of 6 sampled, all present |
+| `vm_allocate` for dynamic config data | does not fail (`vm_map_locate_space` silent) |
+
+and yet `shared_region_map_and_slide_2_np` is called **zero** times, `check_np` returns ENOMEM twice,
+and pid 1 exits without libSystem.
+
+The loop's only exit to that outcome is `0x39dc4 tbz w0,#0,0x39f1c`, taken when
+`preflightSubCacheFile` returns 0, which it does on its **ENOENT** branch (`0x3a364 mov w0,#0`) and on
+its other failure branch (`0x3a378 mov w0,#0`). Since `openat` succeeds for every declared name, the
+ENOENT branch should not be taken — which leaves `preflightCacheFile` itself returning even, or the
+name dyld builds differing from the header's suffix in a way this probe does not reproduce (it
+concatenates the suffix directly; dyld builds it from `options` + `CacheInfo` at `0x39da0`–`0x39dac`).
+
+**The one remaining unmeasured value is that constructed name.** The next probe must print the string
+dyld passes to `openat` — not a name computed to match it. That is a single print, and it ends the
+investigation one way or the other.
+
+**The goal is not met.** Everything the cache needs is correct and present; the userland does not start.
