@@ -1639,3 +1639,67 @@ So the HFSX route needs, in order:
 3. the loader pointed at it instead of the APFS root.
 
 **The goal is not met.** `launchd` runs as pid 1 and libignition completes; no userland follows.
+
+### 15.47 The syscall dyld actually uses, and the probe in the wrong place
+
+Two syscalls, and I had been watching only one:
+
+| syscall | function | line |
+|---|---|---|
+| 536 `shared_region_map_and_slide_2_np` | `shared_region_map_and_slide_2_np` | `vm_unix.c:2877` |
+| — (internal) | `_shared_region_map_and_slide` | `vm_unix.c:2696` |
+
+`shared_region_map_and_slide_2_np` copies the arguments in, applies the slide, and only then calls
+`_shared_region_map_and_slide` at **`vm_unix.c:2992`**. The root-dir probe added in 15.40 sits inside
+`_shared_region_map_and_slide`, so it prints only if the syscall gets that far. It never printed —
+which means either dyld never issued 536, or the 2_np wrapper returned before reaching the call.
+
+### 15.48 The probe that settles it
+
+`shared_region_check_np` (`vm_unix.c:2066`) is the other half of dyld's protocol, and it has a branch
+that matters:
+
+```c
+if (uap->start_address == 0) {
+        /* unmap it first */
+        vm_shared_region_remove(task, shared_region);
+        vm_shared_region_set(task, NULL);
+}
+```
+
+**A `check_np` call with a NULL start_address tears the region down.** The failure line this port sees
+(`check_np(0x16fb87b80) ... start_address() failed`) has a non-zero argument, so it is the *check*
+branch, not the teardown one. The next experiment is a print in `check_np` that shows
+`uap->start_address` and whether the region was found, so the protocol order dyld uses is visible
+instead of inferred.
+
+### 15.49 What was tried this turn, and the result of each
+
+| Experiment | Boot arguments | Result |
+|---|---|---|
+| ignition enabled, pid 1 dynamic | `ignition_level=1 ignition_force_dylib_root=1 handover=1` | libignition completes; `check_np` still fails |
+| ignition disabled, dyld maps itself | `ignition_level=0 handover=1` | identical; `map_and_slide` never reached |
+| link `/private/preboot/System/Library/Caches` to the cryptex | + symlink in `init` | `[FAIL]`: `/private/preboot` is read-only RAM |
+| mount the OS cryptex at `/private/preboot/System` | + second mount | `[FAIL]`: same reason, mount over a path in a read-only volume |
+| run the checks instead of handing over | no `handover` | `open ...: 3, read 32: dyld_v1` — **the cache is readable from init** |
+
+That last row is the important one and it has been true all along:
+`/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64` reads `dyld_v1` from `init`, and the
+build's own symlink target (`/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`) is
+correct in the booted `system.apfs`. So the file is reachable *and* the path is right, and dyld still
+declines it.
+
+### 15.50 Where the remaining work is, without guessing
+
+The three candidate mechanisms, each with the one probe that distinguishes it:
+
+1. **dyld never issues 536.** Probe `shared_region_map_and_slide_2_np` entry; if silent, the decision is
+   inside dyld's `mapSplitCacheSystemWide`/`mapSplitCachePrivate` choice and belongs in dyld, not the
+   kernel.
+2. **dyld issues 536 and the 2_np wrapper returns early** (files_count 0, or copyin fails). Probe the
+   wrapper's exit and `kr`.
+3. **dyld reaches `_shared_region_map_and_slide` and gets EPERM from the root-dir check.** The existing
+   probe covers this; it has never fired.
+
+The goal is not met. `launchd` runs as pid 1, libignition completes, the cache is readable at the
+correct path, and no userland follows.
