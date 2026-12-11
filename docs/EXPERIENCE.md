@@ -2095,3 +2095,37 @@ mkapfs.macos_compressed_content(...42.dyldlinkedit) -> 334102528 bytes, b'dyld_v
 ```
 
 The goal is not met yet — this is the defect, and the images have to be rebuilt and booted.
+
+### 15.66 THE FIX WORKS: dyld maps the cache and launchd runs services
+
+Rebuilt the OS cryptex with the two decompression fixes and booted it. The result is a different
+machine:
+
+```
+redwood: map_and_slide [1(launchd.ios)] ...
+dyld[1]: Using mapping in dyld cache for /usr/lib/libSystem.B.dylib
+dyld[1]: Using mapping in dyld cache for /usr/lib/system/libdispatch.dylib
+dyld[1]: Using mapping in dyld cache for /usr/lib/system/libdyld.dylib
+dyld[1]: Using mapping in dyld cache for /usr/lib/system/libsystem_kernel.dylib
+...
+```
+
+**56 `Using mapping in dyld cache` lines**, and `check_np ... vm_shared_region_start_address() failed`
+fell from every process to **one**. libSystem loads from the cache.
+
+And launchd is doing its actual job:
+
+```
+com.apple.xpc.launchd: Successfully spawned runningboardd[3] because speculative
+com.apple.xpc.launchd: Successfully spawned fseventsd[16] because speculative
+com.apple.xpc.launchd: Successfully spawned distnoted[11] because speculative
+com.apple.xpc.launchd: service state: running
+```
+
+`runningboardd` is the process that starts `backboardd` and the UI, and it is being spawned by
+launchd itself. That is the userland this port has never had.
+
+**The defect was two cache files packed as zero bytes** (15.64), and the two fixes (15.65) are what
+changed it. Nothing in the kernel was wrong.
+
+The goal is not met yet: the log stops before anything draws.
