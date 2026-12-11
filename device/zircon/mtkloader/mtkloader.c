@@ -1030,8 +1030,18 @@ static void save_log(const struct span *sp, int nsp)
 	for (int i = 0; i < nsp; i++) {
 		total += sp[i].n;
 	}
-	room = PLOG_CAP - PLOG_HDR->size;
+	/*
+	 * A kernel log replaces whatever the zone held, so the copy is sized by the zone, not by the
+	 * space left after the old contents: with PLOG_CAP - size, a half-full zone made head and tail
+	 * zero and a 26 KB kernel log printed its header and then nothing at all.
+	 */
+	room = PLOG_CAP;
 	room = room > 1024 ? room - 1024 : 0;
+	if (PLOG_HDR->sig != RAMOOPS_SIG || PLOG_HDR->start >= PLOG_CAP || PLOG_HDR->size > PLOG_CAP) {
+		PLOG_HDR->sig = RAMOOPS_SIG;
+		PLOG_HDR->start = 0;
+		PLOG_HDR->size = 0;
+	}
 	head = total <= room ? total : room / 4;
 	tail = total <= room ? 0 : room - head;
 	skip_to = total - tail;
@@ -5037,7 +5047,8 @@ void mtkloader_main(uint64_t dtb)
 		lk_facts_ramoops_zones(&lk, &ramoops_console, &ramoops_console_size, &ramoops_pmsg, &ramoops_pmsg_size);
 	}
 	display_find();
-	plog_reset();
+	/* NOT plog_reset() here: the zone holds the XNU log the last run saved, which is what this
+	 * boot is here to read. It is overwritten when a new log is saved, not before. */
 	mark = marker_get();            /* after the zones: LK's tree may move them */
 	out("marker: ");
 	out_dec(mark);
