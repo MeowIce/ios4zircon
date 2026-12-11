@@ -567,3 +567,181 @@ routine and the APFS driver talks to a normal device.
 3. Re-run the dynamic-linking check. If `libSystem` resolves there, the mailbox was the problem.
 4. Then display, reading `docs/display-a32.md`: the panel needs a kick per frame, not one, and the
    first kick shows the Apple logo and freezes — the symptom `YukinoXNU` also hit.
+
+---
+
+## 14. Sources consulted
+
+All of these were read on 2026-12-11. Every claim in this journal that comes from outside this
+repository is traceable to one of them.
+
+### 14.1 The port registry and its entries
+
+| Source | What it gave |
+|---|---|
+| `https://hakios-developers.com/#/port/` | the registry: 10 ports, 3 MediaTek, all at home screen |
+| `https://hakios-developers.com/feed.xml` | per-port chip / Darwin version / state |
+| `https://hakios-developers.com/#/port/xaga` | Dimensity 8100, Darwin 22.5.0 (20F66 / iOS 16.5), home screen |
+| `https://hakios-developers.com/#/port/kingkong9` | Helio G99, Darwin 22.5.0, home screen |
+| `https://hakios-developers.com/#/port/beryllium` · `tulip` · `lynx-2` · `curtana-2` · `vince` · `a52q` · `shennong-2` · `sunfish` | the Qualcomm set, for the Darwin version range |
+
+### 14.2 The port repositories (named by the owner)
+
+| Repository | Device / SoC | Read for |
+|---|---|---|
+| `Xia-s-Projekt/hakios-x6739` | Redmi K30 Ultra, MT6893, **UFS** | home screen on MediaTek + UFS; `docs/ios-firmware.md` shows the IPSW pieces (rootfs + **OS cryptex = the dyld cache** + App cryptex), which is what this port already has |
+| `timuryung/hakios-kingkong9` | CUBOT KINGKONG 9, MT6789 | "**loads APFS images through UFS**", slot A, bounded run, returns to Android |
+| `YuriRinkashime/hakios-rodin` | POCO X7 Pro, MT6899 | Darwin 27.2 on MediaTek, dual-boot layout |
+| `Luminous418/hakios-a32` | Galaxy A32 4G, MT6769T, eMMC | **the closest shape to this port**: `xnusys` carved from the tail of `userdata`, 4 GiB, read off eMMC with `emmc_root=1`; also `docs/display-a32.md` — the panel needs a kick per frame, and the first kick shows the Apple logo then freezes |
+| `david7xw/hakios-a22` | — | README returned 404 at the time of checking |
+| `lizi600jin/hakios-xaga` | Redmi Note 11T Pro, MT6895 | Darwin 22.5.0 / iOS 16.5 userland on MediaTek |
+| `Yousef13710/IOS-for-Merlinx` | — | listed; not fetched in this pass |
+| `SergShast2010/hackios-ruby` | — | listed; not fetched in this pass |
+
+### 14.3 The upstream kernel project
+
+| Source | What it gave |
+|---|---|
+| `https://github.com/oosexgang/hakios-xnu-kernel` | the base tree this port builds from |
+| `.../blob/common/Documentation/darwin26-boot.md` | **the entry that named this port's bug**: "The shared region (0013). The cache ends at 0x30794C000 and slides by up to 512 MiB, past the kernel's 6 GiB; dyld could not map it (`Library not loaded: libSystem`)". Also: `launchd_unsecure_cache=1`, the `rd=md0` restore-path problem, the persona keybag, `ldid -Cadhoc` for platform binaries, and the `kern.exec_inject` size limit |
+
+### 14.4 The failure, described by two ports independently
+
+| Source | Text |
+|---|---|
+| `Axiang-dev/UniXNU-caihong` | `shared_region: [1:launchd] check_rp(...) vm_shared_region_start_address() failed` — "iOS 16+ 的 dyld 共享缓存在 SystemOS cryptex 里 … 不在根卷上" (the cache is in the SystemOS cryptex, not on the root volume). Its root-authentication chain: *root volume authentication → verified block → SystemOS mount → dyld shared cache → launchd*, "补丁能绕开认证失败，绕不开它后面这些依赖" (a patch can bypass the authentication failure, not the dependencies after it). |
+| `https://lakr233.github.io/vphone-cli/research/KernelCustomFirmwarePatches/patch_shared_region_size.html` | the same class of bug on a different kernel: `SHARED_REGION_BASE_ARM64 == SHARED_REGION_SIZE_ARM64 == 0x180000000`, and a cache that ends past it |
+| `https://gitea.yiem.net/yiem/vphone-cli/commit/a38fd3201f...` | "At map time the kernel reserves span + maxSlide, so `_shared_region_map_and_slide` returns **ENOMEM**, dyld cannot map" |
+
+That last line is the same errno this port measured and could not explain:
+`check_np(...) <- 0x0 12`, `12` = `ENOMEM`.
+
+### 14.5 The code path those sources point at
+
+```
+bsd/vm/vm_unix.c:2746        case KERN_NO_SPACE: error = ENOMEM;
+osfmk/vm/vm_map.c:2311       if (size >= addr_space_size) return KERN_NO_SPACE;
+osfmk/mach/shared_region.h   SHARED_REGION_BASE_ARM64 0x180000000
+                             SHARED_REGION_SIZE_ARM64 0x100000000   (4 GiB)
+```
+
+This port's own measurement of its cache, taken with the APFS reader over all 41 cache files:
+
+```
+lowest map addr: 0x180000000
+highest end:     0x216fe4000
+span:            0x96fe4000           (2.36 GiB)
+fits the 4 GiB region: yes
+```
+
+So the cache *fits*, and the reservation that fails must be **span + maxSlide**, which is exactly what
+the two sources above describe. Instrumentation was added to `vm_map_random_address_for_size()` to
+print the range and the size that could not be placed; the run that would have printed it had not
+completed when this section was written.
+
+### 14.6 Search terms that worked
+
+- `hakios XNU iOS "dyld shared cache" OR "libSystem.B.dylib" launchd "shared_region" port android`
+  — surfaced `darwin26-boot.md`, `UniXNU-caihong` and the vphone shared-region patch in one query.
+- site-scoped `raw.githubusercontent.com` fetches were faster than browsing GitHub's UI for
+  READMEs and docs.
+
+---
+
+## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
+
+Section 14 pointed at the shared region. This is what was done with that, and what it showed.
+
+### 15.1 What the outside sources say, and the fix they give
+
+Three independent sources describe this exact failure:
+
+| Source | Text |
+|---|---|
+| `oosexgang/hakios-xnu-kernel`, `Documentation/darwin26-boot.md` | "The shared region (0013). The cache ends at 0x30794C000 and slides by up to 512 MiB, past the kernel's 6 GiB; dyld could not map it (`Library not loaded: libSystem`)" |
+| `Lakr233/vphone-cli` research page | `SHARED_REGION_BASE_ARM64 == SHARED_REGION_SIZE_ARM64 == 0x180000000`; a cache that ends past it cannot be mapped |
+| `vphone-cli` issue #531 and its `dsc_maxslide` patch | the fix: **zero `maxSlide` (uint32 at offset `0xF0` of the main cache chunk)**, "so the cache maps at slide 0"; or widen the region |
+
+This port's numbers, measured with the APFS reader:
+
+```
+cache span (all 41 parts)  0x96fe4000   (2.36 GiB)
+main chunk maxSlide        0x55214000   (1.33 GiB)
+sum                        0xEC1F8000   (3.69 GiB)
+SHARED_REGION_SIZE_ARM64   0x100000000  (4.00 GiB)
+```
+
+Under 4 GiB, so the check should pass — but the sources say the reservation is `span + maxSlide`
+and `vm_map_random_address_for_size()` compares with `>=`, so the margin is far smaller than it looks.
+
+### 15.2 What was done
+
+1. **`maxSlide` zeroed in the main cache chunk** (`dyld_shared_cache_arm64`, offset `0xF0`),
+   source file patched in `ios167/cryptex/...`, cryptex rebuilt with `mkapfs.py`, rewritten to
+   flash at container 1, App cryptex moved to the new container-2 offset.
+   Verified in the written image: `maxSlide = 0x0`, magic `dyld_v1   arm64`.
+   **All three containers verified `NXSB` on the device.**
+2. **`/System/Volumes/Preboot` added** to `system.apfs` as a symlink to `/private/preboot`. dyld's
+   own strings show it probes `/System/Volumes/Preboot/Cryptexes/OS/` ("grafting boot cryptexes"),
+   and `build.sh` only ever created `System/Volumes/iOS`.
+3. **Shared-region trace raised to `DEBUG_LVL`** and `vm_map_random_address_for_size()` instrumented
+   to print the range and the size that cannot be placed.
+
+### 15.3 What the run showed — and it changes the diagnosis
+
+```
+shared_region: 257 trace lines, all get / set / deallocate
+check_np:      0 occurrences
+map():         0 occurrences
+vm_map_random: 0 occurrences
+```
+
+**dyld never calls `shared_region_check_np()` and never calls `shared_region_map_and_slide_np()`.**
+The failure is *before* the kernel's shared-region code. `maxSlide` and the region size cannot be
+the cause, because neither is ever consulted.
+
+What the run does show:
+
+```
+-- dynamic linking --
+apfs: pagein asks for 32768 bytes at a time        (one page-in, hello_dyn's own binary)
+minisandbox: request 2 (first seen from hello_dyn[4]): allowed
+hello_dyn[4] leaves with reason namespace 6 code 0x1:
+    Library not loaded: /usr/lib/libSystem.B.dylib
+  Referenced from: <4A7686AD-...> /redwood/bin/hello_dyn
+```
+
+`hello_dyn`'s `LC_LOAD_DYLINKER` is `/usr/lib/dyld` (checked with `otool`). No
+`attempting to load /usr/lib/dyld` line appears anywhere in the log — only `launchd`'s.
+
+`DYLD_SHARED_REGION=private`, `DYLD_PRINT_LIBRARIES`, `DYLD_PRINT_APIS`, `DYLD_PRINT_WARNINGS`,
+`DYLD_PRINT_ENV`, `DYLD_INFO` are all in the child's environment, and `init`'s fds 0/1/2 are
+`/dev/console`, so the child inherits them. **dyld prints nothing.**
+
+`kern_exec.c:1396` is stock Apple code: `CS_RESTRICT` is only carried over when the binary is signed
+(`load_result.csflags & CS_VALID`), so an unsigned binary is *not* restricted and dyld should honour
+its debug environment. It does not, which points at dyld deciding very early not to touch the cache
+at all.
+
+### 15.4 Where this leaves the diagnosis
+
+The blocker is **inside dyld, before it talks to the kernel.** The next measurements, in order:
+
+1. Run the volume's `/usr/lib/dyld` **directly** as the exec target
+   (`/usr/lib/dyld /redwood/bin/hello_dyn`) and see whether it prints anything. If it does, the
+   kernel is not honouring `LC_LOAD_DYLINKER` for `hello_dyn`, and that is the bug.
+2. If the kernel is honouring it, `dtrace`-style tracing of dyld is not available here; the route is
+   to read `dyld3::SharedCacheLoadInfo` in the extracted binary and find the early-exit condition for
+   an `arm64` (not `arm64e`) cache.
+3. Check the **CPU subtype** the kernel reports for the process. The cache is `arm64`; if the kernel
+   says `arm64e`, dyld looks for `dyld_shared_cache_arm64e`, does not find it, and fails exactly this
+   way — silently, before any mapping.
+
+Point 3 is the cheapest and the most likely. `LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib` names the
+plain `arm64` library, so an `arm64e` process would be looking for a cache that is not there.
+
+### 15.5 Reverted
+
+The shared-region trace level is back to `ERROR` and the `vm_map_random` print is left in the tree
+(it only fires when `KERN_NO_SPACE` is returned, which this run never reached). `docs/EXPERIENCE.md`
+section 14 keeps the source list; this section keeps the measurement.

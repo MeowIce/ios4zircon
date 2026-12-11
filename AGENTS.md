@@ -22,6 +22,20 @@
 - Ask the owner before: flashing, erasing, `--set-active`, or anything that touches `userdata`/`xnusys`.
 - No Apple files, no vendor firmware, no device dumps, no personal data in the repository or in tracker text.
 
+## Research before guessing (owner, 2026-12-11)
+
+- **Use the web search whenever a bug is ambiguous.** It is free and unlimited here; do not sit on a
+  hypothesis and burn boot cycles when other people have already hit the same failure.
+- **Consult the official HakiOS material first:** `https://hakios-developers.com/#/port/` and its
+  port entries, `https://github.com/oosexgang/hakios-xnu-kernel` (docs under `Documentation/`,
+  `kernel/patches/`, the per-device packages), and the device repositories listed on the registry.
+- **Read GitHub source, issues and pull requests, not just READMEs.** A port's `docs/` and its commit
+  history carry the measurements; an issue or PR often names the failure and the fix outright.
+- Search the exact error string before theorising about it. `Library not loaded: libSystem` and
+  `vm_shared_region_start_address() failed` each have an answer already written down elsewhere.
+- Record what was read in `docs/EXPERIENCE.md` section 14, so the next agent does not repeat the
+  search.
+
 ## Build facts
 
 - Kernel: `xnu-deps/setup.sh` + theos (Linux cctools, iPhoneOS16.5 SDK); `xnu-build.sh`; no Mac required.
