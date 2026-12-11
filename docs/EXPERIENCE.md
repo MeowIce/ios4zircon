@@ -3030,3 +3030,52 @@ started by a path the injection does not cover — and the measurement to name t
 and one boot.
 
 **The goal is not met.**
+
+### 15.108 The watch had to be armed at startup, and when it was, it fired
+
+Everything in 15.101–15.106 concluded "backboardd never arrives", and that conclusion was an artifact of
+**when the watch was armed**: `redwood_inject_watch_init()` was called on the first
+`exec_inject_env` invocation, which happens *after* the first programs have been exec'd. So the watch
+was set too late to see them, and a watch that is set too late is indistinguishable from a name that
+never arrives.
+
+Fixed by arming it from a `STARTUP(SYSCTL, STARTUP_RANK_LAST, …)` hook, which runs before any process
+starts. Reading the sysctl with `od`:
+
+```
+fb diag: SEEN:backboa
+fb diag: sEEN8backboa
+fb diag: SEEN:backboa
+```
+
+**`SEEN:backboardd`.** So `exec_inject_env` *is* called for backboardd after all.
+
+That makes the earlier chain wrong and it has to be restated:
+
+- `exec_inject_env` sees `backboardd` → it builds `DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood.dylib`
+  and adds it to the environment;
+- and yet the library's constructor never runs (`diag0` absent, `fb_client_opens` 0).
+
+So the break is **after** the kernel sets the variable, not before. The candidates now are:
+
+1. `exec_add_user_string` fails or the entry is dropped for this exec (size limits — `inject_env` is
+   512 bytes and the config is 288, so `/redwood/lib/libredwood.dylib` plus one more library could
+   approach it, but not exceed it);
+2. dyld reads `DYLD_INSERT_LIBRARIES` but refuses it for this binary (a restricted process), which is
+   the `CS_RESTRICT` path — backboardd's plist sets `HighPriorityIO` and launchd may pass it more
+   privileges than SpringBoard gets;
+3. the library is loaded but its constructor returns at `_dyld_get_shared_cache_range` returning NULL —
+   though 15.84 showed 0 `check_np` failures, so that is unlikely.
+
+Each is checkable with the machinery now in place: a `SECOND:` marker written by the kernel right after
+`exec_add_user_string` succeeds tells 1 from 2, and that is the next boot.
+
+**The goal is not met**, but the break has moved: it is no longer "the process is not reached", it is
+"the environment variable it is given does not take effect".
+
+### 15.109 The lesson this cost
+
+Two sessions of conclusions rested on a probe whose arming was itself conditional. The rule to keep:
+**a watch must be armed before the thing it watches, and it must be proven armed** — the `WAIT:` value
+in the sysctl is that proof, and until it was armed at startup the sysctl showing `WAIT:` meant "armed
+late", not "waiting".
