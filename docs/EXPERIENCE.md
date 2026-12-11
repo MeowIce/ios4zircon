@@ -1350,3 +1350,56 @@ dyld accepts as an ignition blob. That is real work against a subsystem this por
 evidence says it is not on the critical path: ENOENT is tolerated.
 
 **The goal is not met.** `launchd` has never run on this port.
+
+### 15.35 The gate: `ignite()` only grafts when `getpid() == 1`
+
+Read from `ignite` at `0x5fbd0`:
+
+```asm
+5fc30  bl  getpid
+5fc34  cmp w0, #1
+5fc38  b.ne 0x5fc78        ; NOT pid 1 -> skip the graft entirely
+5fc3c  sub x1, x29, #52
+5fc40  mov w0, #131072
+5fc44  bl  _open_as        ; pid 1 only: open the cryptex
+5fc60  bl  _open_as        ; second
+5fc70  bl  _open_as        ; third
+```
+
+**`ignite()` checks whether it is running as pid 1 before it does anything else.** If it is not,
+it branches past all three `_open_as` calls, past the blob query, and past `graft_select_fire`. That
+is why none of those messages ever appeared and why `ignition_level=1` changed nothing: the process
+asking was `hello_dyn` at pid 3, and the graft is reserved for pid 1.
+
+This closes the loop with everything before it:
+
+- `graft_select_fire` is reached only through a rebased pointer, and only from `ignite()`.
+- `ignite()` is called only from `dyld::CacheFinder::CacheFinder` at `0x17b94`.
+- `CacheFinder` runs inside whichever process is loading, so **the graft happens in that process, and
+  only if that process is pid 1.**
+
+On a device `launchd` is pid 1, is dynamically linked, and therefore grafts the cryptex for everybody
+before the first real process exists. In this port `init` is pid 1 — and `init` is **statically**
+linked against `mini.h`, so its dyld never runs and `ignite()` is never called with pid 1.
+
+**That is the whole blocker, stated in one sentence:** the only process that can graft the cryptex is
+pid 1, and this port's pid 1 does not use dyld.
+
+### 15.36 What follows from that
+
+The fix is not a boot-arg, not a region size, and not an img4 stub. It is to make **pid 1 be a
+dynamically linked binary whose dyld runs `ignite()`** — which is exactly what `launchd` is.
+
+Two shapes, both real work:
+
+1. **Make `init` itself dynamically linked**, so its dyld ignites at startup. It is built against
+   `mini.h` today for a reason (it runs before the cache is grafted, so it cannot depend on libSystem)
+   — but the graft happens *during* its own dyld startup, before `main`, which is precisely the
+   ordering that would work.
+2. **Have `init` exec a small dynamic helper as pid 1** — no, that is a new pid.
+
+Shape 1 is the correct one and it is what every other port gets for free by running `launchd` as pid 1
+from the start. It is also the largest single change left: `init` would have to keep working while
+being dynamically linked, which means whatever it does before the graft must not need libSystem.
+
+**The goal is not met.** `launchd` has never run on this port.
