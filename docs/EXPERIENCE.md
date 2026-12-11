@@ -745,3 +745,69 @@ plain `arm64` library, so an `arm64e` process would be looking for a cache that 
 The shared-region trace level is back to `ERROR` and the `vm_map_random` print is left in the tree
 (it only fires when `KERN_NO_SPACE` is returned, which this run never reached). `docs/EXPERIENCE.md`
 section 14 keeps the source list; this section keeps the measurement.
+
+### 15.6 The dyld-as-program test, and what it proved
+
+`init` was changed to exec `/usr/lib/dyld /redwood/bin/hello_dyn` before the normal check. Result:
+
+```
+execve dyld: Exec format error
+dyld-as-program status 0x7e00        (exit 126)
+```
+
+`ENOEXEC` is **correct**: `usr/lib/dyld` has Mach-O `filetype 7` = `MH_DYLINKER`, and a dylinker is
+not a standalone executable. The header is otherwise sound (`0xfeedfacf`, `cputype 0x100000c` =
+arm64, `cpusubtype 0`, 18 load commands, flags `0x85`). So the test answered a different question than
+intended, and it did **not** show that the kernel cannot load dyld as an interpreter.
+
+What the source says about that path (`bsd/kern/mach_loader.c`):
+
+```c
+/* Make sure if we need dyld, we got it */
+if (result->needs_dynlinker && !dlp) {
+        ret = LOAD_FAILURE;
+}
+if ((ret == LOAD_SUCCESS) && (dlp != 0)) {
+        ret = load_dylinker(dlp, header->cputype, map, thread, depth,
+            dyld_aslr_offset, result, imgp);
+}
+```
+
+This is stock Apple code and it runs. So `hello_dyn` *does* get dyld loaded as its interpreter —
+confirmed by the failure text being dyld's own (`Library not loaded:`, `Referenced from:`).
+
+**The state of the diagnosis is therefore:** dyld runs, decides it cannot use the shared cache, and
+exits before calling `shared_region_check_np()` or `map_and_slide()`. The kernel side is not consulted
+and cannot be the cause. Whatever the condition is, it is inside dyld and it is silent.
+
+### 15.7 What has been ruled out, with evidence
+
+| Ruled out | Evidence |
+|---|---|
+| the cache is unreachable | `open(...dyld_shared_cache_arm64): 3, read 32: dyld_v1` from `init`'s own context |
+| the cache is malformed | 41 parts, all `dyld_v1`, valid UUID, `mappingCount` 1 and 4 as split caches are |
+| `libSystem` missing from the volume matters | it exists **only** in the cache; that is normal for iOS 16+ |
+| the shared region is too small | `maxSlide` zeroed and verified `0x0` in the flashed image; **dyld never calls the syscall anyway** |
+| `/System/Volumes/Preboot` missing | added as a symlink to `/private/preboot` and flashed; behaviour unchanged |
+| the CPU subtype | `hello_dyn` is plain `arm64` (`0x100000c`), matching `dyld_shared_cache_arm64` |
+| the process is restricted so the debug env is stripped | `kern_exec.c:1396` only carries `CS_RESTRICT` over when the binary is signed (`csflags & CS_VALID`); unsigned binaries lose it |
+| the kernel not honouring `LC_LOAD_DYLINKER` | the loader path is stock and runs; the error text is dyld's own |
+| running dyld directly as a probe | `MH_DYLINKER` cannot be exec'd; `ENOEXEC` is correct and proves nothing |
+
+### 15.8 The next honest step
+
+Read dyld. `usr/lib/dyld` extracts cleanly with the APFS reader (922,912 bytes). The question to answer
+in it is: **what makes an arm64 dyld skip the shared cache before it ever asks the kernel?** The
+strings that matter are all in the binary:
+
+```
+/System/Library/Caches/com.apple.dyld/
+/System/Volumes/Preboot/Cryptexes/OS/
+/private/preboot/Cryptexes/OS/
+grafting boot cryptexes
+dyld private shared cache could not be found
+no shared cache available
+```
+
+That is static analysis of one file, not another flash cycle. Everything else on this path has been
+measured to the point where more boots will not add information.
