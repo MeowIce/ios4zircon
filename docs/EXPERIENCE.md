@@ -949,3 +949,85 @@ kernel change and directly testable.
 | dyld never reaches it | zero `map()` / `map_with_linking_np` / `vm_shared_region_map_file` lines |
 | the region is empty at that moment | `sr_first_mapping == -1` is the only path to `KERN_INVALID_ADDRESS` |
 | `DYLD_SHARED_REGION=private` suppresses the whole path | `loadDyldCache` `0x11370` / `0x11384` |
+
+### 15.17 The decisive experiment: `check_np` succeeding removes the libSystem failure
+
+`vm_shared_region_start_address()` was changed, for one run, to report the region base instead of
+`KERN_INVALID_ADDRESS` when the region is empty:
+
+```c
+if (sr_first_mapping == (mach_vm_offset_t) -1) {
+        kr = KERN_SUCCESS;
+        *start_address = sr_base_address;      /* was KERN_INVALID_ADDRESS */
+}
+```
+
+Result, measured:
+
+```
+shared_region: ... [5(hello_dyn)] check_np(0x16fca3b80) <- 0x180000000 0
+shared_region: ... [6(hello_dyn)] check_np(0x16fb3bb80) <- 0x180000000 0
+```
+
+`error 0` instead of `12`, and — this is the important part — **`Library not loaded:
+/usr/lib/libSystem.B.dylib` does not appear anywhere in the run.** `hello_dyn` still did not run to
+completion (`hello_dyn[5] Corpse allowed 1 of 5`), but the dyld refusal is gone.
+
+So the chain is confirmed end to end: an empty shared region is what makes dyld give up, and making
+`check_np` answer with the base address is what gets past it.
+
+### 15.18 Why that one-liner is not the fix to keep
+
+It is too broad. `check_np` now says an empty region is usable **to every caller**, so `init`'s own
+64 MB anonymous `mmap` in `test_memory()` lands inside `0x180000000` — the shared region — and
+`munmap` of it then fails. The run stops right after:
+
+```
+[ ok ] 64 MB of anonymous memory: touch every page, read it back
+(no "unmap it", no "-- processes --", no "-- dynamic linking --")
+```
+
+`init` reached that check and did not come back. No panic string; it exits or hangs inside
+`test_memory`.
+
+The change was reverted. `vm_shared_region.c` is back to stock:
+
+```c
+if (sr_first_mapping == (mach_vm_offset_t) -1) {
+        /* shared region is empty */
+        kr = KERN_INVALID_ADDRESS;
+}
+```
+
+### 15.19 What the correct fix has to look like
+
+`check_np` must answer truthfully for the calling task and the caller's intent, not globally:
+
+- **Truthful answer for dyld**, which is about to *fill* the region: the base address, so its
+  `reuseExistingCache` step does not abort.
+- **Unchanged answer for `mmap`**, which must not be told the region is free to use, or general
+  allocations land in it.
+
+The cheapest correct shape is to make the empty-region answer depend on the caller being the process
+whose dyld is establishing the mapping — the same process that will immediately call
+`shared_region_map_and_slide_2_np` — rather than on the region's state alone. A task flag set at
+`map_and_slide` entry, checked in `start_address`, would do it; so would answering from the
+`map_and_slide` path and leaving `check_np` stock.
+
+**The alternative and simpler route, not yet tried:** arrange for the region not to be empty when
+dyld asks. On a device that is what happens, because `launchd` is pid 1 and maps the cache before any
+child runs. Here `init` is pid 1 and `hello_dyn` is a child. Loading a dynamically linked binary as
+the **very first act of `init`**, before `flash_root` and before `test_memory`, would put dyld in the
+position it is designed for.
+
+### 15.20 Current state of the tree
+
+| | |
+|---|---|
+| `vm_shared_region.c` | stock, reverted |
+| `vm_map.c` | instrumented (`vm_map_random` print on `KERN_NO_SPACE`); harmless, never fires |
+| `shared_region_trace_level` | `DEBUG`; **set back to `ERROR` before shipping** |
+| `init` test_dynamic | probes the cache paths and reads 32 bytes of the cache header; stderr piped and printed; `DYLD_SHARED_REGION` removed |
+| `system.apfs` on flash | `System/Volumes/Preboot` symlink and the `com.apple.dyld` link present |
+| cryptex on flash | `maxSlide` zeroed at `0xF0` of the main chunk |
+| trigger | `misc` at 1 MiB; works |
