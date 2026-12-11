@@ -2839,3 +2839,42 @@ distinguishes "the name did not match" from "the code never ran for this process
 
 The goal is not met. SpringBoard runs and is injected; the display is complete and idle; the process
 that would open it is never given the library.
+
+### 15.99 The complete answer: backboardd never reaches the injection code at all
+
+`exec_inject_env` now records **every** path it is asked about, prefixed `/`. Read with `od` so the
+UART cannot be blamed:
+
+```
+fb diag: /launchd /init /launchd.ios /xpcproxy /xpcproxy /SpringBoard ...
+```
+
+`backboardd` is **absent**. Not "the name did not match" — the function is never called for it. The
+other entries are exactly the processes launchd starts: `launchd`, `init`, `launchd.ios`, and the
+`xpcproxy` stages that exec a real daemon.
+
+So the chain is:
+
+```
+launchd starts backboardd through a path that does not run exec_inject_env
+    -> DYLD_INSERT_LIBRARIES is never added for it
+        -> libredwood.dylib's redwood_init() never runs in the one process that owns the display
+            -> no IOMobileFramebuffer user client  (kern.fb_client_opens == 0)
+                -> no frame on the panel
+```
+
+SpringBoard goes through `xpcproxy` (visible in the record) and therefore *is* injected — which is why
+`libredwood-sb.dylib` works and `redwood: battery` appears while nothing from `libredwood.dylib` does.
+
+### 15.100 Why backboardd takes the other path
+
+`backboardd`'s plist carries `POSIXSpawnType_` (`/posix_spawn` attr) and `HighPriorityIO`, and launchd
+uses the **posix_spawn** system call for it. In this XNU, `posix_spawn` (`kern_exec.c:3494`) builds its
+own `image_params` and does not go through `exec_mach_imgact`'s `exec_extract_strings` step, which is
+the only caller of `exec_inject_env` (`kern_exec.c:1288` vs `5927`).
+
+That is the defect, and it is one place: **put the injection into `posix_spawn`'s environment
+construction too**, or move it somewhere both paths pass through.
+
+**The goal is not met.** SpringBoard runs, the display is complete and idle, and the one process that
+would open it is the one process the injection never reaches.
