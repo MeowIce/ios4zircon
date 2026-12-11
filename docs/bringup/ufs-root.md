@@ -83,6 +83,43 @@ lives only in the shared cache. The cache is where dyld looks
 `shared_region_check_np` reports no region: `vm_shared_region_start_address() failed`. That is the
 kernel's shared-region path, not the storage one.
 
+### The boot request now goes through misc (measured later the same day)
+
+`/dev/pmsg0` is dead on this Android build: `printf ... > /dev/pmsg0` returns 0 and the bytes never
+appear in `pmsg-ramoops-0` (the zone is full at 65524 bytes and Linux's pmsg drops writes into it).
+The request is written to `misc` instead, one megabyte in -- the first kilobytes are the bootloader
+control block, which rewrote the head of a request left at 2048. This works:
+
+```
+misc asks for XNU
+misc said XNU
+Darwin Kernel Version 22.5.0 ... xnu-8796.121.2-dirty
+=== init: process 1, started as /redwood/sbin/init ===
+[ ok ] mount the iOS volume read only
+73 checks pass, 2 fail
+```
+
+Three conditions in `mtkloader`: `ufs_for_xnu()` runs even when pmsg had no request, the misc read
+happens *before* the transfer list is stopped (after that every request times out with
+`no completion in 2000 ms` / `no GPT on LUN 2`), and the early `if (!boot_choice(...)) chain_android()`
+is gone, since it took Android before anything could look in misc.
+
+Write the request with:
+
+```
+adb shell 'su -c "printf DARWIN-REDWOOD:BOOT-XNU | dd of=/dev/block/by-name/misc bs=1 seek=1048576 conv=notrunc"'
+```
+
+### dyld: what is left, precisely
+
+`hello_dyn` reports `Library not loaded: /usr/lib/libSystem.B.dylib`, and that file exists **nowhere on
+disk** -- not in the cryptex either. It exists only inside the shared cache, so dyld must map the cache
+before the symbol can resolve. Measured: only two page-ins happen, both for `hello_dyn`'s own binary;
+the cache is never read, and `shared_region_map_and_slide_2_np` is never called. The paths all resolve
+from init's own context (`stat` returns 0 for the directory, the cache file, and both cryptex links),
+and `DYLD_SHARED_REGION=private` for the child changes nothing. The next step is dyld's own cache
+validation, which fails silently before any I/O.
+
 Both CRCs recomputed and verified, 94 partitions, **zero overlaps**. `sgdisk` refuses to write while
 `/data` is mounted, so the table was edited offscreen and the 34 GPT sectors written with `dd`. Android
 still boots and `/data` is intact — only the unused tail was given away.
