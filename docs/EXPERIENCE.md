@@ -3182,3 +3182,50 @@ That is one line and one boot, and it is the right next step rather than another
 
 **The goal is not met.** SpringBoard runs, the display is complete and idle, every kernel-side step of
 the injection is measured as working, and no frame reaches the panel.
+
+### 15.115 The last check: the library carries the probe and still never runs
+
+`redwood_diag("diag0")` is the **first statement** of `redwood_init`, and the shipped
+`lib/libredwood.dylib` in `root.apfs` contains both `diag0` and `kern.fb_diag` (read out of the image
+with the APFS reader). So the probe is present at the earliest possible point in the library.
+
+It never appears. Combined with 15.110-15.113, that is the whole picture:
+
+| step | measured | where |
+|---|---|---|
+| `exec_inject_env` sees `backboardd` | `SEEN:backboardd` | kernel |
+| the variable is built | 288-byte config, first byte `/` | kernel |
+| `exec_add_user_string` inserts it | `ADD0:backboardd` | kernel |
+| process is not `CS_RESTRICT` | cleared, no change | kernel |
+| the library carries the probe | `diag0` present in the shipped file | image |
+| **the library runs** | **never** | dyld |
+
+So the kernel does everything asked of it and dyld still does not load the library into backboardd,
+while loading `libredwood-sb.dylib` into SpringBoard successfully (proved by `redwood: battery`).
+
+The one thing never yet observed is **the environment backboardd actually receives**. `ADD0` says the
+string was added to `imgp`; it does not say it survives into the `envp` the process starts with. For a
+`posix_spawn` the environment is copied by a different path from `execve`, and that is exactly the
+difference between the two daemons.
+
+That is where the next session starts: a launchd job that prints its own `getenv("DYLD_INSERT_LIBRARIES")`
+for a name the config *does* list, and for `backboardd` a kernel-side dump of `ip_endenvv` after the
+copy.
+
+**The goal is not met.** SpringBoard runs; the display is complete, started, and never opened; every
+kernel-side step of the injection is measured as working.
+
+### 15.116 Where the session leaves the port
+
+Two defects were found and fixed in earlier sessions and are what gave the port a running SpringBoard:
+the two zero-byte dyld cache files, and the stubbed personas. This session added:
+
+- a **measurement channel** that the UART cannot corrupt — `kern.fb_client_opens`,
+  `kern.fb_client_calls`, and a writable `kern.fb_diag` scratch string, with boot-arg watches
+  (`injectwatch=`) so one boot answers one question;
+- a **real kernel defect**: `exec_inject_env` compared against the full path instead of the base name,
+  which meant no program could ever be injected;
+- three **corrected conclusions**, each recorded with what disproved it: the buffer-overflow artefact
+  (15.101), the late-armed watch (15.108), and the `CS_RESTRICT` hypothesis (15.113).
+
+The remaining question is narrow and named: **what environment does backboardd actually start with**.
