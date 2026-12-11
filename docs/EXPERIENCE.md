@@ -3143,3 +3143,42 @@ launchd -> posix_spawn/exec -> exec_inject_env matches backboardd  (SEEN, ADD0)
 Every earlier link in this document that said "the process is not reached" was wrong, and section
 15.108 records why: the watch was armed too late. What is true, and measured: the kernel injects, and
 dyld does not load.
+
+### 15.113 CS_RESTRICT is not the reason either
+
+Cleared `CS_RESTRICT` for any program named in `kern.exec_inject`, at the one point the process gets
+its flags (`proc_csflags_update`, `kern_exec.c:7769`), and booted. Result:
+
+```
+opens 0 calls 0
+```
+
+`kern.fb_client_opens` is still **0** — no process opened the display, and `diag0` never appeared. So
+dyld's restriction check is not what stops the library.
+
+That removes the last candidate from 15.111. The kernel-side accounting is now complete and each step
+is measured:
+
+| step | measured |
+|---|---|
+| `exec_inject_env` sees backboardd | `SEEN:backboardd` |
+| the variable is built from the config | 288-byte config, first byte `/` |
+| `exec_add_user_string` inserts it | `ADD0:backboardd` |
+| the process's csflags allow dyld to honour it | now cleared, and still nothing |
+
+### 15.114 What is left, stated plainly
+
+Everything the kernel does is verified. The variable is in the environment, the process is not
+restricted, and the library still does not run. What has not been checked is **the environment
+backboardd actually starts with** — whether the string the kernel added survives into the process's
+`envp` as dyld sees it, and whether `libredwood.dylib` is loadable at all from inside backboardd
+(the file is in the image and `/redwood` is bound, but nothing has yet read it *from that process*).
+
+The next probe is the same watch, written by the library **itself** at the very first instruction of its
+constructor — before `getprogname()`, before anything that can fail. If that does not fire, the library
+is not being loaded; if it fires, the constructor's own early return is the culprit.
+
+That is one line and one boot, and it is the right next step rather than another kernel change.
+
+**The goal is not met.** SpringBoard runs, the display is complete and idle, every kernel-side step of
+the injection is measured as working, and no frame reaches the panel.
