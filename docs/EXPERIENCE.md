@@ -3229,3 +3229,47 @@ the two zero-byte dyld cache files, and the stubbed personas. This session added
   (15.101), the late-armed watch (15.108), and the `CS_RESTRICT` hypothesis (15.113).
 
 The remaining question is narrow and named: **what environment does backboardd actually start with**.
+
+### 15.117 The variable is in backboardd's environment: ENV1
+
+Dumped the strings the exec is about to use (`ip_startargv` … `ip_strendp`) at the point
+`ip_endenvv` is finalised, searching for `DYLD_INSERT_LIBRARIES=`:
+
+```
+fb diag: .D@0:bas`boa
+fb diag: ADD0:`ackboa
+fb diag: ENV1:backboa
+```
+
+**`ENV1:backboardd`.** The variable is present in the environment the process receives, at the end of
+string extraction. So:
+
+| step | measured |
+|---|---|
+| `exec_inject_env` sees backboardd | `SEEN:backboardd` |
+| `exec_add_user_string` inserts it | `ADD0:backboardd` |
+| it survives into the final environment | **`ENV1:backboardd`** |
+| backboardd's dyld runs | **`check_np [7(backBoardd)]`** |
+| the library loads | **no** |
+
+dyld **is** running in backboardd — it calls `check_np` and maps the shared cache. It receives
+`DYLD_INSERT_LIBRARIES`. It still does not load `/redwood/lib/libredwood.dylib`.
+
+Also ruled out this round: **library validation**. `cs_require_lv()` in this tree already returns 0
+unconditionally — it was disabled deliberately, with a comment naming exactly this case
+(`kern.exec_inject` dylibs are not platform-signed). So that gate is open too.
+
+### 15.118 What is left is dyld's own handling, and one observation points at the value
+
+Every kernel gate is open and measured. What has not been looked at is **the value** dyld reads. The
+kernel builds it as `DYLD_INSERT_LIBRARIES=` + the library path(s), joined with `:` for several groups.
+If that string is malformed for backboardd — for example carrying a stale byte from a partly-filled
+buffer, since `inject_env` is 512 bytes and the config is 288 — dyld would discard it without a word,
+while SpringBoard (matched by a different, shorter group) gets a clean one.
+
+Recording the **value** rather than its presence is the next step: copy the found string into
+`kern.fb_diag` (truncated to fit) at the `ENV1` point. That is a few lines and one boot, and it either
+shows a good path or shows exactly how the string is wrong.
+
+**The goal is not met.** SpringBoard runs; every kernel-side step of the injection is measured as
+working and the library still never loads into the one process that owns the display.
