@@ -1703,3 +1703,60 @@ The three candidate mechanisms, each with the one probe that distinguishes it:
 
 The goal is not met. `launchd` runs as pid 1, libignition completes, the cache is readable at the
 correct path, and no userland follows.
+
+### 15.51 The `(null)` decoded: it is not the cache, it is `vm_allocate`
+
+Probed both shared-region syscalls. With `handover=1`, pid 1's dyld does exactly this and nothing else:
+
+```
+redwood: check_np [1(launchd.ios)] start_address=0x16f6a3ac0 region=1
+redwood: check_np [1(launchd.ios)] start_address=0x16f6a3050 region=1
+redwood: map_and_slide_2 ...        <- ZERO calls, never reached
+```
+
+`map_and_slide_2` is **never called**. Reading `mapSplitCacheSystemWide` explains why:
+
+```asm
+39d5c  cmp  x8, #43, lsl #12
+39d60  b.ne 0x39d4c
+39d64  cmp  w24, #2            ; number of cache files found
+39d68  b.lo 0x39dd8            ; fewer than 2 -> give up WITHOUT mapping
+...
+3a024  bl   shared_region_map_and_slide_2_np     ; only reached with >= 2
+...
+39dd8  str  xzr, [x19, #24]    ; load-info path = NULL   <- the '(null)'
+39e0c  bl   vm_allocate
+39e10  cbz  w0, 0x39e5c
+39e14  mov  w0, #0
+39e18  adrp/add x8 = <string>  ; load-info error = ...
+39e20  str  x8, [x20, #16]
+```
+
+and the string at `0x3c000+2143`, decoded from the `adrp`/`add` at `0x39e18`:
+
+> **`Could not vm_allocate fixed range for dynamic config data`**
+
+So the message dyld prints — `dyld cache '(null)' not loaded: (null)` — is assembled from a **NULL path**
+(the `str xzr` above) and an error string that the calling code does not pass through. The failure is
+not "the cache file is missing". It is:
+
+1. `preflightSubCacheFile` ran for the split-cache files,
+2. **fewer than 2** of them survived preflight (`w24 < 2`),
+3. so dyld jumped straight to the give-up path and its `vm_allocate` of a fixed range also failed.
+
+The cache itself is present and complete: the OS cryptex reports **3,433 files, 634 directories,
+272,985 blocks** and `/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64` reads `dyld_v1`
+from `init`. The main file is 393,216 bytes — that is not a truncation, it is the *split* cache's small
+header file; the data is in `.01` … `.42` (109 MB, 110 MB, … about 4.8 GB in total).
+
+### 15.52 What that changes about the plan
+
+The remaining failure is inside `preflightSubCacheFile`, and it is a **kernel** question after all: the
+preflight stats each sub-cache file and needs it to look mappable. The two candidates are the fixed
+address range it wants for the dynamic config data, and whatever per-file check rejects the entries.
+
+The next probe belongs in `preflightSubCacheFile`'s return value for each file — it will say whether
+the files are rejected for size, for stat, or for the fixed range, and that is a single print rather
+than another guess.
+
+The goal is not met.
