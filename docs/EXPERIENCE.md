@@ -2281,3 +2281,50 @@ which**, and it should go through `IOLog` (which the console keeps) rather than 
 The goal is not met: SpringBoard runs and nothing is drawn. Two defects were found and fixed this
 session — the two zero-byte cache files (15.64) and the stubbed personas (15.67) — and together they
 took the port from "launchd cannot load libSystem" to "SpringBoard is running".
+
+### 15.74 The display driver starts: three presenter threads
+
+Replaced the `printf` probes with `IOLog` — which goes to `os_log` **and** the serial console, so the
+line survives — and added a marker on the success path. In the run with SpringBoard alive:
+
+```
+MiniIOFB: started, 3 panel thread(s)
+```
+
+So `IOMobileFramebuffer::start()` **succeeds**: the boot framebuffer is usable, the depth check
+passes, and `kernel_thread_start(&IOMobileFramebuffer::presenterMain, …)` ran once plus two helpers.
+The earlier `Dept`=72` was UART damage after all, and 15.71's caution was right.
+
+`IOLog("MiniIOFB: start, …")` at the top of `start()` did **not** appear, which is the UART dropping
+that line rather than the code not running — the success marker proves the body executed.
+
+### 15.75 The one thing not yet happening: nobody opens the framebuffer
+
+In the same run:
+
+| marker | count |
+|---|---|
+| `MiniIOFB: started` | 1 |
+| `Using mapping in dyld cache` | 45 |
+| `SpringBoard` | 14 |
+| `backboardd` | 13 |
+| `service state: running` | 2 |
+| `IOMobileFramebuffer` / `IOFramebuffer` / `IOSurface` in user-space logs | **0** |
+
+The driver is up and publishing `/arm-io/disp0`; the window server has not opened it. That is
+`backboardd`'s job, and it is running, so the remaining question is what it is waiting for — a
+`MiniIOSurface` service, an accelerator property, or an entitlement it cannot get without the HID
+work in the plan.
+
+**Two defects fixed this session took the port from "launchd cannot load libSystem" to
+"SpringBoard is running and the display driver has three presenter threads".** The goal is not met:
+nothing has been drawn.
+
+### 15.76 What is left, named
+
+1. **`backboardd` → `IOMobileFramebuffer`:** find why the window server does not open the display the
+   kernel publishes. Next probe: `IOService` open counts in `IOMobileFramebufferUserClient::start()`,
+   or simply `IOLog` in that user client's `externalMethod` so the first real call from user space is
+   visible.
+2. **A frame on the panel** (the driver's `presenterMain` has three threads and no work).
+3. Then touch, GPU, Wi-Fi — all of which the other ports do after the UI is up.
