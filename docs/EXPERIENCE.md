@@ -2175,3 +2175,59 @@ among them. The log ends without a panic.
 The goal is not met: nothing has drawn on the panel yet. That is the display work in
 `docs/display-a32.md` — the panel needs a kick per frame, and the first kick shows the Apple logo then
 freezes.
+
+### 15.69 The display driver is present and wired; no frame has reached the panel
+
+`iokit/Kernel/MiniIOMobileFramebuffer.cpp` is a **2,107-line** `IOMobileFramebuffer` with a
+`presenterMain` kernel thread, a user client, the iPhone X geometry (1125x2436 at 458 dpi) and a
+scaler to the real panel. It is compiled in (`iokit/conf/files:84`, `optional iokitcpp`, 213 string
+references in the kernel) and it is started by the platform expert:
+
+```c
+/* GenericARMPE.cpp:375 */
+MiniIOSurfaceStart(this);
+MiniIOMobileFramebufferStart(this);      /* -> OSTypeAlloc, init, attach, start */
+MiniAppleKeyStoreStart();
+```
+
+`start()` refuses only if `vinfo.v_baseaddr == 0 || v_width == 0 || v_height == 0 || v_depth != 32`,
+and each refusal logs. **None of those lines appears**, so the check passes and `start()` runs.
+
+Yet in the run that has SpringBoard and backboardd alive:
+
+| looked for | count |
+|---|---|
+| `IOMobileFramebuffer` in the log | **0** |
+| `no usable boot framebuffer` | 0 |
+| `IOMobileFramebuffer` mentions in the kernel image | 213 |
+
+and the loader's own framebuffer line is there:
+
+```
+framebuffer 0xfd91f000 pitch 4992, XNU memory 0x140000000+0xf0000000
+LK framebuffer 0xfd91f000 + 0x26e0000, 60 Hz, panel n16u_42_02_0a_dsc_vdo_lcm_drv
+```
+
+So the driver starts, and nothing in user space opens it. That is consistent with the window server
+never getting a display: `backboardd` and `SpringBoard` run, and neither logs a single
+IOMobileFramebuffer or IOFramebuffer message.
+
+### 15.70 What is proven, and what the remaining work is
+
+Proven on the device this session:
+
+- XNU boots from flash; the iOS 16.7.16 root and both cryptexes mount.
+- **dyld maps the shared cache** (46 images), because the two zero-byte cache files are fixed.
+- **launchd runs and manages services**: `logd`, `notifyd`, `distnoted`, `runningboardd`,
+  `fseventsd`, `powerd`, `wifid`, `backboardd`, and **SpringBoard as pid 4 with
+  `service state: running`**, logging `WallpaperKit takes a wallpaper of any screen class`.
+- **Personas resolve** (0 errors).
+- The kernel's `IOMobileFramebuffer` is built and its start conditions are met.
+
+Remaining, and it is the display path specifically: the window server does not open
+`IOMobileFramebuffer`, so no frame reaches the panel. The next probe is whether
+`publishDisplayNode()` actually created `/arm-io/disp0` — one `ioreg`-style check from `init`, or a
+print in `publishDisplayNode` — because if the node is missing, backboardd has nothing to open, and
+that is a small fix in `MiniIOMobileFramebuffer.cpp` rather than a new driver.
+
+**The goal is not met.** SpringBoard runs; nothing is drawn.
