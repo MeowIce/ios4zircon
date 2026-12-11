@@ -1159,3 +1159,61 @@ runs. Then `check_np` answers with a real, already-mapped base, dyld reuses it, 
 
 That is a userland change in `init`, not a kernel change: populate the region the way `launchd` does on
 a device, which is exactly the role this port has given to `init`.
+
+### 15.26 dyld's own words: `dyld cache '(null)' not loaded: (null)`
+
+The stderr pipe added to `init` (section 15.7) finally captured dyld's message in run 23:
+
+```
+--- dyld said (683 bytes) ---
+dyld[3]: dyld cache '(null)' not loaded: (null)
+dyld[3]: PATH=/bin:/usr/bin
+dyld[3]: HOME=/
+dyld[3]: DYLD_PRINT_LIBRARIES=1
+...
+dyld[3]: <4A7686AD-D70B-3DF2-BA17-F7F4ABBDFF42> /redwood/bin/hello_dyn
+dyld[3]: Library not loaded: /usr/lib/libSystem.B.dylib
+  Referenced from: <4A7686AD-D70B-3DF2-BA17-F7F4ABBDFF42> /redwood/bin/hello_dyn
+```
+
+**Both format arguments are literally `(null)`** — the cache *path* and the *reason* are both missing. That is
+a different failure from every theory in sections 15.1–15.25, which all assumed dyld knew the path and
+rejected the cache for a reason.
+
+`dyld cache '%s' not loaded: %s` is the format at `__cstring`; the two arguments come from a
+`SharedCacheLoadInfo` whose `error` and `path` were never set. So dyld never located a cache file at all
+— it did not open one, stat one, or find one.
+
+### 15.27 `ignition_get_shared_cache_directory` always returns a real path
+
+Disassembled at `0x5fb80`. It calls `configuration()`, reads `platform` at `[cfg+36]`, compares with
+`#10`, and `csel`s between two `__cstring` entries:
+
+```
+/System/DriverKit/System/Library/dyld/       (platform == 10)
+/System/Library/Caches/com.apple.dyld/       (otherwise)
+```
+
+then `strlcpy(dest, chosen, 1024)`. It cannot return NULL — `strlcpy` of a valid constant into the
+caller's buffer.
+
+Its only caller in the graft path is `graft_select_fire` (`0x5e7b0`), which then tests
+`[sp+177] == '/'` and calls `fstatat64`. So the sequence is: get the directory, check it is absolute,
+stat something inside it.
+
+**So the path is known and absolute, and the failure is after that.** The `(null)` in the message must be
+a `SharedCacheLoadInfo` that the graft path never filled, meaning `graft_select_fire` decided not to
+graft at all.
+
+### 15.28 What that changes
+
+Everything in 15.1–15.25 treated the symptom as "dyld rejects the cache". It does not reject it: **it
+never gets a cache to reject.** The `(null)` proves the load info was empty.
+
+The next thing to look at is therefore the branch in `graft_select_fire` that returns without setting
+the load info — the one taken when `fstatat64` fails, or when the platform comparison sends it down the
+DriverKit path. Both are readable in the same function.
+
+**Also worth noting:** `dyld[3]: PATH=/bin:/usr/bin` and the rest of `DYLD_PRINT_ENV` output *do* appear,
+so dyld honours its debug environment. Section 15.7's "dyld prints nothing" was another consequence of
+`DYLD_SHARED_REGION=private`, not of restriction.
