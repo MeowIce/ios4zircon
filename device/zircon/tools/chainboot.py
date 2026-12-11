@@ -38,7 +38,7 @@ import sys
 
 CHAIN_OFFSET = 0x40000
 BOOT_PARTITION = 64 << 20               # BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864
-LOAD_PA = int(os.environ.get('CHAIN_LOAD_PA', '0x3fff8000'), 0)   # where LK puts the kernel (platform.h): to be confirmed
+LOAD_PA = int(os.environ.get('CHAIN_LOAD_PA', '0x40000000'), 0)   # BOARD_KERNEL_BASE 0x3fff8000 + OFFSET 0x8000 (BoardConfig)
 DTB_PA = int(os.environ.get('CHAIN_DTB_PA', '0x47c80000'), 0)     # where LK puts its tree (BoardConfig): to be confirmed
 LZ4_LEGACY = b'\x02\x21\x4c\x18'
 LZ4_CHUNK = 8 << 20                     # the legacy format's block, as Linux's and LK's decompressors expect it
