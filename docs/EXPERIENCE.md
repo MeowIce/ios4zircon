@@ -2045,3 +2045,53 @@ dyld passes to `openat` — not a name computed to match it. That is a single pr
 investigation one way or the other.
 
 **The goal is not met.** Everything the cache needs is correct and present; the userland does not start.
+
+### 15.64 FOUND IT: two cache files were packed as zero-byte files
+
+`dyld_shared_cache_arm64.28.dyldlinkedit` and `dyld_shared_cache_arm64.42.dyldlinkedit` are
+**decmpfs-compressed on the Mac**: an **empty data fork** with the bytes in
+`com.apple.ResourceFork` and a 16-byte `com.apple.decmpfs` header alongside.
+
+```
+dyld_shared_cache_arm64.28.dyldlinkedit                      0 B
+dyld_shared_cache_arm64.28.dyldlinkedit:com.apple.ResourceFork  5.6 M
+dyld_shared_cache_arm64.42.dyldlinkedit                      0 B
+dyld_shared_cache_arm64.42.dyldlinkedit:com.apple.ResourceFork 81.8 M
+```
+
+Both headers decode to `cmpf` / **type 14** (LZBITMAP in the resource fork) with an uncompressed size
+in the hundreds of megabytes. And the image this port boots had **size 0 and no decmpfs attribute** for
+that file, because `mkapfs.py`'s `compressed_fork()` read the empty data fork and never looked at the
+sidecar attributes.
+
+That is the whole failure, and it explains every measurement in 15.39-15.63 at once:
+
+- `preflightSubCacheFile` opens each declared suffix, and `.28.dyldlinkedit` / `.42.dyldlinkedit` open
+  fine — an empty file opens;
+- `preflightCacheFile` then needs `pread(fd, 16384) == 16384`, and an empty file returns **0**, so the
+  file is rejected, `preflightSubCacheFile` returns 0, and `0x39dc4 tbz w0,#0,0x39f1c` abandons the
+  whole mapping;
+- so `map_and_slide_2_np` is never called, `check_np` stays empty, and dyld prints `(null)`.
+
+Nothing was wrong with the kernel, the path, the header, the magic or the VM map.
+
+### 15.65 Two fixes, and the tool that proves them
+
+1. `tools/apfs/apfs.py` — `decmpfs_lzbitmap_rsrc()`, decmpfs **type 14**: n+1 little-endian offsets from
+   the fork's start, piece *i* between the i-th and the next, each piece a zbitmap stream when it
+   starts with `Z` or the bytes after a marker whose low four bits are set. This is the kernel's own
+   rule (`bsd/miscfs/apfs/apfs_lib.c`, `apfs_decode_piece`). Dispatch accepts type 14 now.
+2. `tools/apfs/mkapfs.py` — `macos_compressed_content()`: when a file's data fork is empty and both
+   sidecar attributes are present, decompress from them instead. `compressed_fork()` calls it.
+
+The decompression uses the tree's own `libzbitmap`, built as a host tool (`tools/zbm_host`, from
+`bsd/miscfs/apfs/libzbitmap/libzbitmap.c`), so the reader and the kernel agree by construction rather
+than by a second implementation.
+
+Verified:
+
+```
+mkapfs.macos_compressed_content(...42.dyldlinkedit) -> 334102528 bytes, b'dyld_v1   arm64\0'
+```
+
+The goal is not met yet — this is the defect, and the images have to be rebuilt and booted.
