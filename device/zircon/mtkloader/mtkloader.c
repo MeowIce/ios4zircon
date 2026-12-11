@@ -215,6 +215,7 @@ static uint64_t ufs_xnu_lba, ufs_xnu_blocks;    /* where it is, in 4 KB blocks o
  * boot, so the rescue path never ran and XNU's log was never saved. The pmsg zone is proven to
  * survive a reset -- the XNU boot request travels in it. */
 #define MARKER_PA           PLAT_MARKER_PA
+
 #define MARK_RUNNING        0x4e52584eu /* "NXRN" */
 #define MARK_DONE           0x4e44584eu /* "NXDN" */
 
@@ -480,8 +481,11 @@ static void out_dec(uint64_t v)
 
 /* ---- run state ---- */
 
+static uint32_t marker_keep;      /* the last mark a caller asked for */
+
 static void marker_set(uint32_t v)
 {
+	marker_keep = v;
 	if (v == MARK_RUNNING) {
 		pmsg_put(run_flag, sizeof(run_flag) - 1);
 	} else if (v == MARK_DONE) {
@@ -1477,6 +1481,7 @@ void xnu_returned(uint64_t log_pa, uint64_t len, uint64_t reason, uint64_t code,
 	wdt_disable();
 	xnu_back = 1;
 	marker_set(MARK_DONE);
+
 	uint64_t screen = fbc.base;
 	fbc.base = 0; /* nothing drawn over XNU's console before it has been read */
 	dbg_puts("\n=== what the screen showed when XNU came back ===\n");

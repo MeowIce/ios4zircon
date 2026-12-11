@@ -82,6 +82,12 @@
  * 23f000000-23f1fffff reserved, above the XNU window] ---- */
 #define PLAT_MARKER_PA          0x23f000000ULL
 #define PLAT_PANIC_LOG_BASE     0x23f080000ULL
+/* Debug probe record: the first page of the reserved pstore block, which Android maps no-map and
+ * never touches, 64 KiB below where ramoops starts (/proc/iomem: 48080000-4817ffff reserved,
+ * ramoops at 48090000). Written by the loader on every way out, read back on the next boot.
+ * The first attempt used 0x23efe0000, inside Linux's System RAM, and Android overwrote it -- the
+ * probe read back as garbage, which is how that was learned. */
+#define PLAT_PROBE_PA           0x48080000ULL
 #define MARK_RUNNING            0x4e52584eu /* "NXRN" */
 #define MARK_DONE               0x4e44584eu /* "NXDN" */
 
