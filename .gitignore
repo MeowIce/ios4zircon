@@ -1,0 +1,25 @@
+# Build products and local-only things
+refs/
+target/
+xnu-deps/
+xnu-src/
+backup/
+*.img
+*.bin
+logs/
+
+# Tracker: the CLI stays outside the repo, keys never in it
+cli.mjs
+TRACKER_QUEUE.md
+.env
+.env.*
+
+# Apple / vendor material is never committed
+*.ipsw
+*.dmg
+*.bin
+fw-*/
+
+# python caches
+__pycache__/
+*.pyc

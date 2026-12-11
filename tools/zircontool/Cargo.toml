@@ -1,0 +1,11 @@
+[package]
+name = "zircontool"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+
+[[bin]]
+name = "zircontool"
+path = "src/main.rs"
