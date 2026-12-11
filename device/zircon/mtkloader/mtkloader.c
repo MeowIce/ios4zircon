@@ -4681,6 +4681,10 @@ static int ufs_xfer(uint32_t dd, uint32_t len, uint32_t ms)
 		p[2] = 0;
 		p[3] = len - 1;
 	}
+	if (len) {
+		/* whatever this core holds of the buffer must not come back over the device's bytes */
+		dcache_clean_range(buf, len);
+	}
 	__asm__ volatile("dsb sy" ::: "memory");
 	wr32(PLAT_UFSHCI_BASE + UFS_IS, ufs_rd(UFS_IS));
 	wr32(PLAT_UFSHCI_BASE + UFS_UTRLDBR, 1);
@@ -4695,6 +4699,10 @@ static int ufs_xfer(uint32_t dd, uint32_t len, uint32_t ms)
 		return -1;
 	}
 	wr32(PLAT_UFSHCI_BASE + UFS_UTRLCNR, ufs_rd(UFS_UTRLCNR));
+	if (len) {
+		/* and the controller wrote past this core's cache: drop it so the bytes are seen */
+		dcache_clean_range(buf, len);
+	}
 	ocs = d[2] & 0xff;
 	if (ocs) {
 		out("  OCS ");
