@@ -189,7 +189,8 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #endif
 #define XNU_UFS             (XNU_ROOT_UFS || XNU_UFS_TEST)
 static int ufs_xnu_ok;                          /* the UFS is up for the kernel, the partition found: */
-static uint64_t ufs_xnu_lba, ufs_xnu_blocks;    /* where it is, in 4 KB blocks of LUN 2 */
+static uint64_t ufs_xnu_lba, ufs_xnu_blocks;
+static uint32_t ufs_xnu_bsize;          /* the block size those are counted in */
 /*
  * The page XNU's storage driver reads this phone's partitions through (XNU: bsd/dev/redwood_ufs.c,
  * struct loader_block, magic "RDWBLOCK" version 3). It is filled in ufs_for_xnu() and its physical
@@ -261,6 +262,8 @@ static void lb_serve(uint64_t seconds);
 static int lb_answer_once(void);
 static uint64_t lb_ms(void);
 static int ufs_read10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize);
+static int ufs_find_part(const char *name, uint32_t bsize);
+
 static int lb_serve_armed;
 static volatile uint64_t *lb_live;      /* loader_live: { magic, heartbeat, ... } */
 
@@ -3953,7 +3956,6 @@ static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64
 	*at++ = '\n';
 	pmsg_put(buf, (uint32_t)(at - buf));
 }
-
 static int xnu_requested(void)
 {
 	return pmsg_take(boot_xnu_flag, sizeof(boot_xnu_flag) - 1);
@@ -4494,6 +4496,48 @@ static volatile uint32_t ufs_utrl[8 * 32] __attribute__((aligned(1024)));
 static volatile uint32_t ufs_utmrl[20 * 8] __attribute__((aligned(1024)));
 static volatile uint8_t ufs_ucd[2048] __attribute__((aligned(128)));
 static volatile uint8_t ufs_buf[UFS_BUF_SIZE] __attribute__((aligned(4096)));
+
+
+/*
+ * A request can also be a line in the misc partition. misc survives everything Android does, so
+ * unlike /dev/pmsg0 -- whose zone Linux fills and then stops taking writes into, measured: a
+ * write returns 0 and never appears in pmsg-ramoops-0 -- a request left there is still there at
+ * the next boot.
+ */
+static int
+misc_requested(uint32_t bsize)
+{
+	static const char want[] = "DARWIN-REDWOOD:BOOT-XNU";
+	volatile uint8_t *b = ufs_buf;
+	uint64_t lba, blocks, saved_lba = ufs_xnu_lba, saved_blocks = ufs_xnu_blocks;
+
+	if (!ufs_find_part("misc", bsize)) {
+		ufs_xnu_lba = saved_lba;
+		ufs_xnu_blocks = saved_blocks;
+		return 0;
+	}
+	lba = ufs_xnu_lba;
+	blocks = ufs_xnu_blocks;
+	ufs_xnu_lba = saved_lba;
+	ufs_xnu_blocks = saved_blocks;
+	if (blocks == 0 || ufs_read10(2, (uint32_t)lba, 1, bsize)) {
+		return 0;
+	}
+	/* after Android's 2 KB bootloader control block: that is what the request may not touch */
+	for (uint32_t at = 2048; at + sizeof(want) - 1 <= bsize; at++) {
+		uint32_t k = 0;
+
+		while (k < sizeof(want) - 1 && b[at + k] == (uint8_t)want[k]) {
+			k++;
+		}
+		if (k == sizeof(want) - 1) {
+			out("  misc asks for XNU\n");
+			return 1;
+		}
+	}
+	return 0;
+}
+
 
 static uint32_t lb_served;              /* requests answered since the jump */
 
@@ -5291,6 +5335,7 @@ static int ufs_for_xnu(void)
 			lb.buffer_pa = UFS_BUF_PA;
 			memcpy((void *)UFS_BUF_PA, (const void *)ufs_buf, sizeof(ufs_buf));
 			lb.part[0].block_size = bsize;
+			ufs_xnu_bsize = bsize;
 			lb.part[0].blocks = ufs_xnu_blocks;
 			lb.part[0].start_lba = ufs_xnu_lba;
 			lb.part[0].unit = 0;
@@ -5475,6 +5520,24 @@ void mtkloader_main(uint64_t dtb)
 #endif
 #if XNU_UFS
 	ufs_xnu_ok = ufs_for_xnu();
+	/*
+	 * The misc partition can only be read once the controller is up, which is here -- after the
+	 * pmsg request was already looked at. A request there is what survives an Android that has
+	 * filled its pmsg zone, so it is read now and honoured the same way.
+	 */
+	out("request: pmsg ");
+	out_dec((uint64_t)xnu_wanted);
+	out(" ufs_ok ");
+	out_dec((uint64_t)ufs_xnu_ok);
+	out(" bsize ");
+	out_dec((uint64_t)ufs_xnu_bsize);
+	out("\n");
+	if (!xnu_wanted && ufs_xnu_ok && ufs_xnu_bsize && misc_requested(ufs_xnu_bsize)) {
+		xnu_wanted = 1;
+	}
+	if (!xnu_wanted) {
+		chain_android();
+	}
 #endif
 #if XNU_TOUCH
 	{
