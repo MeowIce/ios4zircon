@@ -224,6 +224,10 @@ static const char done_flag[] = "ZIRCON-XNU-DONE";
 static int pmsg_put(const char *flag, uint32_t n);
 static int pmsg_take(const char *flag, uint32_t n);
 
+/* "XNU-RET r=<reason> c=<code> e=<elr> f=<far>" in the pmsg zone: the one channel proven to survive
+ * a reset on this phone. Built by hand because there is no printf here (MMU off, no libc). */
+static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64_t far);
+
 #define MH_MAGIC_64         0xfeedfacfu
 #define LC_SEGMENT_64       0x19
 #define LC_SYMTAB           0x2
@@ -1480,6 +1484,7 @@ void xnu_returned(uint64_t log_pa, uint64_t len, uint64_t reason, uint64_t code,
 
 	wdt_disable();
 	xnu_back = 1;
+	pmsg_xnu_return(reason, code, elr, far);   /* first: pmsg is the only channel that survives */
 	marker_set(MARK_DONE);
 
 	uint64_t screen = fbc.base;
@@ -3695,6 +3700,51 @@ static int pmsg_put(const char *flag, uint32_t n)
 	}
 	dcache_clean_range(RAMOOPS_PMSG, RAMOOPS_PMSG_SIZE);
 	return 1;
+}
+
+static char *put_str(char *at, const char *s)
+{
+	while (*s) {
+		*at++ = *s++;
+	}
+	return at;
+}
+
+static char *put_num(char *at, uint64_t v)
+{
+	static const char hex[] = "0123456789abcdef";
+	char tmp[17];
+	int k = 0;
+
+	if (v == 0) {
+		*at++ = '0';
+		return at;
+	}
+	while (v && k < 16) {
+		tmp[k++] = hex[v & 0xf];
+		v >>= 4;
+	}
+	while (k) {
+		*at++ = tmp[--k];
+	}
+	return at;
+}
+
+static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64_t far)
+{
+	char buf[72];
+	char *at = buf;
+
+	at = put_str(at, "XNU-RET r=");
+	at = put_num(at, reason);
+	at = put_str(at, " c=");
+	at = put_num(at, code);
+	at = put_str(at, " e=");
+	at = put_num(at, elr);
+	at = put_str(at, " f=");
+	at = put_num(at, far);
+	*at++ = '\n';
+	pmsg_put(buf, (uint32_t)(at - buf));
 }
 
 static int xnu_requested(void)
