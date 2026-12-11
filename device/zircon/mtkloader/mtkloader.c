@@ -190,8 +190,87 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #define XNU_UFS             (XNU_ROOT_UFS || XNU_UFS_TEST)
 static int ufs_xnu_ok;                          /* the UFS is up for the kernel, the partition found: */
 static uint64_t ufs_xnu_lba, ufs_xnu_blocks;    /* where it is, in 4 KB blocks of LUN 2 */
+/*
+ * The page XNU's storage driver reads this phone's partitions through (XNU: bsd/dev/redwood_ufs.c,
+ * struct loader_block, magic "RDWBLOCK" version 3). It is filled in ufs_for_xnu() and its physical
+ * address reaches the kernel as ufs_shared_pa=. Without that argument redwood_ufs_init() returns at
+ * its first line, no /dev/ufs_* node exists, and the kernel panics with "IOFindBSDRoot: specified
+ * root memory device, md0, has not been configured". The layout must match the kernel field for
+ * field: the ask/answer mailboxes and the part[] table are read directly.
+ */
+#define LB_MAGIC        0x4b434f4c42574452ULL   /* "RDWBLOCK" */
+#define LB_VERSION      3u
+#define LB_MAX_PARTS    160u
+
+struct lb_part {
+	char name[36];
+	uint32_t block_size;
+	uint64_t blocks;
+	uint64_t start_lba;
+	uint16_t unit;
+	uint8_t lun;
+	uint8_t flags;
+	uint32_t reserved;
+};
+
+struct lb_page {
+	uint64_t magic;
+	uint32_t version, size;
+	uint32_t parts, buffer_size;
+	uint64_t buffer_pa;
+	uint32_t write_part_plus_one;
+	uint32_t write_reserved;
+	uint64_t write_first;
+	struct {
+		volatile uint32_t request;
+		uint32_t part;
+		uint64_t lba, count;
+		uint32_t op;
+		uint32_t reserved;
+	} ask __attribute__((aligned(128)));
+	struct {
+		volatile uint32_t answered;
+		uint32_t reserved;
+		int64_t status;
+		uint64_t served, failed, bytes, ticks;
+	} answer __attribute__((aligned(128)));
+	struct lb_part part[LB_MAX_PARTS] __attribute__((aligned(128)));
+	/* the kernel's own UFS driver takes the controller over (ufs_native=1); unused by this loader */
+	struct {
+		uint64_t hc_pa;
+		uint64_t area_pa;
+		uint32_t area_size, ucd_offset, ucd_size, slots;
+		uint32_t uefi_utrlba, uefi_utrlbau;
+	} native __attribute__((aligned(128)));
+	struct {
+		volatile uint32_t take_back;
+	} loader_native __attribute__((aligned(128)));
+	struct {
+		volatile uint32_t list_in;
+		uint32_t switched_in, switched_out;
+		volatile uint32_t cnr_at_switch;
+	} kernel_native __attribute__((aligned(128)));
+};
+
+_Static_assert(sizeof(struct lb_page) == 11008, "the page must be the size the kernel expects");
+_Static_assert(__builtin_offsetof(struct lb_page, native) == 10624, "native must land where the kernel reads it");
+
+static struct lb_page lb __attribute__((aligned(4096)));
+/* defined beside their own state further down; used by the boot core's hand-over above them */
+static void lb_serve(uint64_t seconds);
+static int lb_answer_once(void);
+static uint64_t lb_ms(void);
+static int ufs_read10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize);
+static int lb_serve_armed;
+#ifndef XNU_SERVE_SECONDS
+#define XNU_SERVE_SECONDS   120
+#endif
+static uint64_t ufs_page_pa;
+#define UFS_PAGE_PA  (XNU_PHYS_BASE + 0x06000000ULL)    /* inside the XNU window, below SYSTEM_PA */
+#define UFS_BUF_PA   (XNU_PHYS_BASE + 0x06010000ULL)
+
 #if XNU_ROOT_UFS
-#define XNU_ROOT_ARG        "rd=md0 ufs_root=1"
+#define XNU_ROOT_ARG        "rd=md0 root_apfs=ufs_xnusys"
 #elif XNU_UFS_TEST == 2
 #define XNU_ROOT_ARG        "rd=md0 ufs_test=2"
 #elif XNU_UFS_TEST
@@ -307,6 +386,8 @@ struct payload_info {
 	uint32_t kernel_size;
 	const uint8_t *ramdisk;
 	uint32_t ramdisk_size;
+	const uint8_t *ramdisk1;               /* the system image: RAMDisk1, /dev/md1 */
+	uint32_t ramdisk1_size;
 };
 
 /* The XNU symbols the loader works with (kernel virtual addresses, 0 if absent). */
@@ -606,6 +687,9 @@ static int parse_payload(struct payload_info *pi)
 		} else if (strcmp(e->name, "ramdisk") == 0) {
 			pi->ramdisk = p + sizeof(*e);
 			pi->ramdisk_size = e->size;
+		} else if (strcmp(e->name, "ramdisk1") == 0) {
+			pi->ramdisk1 = p + sizeof(*e);
+			pi->ramdisk1_size = e->size;
 		}
 		p += sizeof(*e) + ((e->size + 15) & ~15u);
 	}
@@ -3285,8 +3369,16 @@ static void __attribute__((noreturn)) boot_core_jump(uint64_t entry_pa, uint64_t
 	if (XNU_CORE0_PARK) {
 		core0_park();
 	}
-	core0_off = 1;
-	core0_off = 0x100u | ((uint64_t)psci_cpu_off() & 0xffu);   /* only if it comes back: a refusal */
+	/*
+	 * Core 0 stays to answer the kernel's block requests (redwood_ufs.c): once XNU runs on another
+	 * core nothing else can serve them, and every read ends in "no answer from the loader".
+	 */
+	if (lb_serve_armed) {
+		lb_serve(XNU_SERVE_SECONDS);
+	} else {
+		core0_off = 1;
+		core0_off = 0x100u | ((uint64_t)psci_cpu_off() & 0xffu);   /* only if it comes back: a refusal */
+	}
 	for (;;) {
 		__asm__ volatile("wfe");
 	}
@@ -3538,10 +3630,29 @@ static void __attribute__((noreturn)) run_xnu(void)
 		memset((void *)rd_pa, 0, rd_size);
 		memcpy((void *)rd_pa, pi.ramdisk, pi.ramdisk_size);
 	}
-	/* and the big one off the flash, if it is there (with XNU_ROOT_EMMC the kernel reads it itself) */
-	uint64_t sys_size = 0;       /* no storage driver yet: the payload's RAM disk is the root (docs/porting-mt6897.md) */
+	/*
+	 * The system image (RAMDisk1, /dev/md1). The boot volume in "ramdisk" becomes md0 and its
+	 * /sbin/launchd is stage0, which mounts md1 on /redwood and execs /redwood/bin/init. Passing it
+	 * in the payload is the only way it gets here: XNU cannot read this phone's storage (see
+	 * docs/bringup/root-cause-ufs-page.md).
+	 */
+	uint64_t sys_size = (pi.ramdisk1_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
 	uint64_t sys_pa = sys_size ? SYSTEM_PA : 0;
-	uint64_t sys_span = (sys_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+	uint64_t sys_span = sys_size;
+	if (sys_size) {
+		if (pi.ramdisk1_size > XNU_MEM_SIZE - 0x08000000ULL) {
+			out("system image too large for the XNU window: not passed\n");
+			sys_size = sys_span = 0;
+		} else {
+			memset((void *)sys_pa, 0, sys_size);
+			memcpy((void *)sys_pa, pi.ramdisk1, pi.ramdisk1_size);
+			out("system image: ");
+			out_dec(pi.ramdisk1_size);
+			out(" bytes at ");
+			out_hex(sys_pa);
+			out(" as md1\n");
+		}
+	}
 
 	uint64_t dt_pa = sys_size ? sys_pa + sys_span : rd_pa + rd_size;
 	uint32_t dt_len = build_device_tree(dt_pa, rd_pa, rd_size, sys_pa, sys_span);
@@ -3574,6 +3685,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 			at = boot_arg_add(ba->commandLine, at, " ufs_lun=", 2);
 			at = boot_arg_add(ba->commandLine, at, " ufs_lba=", ufs_xnu_lba);
 			at = boot_arg_add(ba->commandLine, at, " ufs_blocks=", ufs_xnu_blocks);
+			at = boot_arg_add(ba->commandLine, at, " ufs_shared_pa=", ufs_page_pa);
 		}
 #if XNU_TOUCH
 		if (touch_chip != TOUCH_NONE) {
@@ -4368,6 +4480,111 @@ static volatile uint32_t ufs_utrl[8 * 32] __attribute__((aligned(1024)));
 static volatile uint32_t ufs_utmrl[20 * 8] __attribute__((aligned(1024)));
 static volatile uint8_t ufs_ucd[2048] __attribute__((aligned(128)));
 static volatile uint8_t ufs_buf[UFS_BUF_SIZE] __attribute__((aligned(4096)));
+
+static uint32_t lb_served;              /* requests answered since the jump */
+
+static uint64_t
+lb_ms(void)
+{
+	uint64_t pct, frq;
+
+	__asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(pct), "=r"(frq));
+	return frq ? pct / (frq / 1000) : 0;
+}
+
+/*
+ * One request, if the kernel has left one: read the blocks it asked for into its buffer and say so.
+ * This is what the kernel's redwood_ufs.c waits for; unanswered, every read ends in
+ * "ufs: no answer from the loader ... the storage is off from now on".
+ */
+static int
+lb_answer_once(void)
+{
+	volatile struct lb_page *p = (volatile struct lb_page *)UFS_PAGE_PA;
+	uint32_t part, bsize;
+	uint64_t lba, count, off;
+
+	if (p->ask.request == 0 || p->ask.request == p->answer.answered) {
+		return 0;
+	}
+	part = p->ask.part;
+	lba = p->ask.lba;
+	count = p->ask.count;
+	bsize = part < p->parts ? p->part[part].block_size : 0;
+	if (part >= p->parts || bsize == 0 || p->ask.op != 0) {
+		out("loader: refused request: part ");
+		out_dec(part);
+		out(" of ");
+		out_dec(p->parts);
+		out(" bsize ");
+		out_dec(bsize);
+		out(" op ");
+		out_dec(p->ask.op);
+		out("\n");
+		p->answer.status = -22;                 /* EINVAL */
+		p->answer.answered = p->ask.request;
+		p->answer.failed++;
+		return 1;
+	}
+	off = 0;
+	while (off < count) {
+		uint64_t left = count - off;
+		uint32_t blocks = left > 0xffff ? 0xffff : (uint32_t)left;
+		uint32_t bytes = blocks * bsize;
+
+		if (bytes > UFS_BUF_SIZE) {
+			blocks = (uint32_t)(UFS_BUF_SIZE / bsize);
+			bytes = blocks * bsize;
+		}
+		if (blocks == 0 || ufs_read10(p->part[part].lun, (uint32_t)(lba + off), (uint16_t)blocks, bsize)) {
+			out("loader: read 10 failed: lun ");
+			out_dec(p->part[part].lun);
+			out(" lba ");
+			out_dec(lba + off);
+			out(" blocks ");
+			out_dec(blocks);
+			out("\n");
+			p->answer.status = -5;          /* EIO */
+			p->answer.answered = p->ask.request;
+			p->answer.failed++;
+			return 1;
+		}
+		memcpy((void *)UFS_BUF_PA, (const void *)ufs_buf, bytes);
+		off += blocks;
+	}
+	p->answer.status = 0;
+	p->answer.served++;
+	p->answer.bytes += count * bsize;
+	p->answer.answered = p->ask.request;
+	lb_served++;
+	return 1;
+}
+
+/* Answer the kernel until it says it has taken the controller back, or time runs out. */
+static void
+lb_serve(uint64_t seconds)
+{
+	volatile struct lb_page *p = (volatile struct lb_page *)UFS_PAGE_PA;
+	uint64_t deadline;
+
+	/* ufs_for_xnu() stopped the list ("lists stopped"); reads submitted now would never run. */
+	wr32(PLAT_UFSHCI_BASE + UFS_UTRLRSR, 1);
+	out("loader: serving the kernel's reads, transfer list running\n");
+	deadline = lb_ms() + seconds * 1000;
+
+	while (lb_ms() < deadline) {
+		if (p->loader_native.take_back != 0) {
+			break;
+		}
+		if (!lb_answer_once()) {
+			for (volatile int i = 0; i < 4000; i++) {
+			}
+		}
+	}
+	out("loader: served ");
+	out_dec(lb_served);
+	out(" requests to the kernel\n");
+}
 static uint8_t ufs_tag;
 
 static uint32_t ufs_be32(const volatile uint8_t *p)
@@ -5003,6 +5220,42 @@ static int ufs_for_xnu(void)
 		if (st != 0 || bsize != 4096) {
 			out("  LUN 2: no capacity, or blocks not of 4 KB\n");
 		} else if (ufs_find_part(XNU_UFS_PART, bsize)) {
+			/* Publish the page the kernel reads the partition through. */
+			for (uint32_t i = 0; i < sizeof(lb); i++) {
+				((uint8_t *)&lb)[i] = 0;
+			}
+			lb.magic = LB_MAGIC;
+			lb.version = LB_VERSION;
+			lb.size = (uint32_t)sizeof(lb);
+			lb.parts = 1;
+			lb.buffer_size = UFS_BUF_SIZE;
+			lb.buffer_pa = UFS_BUF_PA;
+			memcpy((void *)UFS_BUF_PA, (const void *)ufs_buf, sizeof(ufs_buf));
+			lb.part[0].block_size = bsize;
+			lb.part[0].blocks = ufs_xnu_blocks;
+			lb.part[0].start_lba = ufs_xnu_lba;
+			lb.part[0].unit = 0;
+			lb.part[0].lun = 2;
+			lb.part[0].flags = 0;		/* not BLOCK_PART_UNIT: that one is skipped as a device */
+			{
+				uint32_t k = 0;
+				const char *nm = XNU_UFS_PART;
+				while (*nm && k < 35) {
+					lb.part[0].name[k++] = *nm++;
+				}
+				lb.part[0].name[k] = 0;
+			}
+			memcpy((void *)UFS_PAGE_PA, (const void *)&lb, sizeof(lb));
+			dcache_clean_range(UFS_PAGE_PA, sizeof(lb));
+			ufs_page_pa = UFS_PAGE_PA;
+			lb_serve_armed = 1;
+			out("loader page at ");
+			out_hex(ufs_page_pa);
+			out(": ufs_");
+			out(XNU_UFS_PART);
+			out(", ");
+			out_dec(ufs_xnu_blocks);
+			out(" blocks\n");
 			ok = !XNU_UFS_TEST || ufs_part_sum(bsize);
 		}
 	}
