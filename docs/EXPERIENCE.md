@@ -2328,3 +2328,71 @@ nothing has been drawn.
    visible.
 2. **A frame on the panel** (the driver's `presenterMain` has three threads and no work).
 3. Then touch, GPU, Wi-Fi — all of which the other ports do after the UI is up.
+
+### 15.77 Nobody opens the framebuffer, and the probes say so unambiguously
+
+Added `IOLog` at both user-client entry points — `IOMobileFramebufferUserClient::start()` and the top
+of its `externalMethod()` (first 32 calls only, so the console is not flooded). In a run where the
+driver reports `MiniIOFB: started, 3 panel thread(s)`:
+
+| marker | count |
+|---|---|
+| `MiniIOFB: started` | 1 |
+| `MiniIOFB: client start` | **0** |
+| `MiniIOFB: client call` | **0** |
+
+So **no process ever creates a user client on the display**. The service is registered
+(`registerService()` at `MiniIOMobileFramebuffer.cpp:671`, `setName("disp0")`,
+`kIOUserClientClassKey = "IOMobileFramebufferUserClient"`), the class name is in the kernel image, and
+`IOMobileFramebuffer`/`IOMobileFramebufferUserClient` are both present as strings — but user space never
+opens it.
+
+### 15.78 Why: there is no GPU driver for this phone, and CoreAnimation gives up before the display
+
+`userland/src/inject.c` (loaded into **backboardd** as `/redwood/lib/libredwood.dylib`) decides how
+CoreAnimation draws:
+
+```c
+if (wanted < 0) {
+        gpu = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodGPU"));
+        if (gpu == 0) {
+                gpu = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodMali"));
+        }
+        wanted = gpu != 0;
+}
+if (!wanted) {
+        say("redwood: %s: CoreAnimation keeps its software renderer\n", ...);
+        return;
+}
+```
+
+`RedwoodGPU.cpp` is the driver for **"the phone's Adreno"** — a Qualcomm GPU. This phone is
+**MediaTek (Mali)**, so neither `RedwoodGPU` nor a started `RedwoodMali` matches, `wanted` stays 0,
+and the injection returns before doing anything with the display. `no GPU to draw with` is what the
+log would say; it did not appear in this run, which means the UART took it (the same run also lost
+`MiniIOFB: start,` while printing the success marker after it).
+
+The chain is therefore:
+
+```
+no Mali/Adreno GPU service for MT6886
+    -> libredwood.dylib's window-server hook returns early ("software renderer")
+        -> CoreAnimation never asks for the display
+            -> no IOMobileFramebufferUserClient
+                -> presenterMain has three threads and no picture
+```
+
+### 15.79 What that means for the goal
+
+The **userland is running**: dyld maps the cache, launchd is pid 1, personas resolve,
+`runningboardd`/`backboardd` breathe, **SpringBoard is pid 4 and running**, and the kernel's
+`IOMobileFramebuffer` started with three presenter threads. What is missing between "SpringBoard runs"
+and "a frame is on the panel" is the drawing path, and it needs one of:
+
+1. **`RedwoodMali` actually starting** so `IOServiceMatching("RedwoodMali")` matches and the window
+   server takes its GPU path (`RedwoodMali.cpp` exists in the tree).
+2. **A software drawing path in `libredwood.dylib`** that presents through the framebuffer's user
+   client without a GPU — the injection already knows how to talk to `IOMobileFramebuffer`
+   (`userland/src/eagl.c:4038` matches it by class name), so this is a smaller change than a driver.
+
+Both are real work and neither is a guess. The goal is not met: SpringBoard runs, nothing is drawn.
