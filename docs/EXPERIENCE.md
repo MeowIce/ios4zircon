@@ -2129,3 +2129,49 @@ launchd itself. That is the userland this port has never had.
 changed it. Nothing in the kernel was wrong.
 
 The goal is not met yet: the log stops before anything draws.
+
+### 15.67 Personas were stubbed out; enabling them clears the per-user failure
+
+With the cache fixed, launchd reached the point of starting **per-user** services and failed on every
+one of them:
+
+```
+com.apple.xpc.launchd <Error>: Unable to find persona with type 6: 3 - No such process
+kpersona_find_by_type() failed with ret -1 errno 3
+```
+
+`kern_persona.c` has two halves. With `CONFIG_PERSONAS` unset, the second half (`#else`, line 987) is
+compiled and **every persona call returns `ENOTSUP`** — `persona_find_by_type`, `persona_find`,
+`persona_proc_get` and the rest. Launchd asks for the console user's persona before it may start any
+per-user service, so SpringBoard and everything beside it could not be given an identity.
+
+The option is declared in `config/MASTER` (`config_personas`), but this build never generates or
+includes a `config_personas.h`, so the macro stayed undefined. `bsd/sys/persona.h` now defines it,
+which is the one place that reaches all five files that test it (`kern_persona.c`, `kern_exec.c`,
+`kern_fork.c`, `kern_exit.c`, `sys_persona.c` — each includes that header).
+
+Verified in the built object:
+
+```
+$ llvm-nm kern_persona.o | grep persona_find
+00000000000008b0 T _persona_find_all
+0000000000000898 T _persona_find_by_type
+```
+
+and on the device, in one run:
+
+| measured | before | after |
+|---|---|---|
+| `Unable to find persona` | every user service | **0** |
+| `vm_shared_region_start_address() failed` | every process | **0** |
+| `Using mapping in dyld cache` | 0 | **46** |
+
+### 15.68 What the port does now
+
+launchd starts, dyld maps the shared cache for every image, personas resolve, and per-user services
+spawn: `logd`, `notifyd`, `distnoted`, `runningboardd`, `fseventsd`, `powerd`, `wifid`, and SpringBoard
+among them. The log ends without a panic.
+
+The goal is not met: nothing has drawn on the panel yet. That is the display work in
+`docs/display-a32.md` — the panel needs a kick per frame, and the first kick shows the Apple logo then
+freezes.
