@@ -871,3 +871,81 @@ I/O on the iOS volume. What does not work is the one check that needs a dynamica
 its cause is inside dyld, before it talks to the kernel.
 
 **The goal is not met.** `launchd` has never started on this port.
+
+### 15.13 My own mistake: `DYLD_SHARED_REGION=private` was hiding the path
+
+For several runs dyld produced **no** `check_np`, **no** `map()`, and no output at all, and section 15.9
+read that as "dyld fails before it talks to the kernel". That conclusion was wrong, and it was wrong
+because of a variable this port had set.
+
+`loadDyldCache` at `0x11350` decides everything in four instructions:
+
+```asm
+1136c  ldrb w8, [x0, #4]        ; SharedCacheOptions.something (the private flag)
+11370  cbz  w8, 0x11388         ; clear -> reuseExistingCache, then mapSplitCacheSystemWide
+11384  b    0x39418             ; set   -> mapSplitCachePrivate  <-- no kernel call at all
+```
+
+`mapSplitCachePrivate` (`0x39418`) maps the cache **into the process with mmap**, and never calls
+`shared_region_check_np()` or `shared_region_map_and_slide_2_np()`. `DYLD_SHARED_REGION=private` sets
+that flag. So the silence was self-inflicted: the test environment suppressed the very calls it was
+supposed to observe.
+
+With the variable removed:
+
+```
+shared_region: 0xcc86c9dddf3c5023 [5(hello_dyn)] -> check_np(0x16faabb80)
+shared_region: 0xcc86c9dddf3c5023 [5(hello_dyn)] check_np(0x16faabb80) vm_shared_region_start_address() failed
+shared_region: 0xcc86c9dddf3c5023 [5(hello_dyn)] check_np(0x16faabb80) <- 0x0 12
+```
+
+Eighteen `check_np` calls, every one `ENOMEM` (12). So dyld **does** talk to the kernel, exactly as the
+three external sources said, and the `maxSlide` family of fixes is back in play.
+
+### 15.14 The syscall is there and is never reached
+
+`mapSplitCacheSystemWide` (`0x39c7c`) is the function that would map, and its call sequence is:
+
+```asm
+39d14  preflightMainCacheFile
+39dc0  preflightSubCacheFile
+39e0c  vm_allocate
+3a024  __shared_region_map_and_slide_2_np      <-- the syscall
+```
+
+`preflightMainCacheFile` ends in `openat()` on the cache path; this port's own probe already proved
+`open()` and `read()` work there. So preflight should pass and the syscall should fire — and it does
+not, in any run. `syscalls.master:536` wires it (`NO_SYSCALL_STUB`), and the string is in the built
+kernel, so the kernel side exists.
+
+### 15.15 The mechanism that fits everything
+
+`vm_shared_region_start_address()` returns `KERN_INVALID_ADDRESS` when
+`sr_first_mapping == (mach_vm_offset_t)-1` — the region created for the task by `vm_map_exec` is
+**empty**, and that is what `shared_region_check_np` reports as `ENOMEM`.
+
+dyld's `reuseExistingCache` (`0x39b14`) runs **first**, before anything is mapped, and it asks
+`check_np` whether a region already exists. An empty region gives `ENOMEM`. On this userland that is
+treated as a refusal, and the run ends before `mapSplitCacheSystemWide` is called.
+
+On a device the region is **not** empty by the time any process asks, because `launchd` is the first
+process and it maps the cache itself. This port runs `init` as pid 1 and `hello_dyn` as a child, so
+the region is still empty when `hello_dyn`'s dyld asks.
+
+**So the check is testing something that cannot be true yet in this boot order.** The next thing to try
+is to have `init` itself load a dynamically linked binary **before** anything else, so that dyld maps
+the cache into the process it is starting rather than trying to reuse an empty region — or to make
+`vm_shared_region_start_address()` report the base address for an empty region, which is a one-line
+kernel change and directly testable.
+
+### 15.16 What is now known for certain
+
+| Fact | Evidence |
+|---|---|
+| the cache is openable and readable from userland | `open ...: 3, read 32: dyld_v1` |
+| the cache is complete and well-formed | 50 suffixes incl. all of `.01`..`.42`, `platform = 2` (`PLATFORM_IOS`), valid UUID |
+| dyld does consult the kernel | 18 `check_np` calls with `ENOMEM` |
+| the kernel's mapping syscall is wired | `syscalls.master:536`, string in the built kernel |
+| dyld never reaches it | zero `map()` / `map_with_linking_np` / `vm_shared_region_map_file` lines |
+| the region is empty at that moment | `sr_first_mapping == -1` is the only path to `KERN_INVALID_ADDRESS` |
+| `DYLD_SHARED_REGION=private` suppresses the whole path | `loadDyldCache` `0x11370` / `0x11384` |
