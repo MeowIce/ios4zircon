@@ -191,6 +191,7 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 static int ufs_xnu_ok;                          /* the UFS is up for the kernel, the partition found: */
 static uint64_t ufs_xnu_lba, ufs_xnu_blocks;
 static uint32_t ufs_xnu_bsize;          /* the block size those are counted in */
+static int ufs_misc_asks;               /* the misc partition holds a request: ufs_for_xnu() read it */
 /*
  * The page XNU's storage driver reads this phone's partitions through (XNU: bsd/dev/redwood_ufs.c,
  * struct loader_block, magic "RDWBLOCK" version 3). It is filled in ufs_for_xnu() and its physical
@@ -4520,11 +4521,17 @@ misc_requested(uint32_t bsize)
 	blocks = ufs_xnu_blocks;
 	ufs_xnu_lba = saved_lba;
 	ufs_xnu_blocks = saved_blocks;
-	if (blocks == 0 || ufs_read10(2, (uint32_t)lba, 1, bsize)) {
+	/* the block that holds offset 1 MB, and the one after it, in case the line straddles them */
+	uint64_t at_lba = lba + 0x100000 / bsize;
+	if (blocks < 0x100000 / bsize + 2 || ufs_read10(2, (uint32_t)at_lba, 2, bsize)) {
 		return 0;
 	}
-	/* after Android's 2 KB bootloader control block: that is what the request may not touch */
-	for (uint32_t at = 2048; at + sizeof(want) - 1 <= bsize; at++) {
+	/*
+	 * One megabyte in: the first kilobytes of misc are Android's bootloader control block and
+	 * its command structs, which the bootloader rewrites (measured: a request at 2048 came back
+	 * with the first eleven bytes replaced by the BCB). The rest of the 4 MB partition is zeros.
+	 */
+	for (uint32_t at = 0x100000 % bsize; at + sizeof(want) - 1 <= 2 * bsize; at++) {
 		uint32_t k = 0;
 
 		while (k < sizeof(want) - 1 && b[at + k] == (uint8_t)want[k]) {
@@ -5382,6 +5389,17 @@ static int ufs_for_xnu(void)
 			ok = !XNU_UFS_TEST || ufs_part_sum(bsize);
 		}
 	}
+	/*
+	 * The misc partition, while the list is still running: this is the last moment anything can
+	 * be read through the controller, and a request left there is the one that survives an
+	 * Android whose pmsg zone is full (see misc_requested()).
+	 */
+	if (ok && ufs_xnu_bsize) {
+		ufs_misc_asks = misc_requested(ufs_xnu_bsize);
+		if (ufs_misc_asks) {
+			out("  misc said XNU\\n");
+		}
+	}
 	wr32(PLAT_UFSHCI_BASE + UFS_UTRLRSR, 0);
 	wr32(PLAT_UFSHCI_BASE + UFS_UTMRLRSR, 0);
 	if (ok) {
@@ -5450,7 +5468,13 @@ void mtkloader_main(uint64_t dtb)
 	}
 
 	plog_reset();
-	if (!boot_choice(xnu_wanted)) {
+	/*
+	 * pmsg may be out of room for a request (measured on this phone: a write to /dev/pmsg0
+	 * returns 0 and never appears in pmsg-ramoops-0), so boot_choice() is not asked yet: the
+	 * misc partition can hold the request instead, and reading it needs the controller up.
+	 * ufs_for_xnu() below is that bring-up; the decision is made there.
+	 */
+	if (xnu_wanted && !boot_choice(1)) {
 		chain_android();
 	}
 	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
@@ -5519,20 +5543,17 @@ void mtkloader_main(uint64_t dtb)
 	chain_android();
 #endif
 #if XNU_UFS
+	/*
+	 * Brought up either way: when pmsg had no request this is also how the misc partition is
+	 * read, and only then is the choice made between XNU and Android.
+	 */
 	ufs_xnu_ok = ufs_for_xnu();
 	/*
 	 * The misc partition can only be read once the controller is up, which is here -- after the
 	 * pmsg request was already looked at. A request there is what survives an Android that has
 	 * filled its pmsg zone, so it is read now and honoured the same way.
 	 */
-	out("request: pmsg ");
-	out_dec((uint64_t)xnu_wanted);
-	out(" ufs_ok ");
-	out_dec((uint64_t)ufs_xnu_ok);
-	out(" bsize ");
-	out_dec((uint64_t)ufs_xnu_bsize);
-	out("\n");
-	if (!xnu_wanted && ufs_xnu_ok && ufs_xnu_bsize && misc_requested(ufs_xnu_bsize)) {
+	if (!xnu_wanted && ufs_misc_asks) {
 		xnu_wanted = 1;
 	}
 	if (!xnu_wanted) {
