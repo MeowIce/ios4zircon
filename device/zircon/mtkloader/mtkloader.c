@@ -5302,6 +5302,25 @@ static int ufs_for_xnu(void)
 			dcache_clean_range(UFS_PAGE_PA, sizeof(lb));
 			ufs_page_pa = UFS_PAGE_PA;
 			lb_serve_armed = 1;
+			/*
+			 * Prove the path the kernel will use: read block 0 of the partition the same
+			 * way, and say what is at byte 32 of it. An APFS container has NXSB there, so
+			 * this one line settles whether the mount can work before the jump.
+			 */
+			if (ufs_read10(2, (uint32_t)ufs_xnu_lba, 1, bsize) == 0) {
+				volatile uint8_t *b0 = ufs_buf;
+
+				out("  block 0 of ufs_");
+				out(XNU_UFS_PART);
+				out(" at lba ");
+				out_dec(ufs_xnu_lba);
+				out(": ");
+				out_putc(b0[32]);
+				out_putc(b0[33]);
+				out_putc(b0[34]);
+				out_putc(b0[35]);
+				out(" (want NXSB)\n");
+			}
 			out("loader page at ");
 			out_hex(ufs_page_pa);
 			out(": ufs_");
