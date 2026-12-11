@@ -2735,3 +2735,68 @@ that answered this one — a counter in a sysctl — because `panic()` and `prin
 a shipped daemon are both unreliable here and a kernel counter is not.
 
 The goal is not met. SpringBoard runs; the display is built, started and never opened.
+
+### 15.94 The scratch sysctl works, and it says the library's constructor never runs
+
+`kern.fb_diag` is a 256-byte `CTLFLAG_RW` string in the display driver. Writes from user space work —
+`svc_test` wrote `svc_test;` and read it back, several runs running. The value is short, so the UART
+cannot garble it.
+
+`userland/src/inject.c` (that is, `libredwood.dylib`) now appends a tag at each step of
+`redwood_init()`: its very first line (`diag0`), then `name`, `nocache`/`cache`, and in `opengl_es()`
+`noGL`/`hasGL`, `noGPU`/`wantsGL`. In a run where `svc_test` appended and read the string back:
+
+```
+svc_test fb diag: svc_test;
+```
+
+**No `diag0`.** The tag written on the constructor's **first line** is absent, so `redwood_init` never
+executes in any process that runs, and `opengl_es()` is never reached.
+
+### 15.95 A real defect found on the way: the injection matched the path, not the name
+
+`exec_inject_env` compares the config's words against
+`imgp->ip_ndp->ni_cnd.cn_nameptr` with a **same-length** `strncmp` (`kern_exec.c:5712`). That pointer is
+the path **as exec was given it** — for a launchd job, `/usr/libexec/backboardd`, not `backboardd`. So
+no config word of `backboardd` could ever match, and the library was never injected.
+
+Fixed by comparing the **base name**:
+
+```c
+for (size_t k = namelen; k > 0; k--) {
+        if (name[k - 1] == '/') {
+                namelen -= k;
+                name += k;
+                break;
+        }
+}
+```
+
+The sysctl was confirmed correct first, from user space: `kern.exec_inject` reads back **288 bytes,
+first byte 47** (`/`) — exactly the text of `etc/inject.conf`.
+
+After the fix the library still does not run (`diag0` absent, `fb_client_opens` 0), so there is at
+least one more link broken between "the kernel puts `DYLD_INSERT_LIBRARIES` in the environment" and
+"dyld loads the library". The two candidates, both checkable with the same scratch string:
+
+1. the variable is added but dyld ignores it for these binaries (a restricted/code-signed process
+   skips `DYLD_*`), or
+2. the variable never reaches `execve` because the path taken is not `exec_extract_strings`' injection
+   point for a `posix_spawn`ed process.
+
+That is where this session stopped: the measurement channel is now good enough to answer it in one
+boot, which it was not before.
+
+### 15.96 What the session proved
+
+| claim | evidence | kind |
+|---|---|---|
+| no process opens the display | `fb_client_opens == 0` × 12 from a launchd job | number |
+| no method is called on it | `fb_client_calls == 0` | number |
+| the driver starts | `MiniIOFB: started, 3 panel thread(s)`, `d=32`, 1220x2715 | console |
+| the injection config reaches the kernel | `kern.exec_inject` = 288 bytes, first byte `/` | number + byte |
+| the kernel matched the wrong string | `cn_nameptr` is the full path; `strncmp` is length-equal | code, fixed |
+| the library's constructor does not run | `diag0` absent from `kern.fb_diag` after appending | number-free string |
+
+**The goal is not met.** SpringBoard runs, the display is complete and idle, and the injected library
+that would draw into it is never loaded.
