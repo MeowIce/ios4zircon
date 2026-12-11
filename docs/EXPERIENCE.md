@@ -2696,3 +2696,42 @@ flash needs its own bounded wait, and a long chain of `&&` between `adb` and `fa
 that can be left in the bootloader.
 
 The goal is not met.
+
+### 15.92 The answer, as a number: opens 0, calls 0
+
+`syst_test` is a launchd job, so it runs after launchd has had its chance to start backboardd and
+SpringBoard. It reads the two counters twelve times, half a second apart:
+
+```
+svc_test fb counters #0: opens 0 calls 0
+svc_test fb counters #1: opens 0 calls 0
+svc_test fb counters #2: opens 0 calls 0
+svc_test fb counters #5: opens 0 calls 0
+svc_test fb counters #8: opens 0 calls 0
+```
+
+With, in the same run, `SpringBoard` 16 lines. **No process opens the display, and no method is ever
+called on it.** That is a number out of a kernel counter rather than a console line, so the UART
+cannot have invented it, and it settles the question the last three sessions kept re-asking.
+
+This agrees with the panic probe of 15.88 (0 firings) and with every earlier `client start` count of 0.
+
+### 15.93 What is now proven about the display, and what is left
+
+| claim | evidence | kind |
+|---|---|---|
+| driver allocates, inits, attaches, starts | `creation failed` never prints; `started, 3 panel thread(s)` | console + absence |
+| depth 32, 1220x2715, pitch 4992 | `MiniIOFB: start, 1220x2715 d=32`; driver's own line | console |
+| display node published | `publishDisplayNode()` runs on the `start()` success path | code |
+| **no process opens it** | `kern.fb_client_opens == 0` read 12× from a launchd job | **number** |
+| **no method called on it** | `kern.fb_client_calls == 0` | **number** |
+| drawing path built and shipped | `libOSMesa.8.dylib` 11,428,852 B + `libredwood-gl.dylib` 541,864 B in the image | image contents |
+| injection configured | `kern.exec_inject` accepted; `backboardd`'s file name matches the config word | code + log |
+
+So the display is complete and idle, and the work left is inside `backboardd`'s use of the injected
+library: either `redwood_init()` returns at one of its two silent checks, or `opengl_es()` returns
+before loading `libredwood-gl.dylib`. Both are userland, and both can be answered with the same trick
+that answered this one — a counter in a sysctl — because `panic()` and `printf()` from a library inside
+a shipped daemon are both unreliable here and a kernel counter is not.
+
+The goal is not met. SpringBoard runs; the display is built, started and never opened.
