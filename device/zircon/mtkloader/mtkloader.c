@@ -227,6 +227,7 @@ static int pmsg_take(const char *flag, uint32_t n);
 /* "XNU-RET r=<reason> c=<code> e=<elr> f=<far>" in the pmsg zone: the one channel proven to survive
  * a reset on this phone. Built by hand because there is no printf here (MMU off, no libc). */
 static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64_t far);
+static void pmsg_tag(const char *tag, uint64_t value);
 
 #define MH_MAGIC_64         0xfeedfacfu
 #define LC_SEGMENT_64       0x19
@@ -494,6 +495,11 @@ static void marker_set(uint32_t v)
 		pmsg_put(run_flag, sizeof(run_flag) - 1);
 	} else if (v == MARK_DONE) {
 		pmsg_put(done_flag, sizeof(done_flag) - 1);
+	} else {
+		/* 0: nothing is pending. Without this a DONE left by the last return is never removed,
+		 * every later boot chains straight to Android, and a BOOT-XNU request is never read. */
+		(void)pmsg_take(run_flag, sizeof(run_flag) - 1);
+		(void)pmsg_take(done_flag, sizeof(done_flag) - 1);
 	}
 }
 
@@ -3730,6 +3736,20 @@ static char *put_num(char *at, uint64_t v)
 	return at;
 }
 
+/* "ZIRCON-<tag> <hex>" in the pmsg zone: the boot chain's own checkpoints, for the next boot to read. */
+static void pmsg_tag(const char *tag, uint64_t value)
+{
+	char buf[48];
+	char *at = buf;
+
+	at = put_str(at, "ZIRCON-");
+	at = put_str(at, tag);
+	*at++ = ' ';
+	at = put_num(at, value);
+	*at++ = '\n';
+	pmsg_put(buf, (uint32_t)(at - buf));
+}
+
 static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64_t far)
 {
 	char buf[72];
@@ -3752,9 +3772,9 @@ static int xnu_requested(void)
 	return pmsg_take(boot_xnu_flag, sizeof(boot_xnu_flag) - 1);
 }
 
-static int boot_choice(void)
+static int boot_choice(int wanted)
 {
-	int xnu = MENU_DEFAULT_XNU || xnu_requested();
+	int xnu = wanted;
 	uint64_t screen = fbc.base;
 
 	fbc.base = 0;
@@ -4933,7 +4953,10 @@ static int ufs_for_xnu(void)
 		out(", HCS ");
 		out_hex(ufs_rd(UFS_HCS));
 		out(", lists stopped)\n");
+		pmsg_tag("UFSOK", ufs_xnu_lba);
+		pmsg_tag("UFSBLK", ufs_xnu_blocks);
 	} else {
+		pmsg_tag("UFSFAIL", 0);
 		out("UFS: not for the kernel this time; HCE <- 0\n");
 		wr32(PLAT_UFSHCI_BASE + UFS_HCE, 0);
 		ufs_wait(UFS_HCE, 1, 0, 100);
@@ -4974,11 +4997,13 @@ void mtkloader_main(uint64_t dtb)
 	out("\n");
 	fbcon_init(fb_base, fb_pitch, 0, PLAT_FB_SCALE);
 
-	if (mark == MARK_DONE) {
+	/* The request is read first: a DONE left by the previous return must not swallow it. */
+	int xnu_wanted = MENU_DEFAULT_XNU || xnu_requested();
+	if (!xnu_wanted && mark == MARK_DONE) {
 		/* XNU's log was saved when it came back; leave ramoops as it is. */
 		chain_android();
 	}
-	if (mark == MARK_RUNNING) {
+	if (!xnu_wanted && mark == MARK_RUNNING) {
 		rescue_log();
 		/* DRAM is behind the cache: clean the zone before Android's own ramoops init resets it. */
 		plog_flush();
@@ -4987,7 +5012,7 @@ void mtkloader_main(uint64_t dtb)
 	}
 
 	plog_reset();
-	if (!boot_choice()) {
+	if (!boot_choice(xnu_wanted)) {
 		chain_android();
 	}
 	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
