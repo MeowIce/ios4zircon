@@ -63,11 +63,14 @@
 #define PLAT_LK_FB_PITCH        (1248u * 4u)
 #define PLAT_FB_PITCH_MAX       (2048u * 4u)
 
-/* ---- DRAM [phone: must come from a probe; these are the reference's, not this phone's] ----
- * 8 GB on the phone [agent: MemTotal 7,538,620 kB]. ---- */
+/* ---- DRAM [phone: /proc/iomem, 2026-12-11] ----
+ * 8 GB [agent: MemTotal 7,538,620 kB]; DRAM ends at 0x240000000. The low 4 GB is fragmented by LK,
+ * Android, TEE, SCP and the framebuffer (fd91f000-ffffefff), so XNU gets the contiguous 5 GB region:
+ * /proc/iomem has "140000000-23effffff : System RAM" with only 234c10000..23e2e3fff reserved inside.
+ * 0x140000000 + 0x0f0000000 = 0x230000000, clear of that hole. ---- */
 #define PLAT_DRAM_TOP           0x240000000ULL
-#define PLAT_XNU_PHYS_BASE      0xc0000000ULL
-#define PLAT_XNU_MEM_SIZE       0x80000000ULL
+#define PLAT_XNU_PHYS_BASE      0x140000000ULL
+#define PLAT_XNU_MEM_SIZE       0x0f0000000ULL
 
 /* ---- image / chain [cfg]: BOARD_KERNEL_BASE 0x3fff8000, BOARD_KERNEL_OFFSET 0x8000, TAGS_OFFSET 0x07c88000 ---- */
 #define PLAT_KERNEL_PA          0x3fff8000ULL
@@ -75,9 +78,10 @@
 #define PLAT_CHAIN_STUB_PA      0x4a000000ULL   /* [phone] */
 #define PLAT_DTB_PA             0x47c80000ULL
 
-/* ---- run marker and panic log [phone: to be placed by the probe; u-boot/iomem free DRAM] ---- */
-#define PLAT_MARKER_PA          0x22fe00000ULL
-#define PLAT_PANIC_LOG_BASE     0x22fe80000ULL
+/* ---- run marker and panic log [phone: in DRAM no one else writes; /proc/iomem shows
+ * 23f000000-23f1fffff reserved, above the XNU window] ---- */
+#define PLAT_MARKER_PA          0x23f000000ULL
+#define PLAT_PANIC_LOG_BASE     0x23f080000ULL
 #define MARK_RUNNING            0x4e52584eu /* "NXRN" */
 #define MARK_DONE               0x4e44584eu /* "NXDN" */
 

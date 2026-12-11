@@ -24,3 +24,7 @@ fw-*/
 __pycache__/
 *.pyc
 .work/
+
+# Local-only notes (paths, usernames, serials): never committed
+.work/
+LOCAL-NOTES.md
