@@ -3273,3 +3273,54 @@ shows a good path or shows exactly how the string is wrong.
 
 **The goal is not met.** SpringBoard runs; every kernel-side step of the injection is measured as
 working and the library still never loads into the one process that owns the display.
+
+### 15.119 The value is perfect, and dyld still does not load the library
+
+Recorded the **value** rather than its presence. Read with `od`, the string backboardd receives is:
+
+```
+DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood.dylib
+```
+
+Character for character correct: right variable name, `=`, the right path, no truncation, no stale byte,
+`\r\n` from the console print and nothing else.
+
+That closes the kernel side completely. Every link is now measured, not inferred:
+
+| link | measured |
+|---|---|
+| `exec_inject_env` matches backboardd | `SEEN:backboardd` |
+| it builds the variable | config 288 B, first byte `/` |
+| `exec_add_user_string` accepts it | `ADD0:backboardd` |
+| it survives into the final environment | `ENV1:backboardd` |
+| **the value is exactly right** | `DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood.dylib` |
+| backboardd's dyld runs | `check_np [7(backBoardd)]` |
+| the process is not restricted | `cs_require_lv()` returns 0; `CS_RESTRICT` cleared |
+| the library file is in the image | `diag0` present in `root.apfs` |
+| **the library's first instruction runs** | **never** |
+
+So XNU hands backboardd exactly the right environment, dyld starts in that process, and
+`/redwood/lib/libredwood.dylib` is never loaded.
+
+### 15.120 The honest conclusion of this session
+
+The failure is not in the kernel. It is in dyld's handling of `DYLD_INSERT_LIBRARIES` for this binary,
+and the remaining explanations are all **dyld's own**:
+
+1. **the leading `DYLD_` variables are read from the environment the kernel built, but this dyld is the
+   one *inside the shared cache*** (`/usr/lib/dyld` is a stub; the real code is in
+   `dyld_shared_cache_arm64`), and a cache-resident dyld reads `dyld4::ProcessConfig` from
+   `apple`/`exec` parameters rather than from `envp` for some variables;
+2. the binary is `platform`-flagged in a way this port's AMFI stand-in reports differently from
+   SpringBoard's, and dyld's `config.loggingFlags` path discards the variable quietly;
+3. the library path is not resolvable *from inside backboardd* — `/redwood` is bound by `init` with
+   `bind_dir`, and whether that bind is visible to a `posix_spawn`ed task rather than an `execve`d one
+   has never been checked.
+
+Point 3 is the cheapest and the most suspicious: it is the same difference between the two daemons
+that every other observation keeps pointing at, and a `stat("/redwood/lib/libredwood.dylib")` from
+inside backboardd would settle it in one boot.
+
+**The goal is not met.** SpringBoard runs; the display driver runs with three presenter threads at the
+correct geometry; and the library that would draw into it is never loaded, for a reason that is now
+provably *not* on the kernel side of the boundary.
