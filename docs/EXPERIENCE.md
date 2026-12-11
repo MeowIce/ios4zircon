@@ -1304,3 +1304,49 @@ ignition, and ignition needs img4.
 **The goal is not met.** `launchd` has never run on this port. What works is measured and documented:
 XNU boots from flash, mounts the iOS 16.7.16 root, grafts both cryptexes as block devices, runs 73 of
 75 userland checks, and fails only on the dynamically linked binary.
+
+### 15.33 The ignition chain, read instruction by instruction
+
+`configuration_init` (`0x60bc0` onward) is where dyld decides what kind of cache it is looking for:
+
+```asm
+60bc0  mov w8, #132                      ; buffer size for the blob query
+60bc8  adrp/add x0 = "security.mac.img4.ignition_blob"
+60be0  bl  sysctlbyname
+60be4  mov x21, x0
+60bec  tbnz w21, #31, ...                ; -1 -> inspect errno
+60c08  cmp w8, #2
+60c0c  b.eq 0x60c68                      ; ENOENT -> log and CONTINUE
+...
+60c68  bl  getpid
+60c74  adrp/add x1 = "libignition: %d: ignition blob not available\n"
+60c7c  bl  dlog                          ; <- goes to os_log, not stderr
+60c8c  adrp/add x0 = "hw.osenvironment"
+60ca0  bl  sysctlbyname                  ; 256-byte buffer
+```
+
+Three things follow from this, and one of them is important:
+
+1. **The blob sysctl does not exist in this kernel.** `grep -rn ignition_blob` over the whole XNU tree
+   returns nothing, so `sysctlbyname` gives `ENOENT`.
+2. **ENOENT is tolerated.** The code logs and falls through to `hw.osenvironment`; it does not halt.
+   `dyld_halt` is only reached when the query fails with something *other* than ENOENT.
+3. **`libignition: ...` messages go to `os_log`, not stderr**, which is why none of them ever appeared
+   in the captured dyld output. Their absence was never evidence.
+
+`hw.osenvironment` **does** exist (`bsd/kern/kern_mib.c:160`), it is filled from `/chosen/osenvironment`
+in the device tree by `sysctl_load_devicetree_entries`, and it is **NULL by default** because this
+port's loader never writes that property. dyld compares it with one string and, when it differs, uses
+it as a platform name (`strcmp` at `0x60cf0`, `strlcpy` at `0x60d10`).
+
+### 15.34 What that leaves
+
+`/chosen/osenvironment` is a **one-line addition in the loader's device tree** — the node is ours,
+built at `mtkloader.c:933`. That is the cheapest next experiment: set it to the value iOS uses for a
+normal boot and see whether dyld's cache lookup changes.
+
+The blob, by contrast, would need a kernel sysctl that does not exist, returning 132 bytes of something
+dyld accepts as an ignition blob. That is real work against a subsystem this port lacks, and the
+evidence says it is not on the critical path: ENOENT is tolerated.
+
+**The goal is not met.** `launchd` has never run on this port.
