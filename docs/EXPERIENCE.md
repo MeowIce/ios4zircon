@@ -1082,3 +1082,38 @@ base=0x180000000, size=0x100000000)` appears once per boot in the trace, not onc
 makes `init`'s memory and a child's dyld collide.
 
 `init` is back to its original order; the hoist was reverted. The kernel is stock.
+
+### 15.23 Section 15.21 was contaminated: that run used the patched kernel
+
+The hoisted run reported `check_np ... <- 0x180000000 0` on what was believed to be a stock kernel,
+and 15.21 concluded that the region was "no longer empty because dyld had mapped the cache". That was
+wrong twice over.
+
+The boot line says which kernel ran:
+
+```
+Darwin Kernel Version 22.5.0: Fri Dec 11 23:39:18 +07 2026
+```
+
+23:39:18 is the **patched** build — the one with `start_address` returning the base for an empty
+region. The source was reverted at 23:44 but the kernel was never rebuilt, so the hoist was tested on
+a kernel that still carried the `check_np` change. The `0` in `check_np ... <- 0x180000000 0` was the
+patch, not the hoist, and the "init stops at `-- memory --`" was the patch's known side effect, not a
+consequence of ordering.
+
+**Rebuilt stock (23:51:33) and re-measured:**
+
+```
+Darwin Kernel Version 22.5.0: Fri Dec 11 23:51:32 +07 2026
+shared_region: [5(hello_dyn)] check_np(0x16f127b80) vm_shared_region_start_address() failed
+shared_region: [5(hello_dyn)] check_np(0x16f127b80) <- 0x0 12
+hello_dyn[5] leaves with reason namespace 6 code 0x1:
+    Library not loaded: /usr/lib/libSystem.B.dylib
+```
+
+So with the stock kernel and init's original order: `ENOMEM`, then the libSystem failure. That is the
+true baseline, and 15.17's finding stands on its own (the patched kernel does remove the libSystem
+error) while 15.21's does not.
+
+**Rule taken from this:** check the `Darwin Kernel Version` timestamp against the build's mtime before
+believing any result. A reverted source is not a reverted binary.
