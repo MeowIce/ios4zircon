@@ -1937,3 +1937,53 @@ decides whether this is an address-space limit, a map-full condition, or a port-
 problem.
 
 The goal is not met.
+
+### 15.59 The `vm_allocate` hypothesis is disproved
+
+Added a probe in `vm_map_locate_space`'s failure path printing `kr`, the size, and the map's range.
+With `handover=1`, it printed **nothing** — zero failures. So `vm_allocate` is not failing, and the
+`Could not vm_allocate fixed range for dynamic config data` string is not the branch this port takes.
+Section 15.58's guess was wrong and is corrected here.
+
+### 15.60 The actual exit: the first sub-cache preflight returns 0
+
+Re-read the loop's exit:
+
+```asm
+39dc0  bl   preflightSubCacheFile
+39dc4  tbz  w0, #0, 0x39f1c      ; return value bit 0 clear -> LEAVE the function
+...
+39f1c  mov  w0, #0
+39f20  b    0x39e24              ; the function's normal return, with no mapping
+```
+
+`preflightSubCacheFile` returns a value whose **bit 0** means "usable". When it is clear, the function
+abandons the whole mapping and returns success-with-nothing-mapped. That is why `map_and_slide_2` is
+never called and why `check_np` stays empty, while no error is ever printed.
+
+And the function returns that value on the path taken when `openat` fails with **ENOENT**
+(`0x3a354` → `0x3a358` → `0x3a35c` → `cmp w8,#2` → `0x3a360 b.ne`), which *skips the file silently*.
+
+### 15.61 Where this leaves the work, honestly
+
+Measured this session, in order:
+
+| Fact | Evidence |
+|---|---|
+| the cache path on the root is a symlink into `/private/preboot` | `mode=120777`, content `/private/preboot` |
+| the real cache is on the OS cryptex, complete | 3,433 files, 272,985 blocks; `open`+`read` gives `dyld_v1` |
+| the main cache passes every dyld check | 16 KB `pread` returns 16384; 16-byte magic equal; sub-cache count 42 |
+| 6 of 8 sub-cache names open | `.01 .02 .03 .04 .10 .40` return fd 3 |
+| `vm_allocate` is not failing | `vm_map_locate_space` probe printed nothing |
+| dyld still maps nothing | `map_and_slide_2` called **zero** times |
+| the exit is `preflightSubCacheFile` returning bit0 = 0 | `0x39dc4 tbz w0,#0,0x39f1c` |
+
+The next step is therefore precise and small: **print which sub-cache name `preflightSubCacheFile` is
+asked for, and its return value**, for the first iteration only. That single line says whether dyld asks
+for a name this cache does not have (for example a `.dylddata` or a numbering this iOS build skipped),
+which would close the whole investigation.
+
+Everything above is committed. The device answers adb and boots Android normally.
+
+**The goal is not met.** `launchd` runs as pid 1 and libignition completes, and no userland follows,
+because dyld's sub-cache preflight abandons the mapping.
