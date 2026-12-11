@@ -3079,3 +3079,67 @@ Two sessions of conclusions rested on a probe whose arming was itself conditiona
 **a watch must be armed before the thing it watches, and it must be proven armed** — the `WAIT:` value
 in the sysctl is that proof, and until it was armed at startup the sysctl showing `WAIT:` meant "armed
 late", not "waiting".
+
+### 15.110 The kernel does insert the variable: ADD0
+
+Marked the insertion point itself:
+
+```c
+error = exec_add_user_string(imgp, CAST_USER_ADDR_T(inject_env), UIO_SYSSPACE, TRUE);
+redwood_inject_added(error);
+```
+
+Booted with `injectwatch=backboardd`, read with `od`:
+
+```
+fb diag: ADD0:ba+boa
+fb diag: ADD0:bak`oa
+fb diag: ADE0.bac;boa
+```
+
+`ADD0:` (the `ADDE` forms are UART damage of the same string) — **`exec_add_user_string` succeeded for
+`backboardd`.** The kernel put `DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood.dylib` into its
+environment with no error.
+
+So the kernel side is now proven complete end to end:
+
+| step | evidence |
+|---|---|
+| `exec_inject_env` sees backboardd | `SEEN:backboardd` (15.108) |
+| it builds the variable | the function's own string, 288-byte config matched |
+| `exec_add_user_string` inserts it | **`ADD0:backboardd`** (this section) |
+| the library's constructor runs | **no** — `diag0` absent, `fb_client_opens` 0 |
+
+The break is therefore entirely inside **dyld**, in the one place the kernel cannot see: dyld's
+decision whether to honour `DYLD_INSERT_LIBRARIES` for this process.
+
+### 15.111 The one remaining candidate, and how to see it
+
+dyld ignores `DYLD_*` for a process carrying `CS_RESTRICT` (and for setuid/setgid execs). backboardd's
+plist sets `HighPriorityIO` and it is started as a system daemon, so it may carry flags SpringBoard does
+not — which is consistent with SpringBoard being injected successfully and backboardd not.
+
+The check is a number, not a guess: `proc_getcsflags` for backboardd. `kern.proc_csflags`-style
+information is reachable from user space with `proc_pidinfo`, and our own `init` already links against
+libproc-adjacent calls; a few lines in a launchd job printing the csflags of the `backboardd` pid
+settles it.
+
+If `CS_RESTRICT` is set, the fix is on the kernel side and small: XNU's `posix_spawn` can clear that
+flag for a process named in `kern.exec_inject` — the same bring-up allowance that already lets the
+library be injected at all.
+
+**The goal is not met**, but the question is now one flag on one process.
+
+### 15.112 The corrected chain, for the record
+
+```
+launchd -> posix_spawn/exec -> exec_inject_env matches backboardd  (SEEN, ADD0)
+    -> DYLD_INSERT_LIBRARIES is in its environment
+        -> dyld decides whether to honour it       <-- the break is here
+            -> libredwood.dylib's constructor
+                -> IOMobileFramebuffer user client -> a frame
+```
+
+Every earlier link in this document that said "the process is not reached" was wrong, and section
+15.108 records why: the watch was armed too late. What is true, and measured: the kernel injects, and
+dyld does not load.
