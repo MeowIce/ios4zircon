@@ -2969,3 +2969,64 @@ What is already ruled out, with evidence:
 
 The goal is not met. SpringBoard runs; the display is complete and idle; the process that would open it
 never receives the injected library.
+
+### 15.105 backboardd never reaches exec_activate_image either
+
+Instrumented the activator loop itself — `exec_activate_image`'s
+
+```asm
+for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++)
+        error = (*execsw[i].ex_imgact)(imgp);
+```
+
+now records `ACT<i>:<name>` for the watched name before each activator runs. Booted with
+`injectwatch=backboardd`:
+
+```
+fb diag: WAIT:backboa
+fb diag: WAIT:backboa
+fb diag: WAIT:backboa
+```
+
+`grep -c 'ACT[0-9]:'` over the whole log: **0**.
+
+So `exec_activate_image` is never entered for `backboardd`. That rules out everything downstream of it
+— the mach-o activator, `exec_extract_strings`, and `exec_inject_env` — and it means the exec either
+fails **before** activation or never happens through this code at all.
+
+### 15.106 What that leaves
+
+`backboardd` logs 15 lines per run, so it runs. It is not reached by `exec_activate_image`. In this
+XNU, `posix_spawn` calls `exec_activate_image` at `kern_exec.c:4174`, and `execve` reaches it through
+`exec_mach_imgact`'s caller. For neither to be entered, `backboardd` must be started some other way:
+
+- **launchd's own `posix_spawn` path when `POSIXSpawnType_` is set** may take the `spawn_no_exec`
+  branch (`kern_exec.c:3928`) — a spawn that does not exec at all but starts the task from an image
+  already mapped, or a different system call entirely;
+- or `backboardd` is started by **another process** (`launchd` handing it to `runningboardd`), which
+  would also explain why SpringBoard — started as a launchd job with `xpcproxy` — *is* injected while
+  backboardd is not.
+
+The next probe is the same watch on the **entry** of `posix_spawn` and on `execve`, recording
+`PS:<name>` / `EV:<name>`. That says which system call backboardd actually arrives through, and it is
+one boot.
+
+### 15.107 The state of the port
+
+| stage | state | evidence |
+|---|---|---|
+| XNU boots, root and cryptexes mount | works | every run |
+| dyld maps the shared cache | works | 46 `Using mapping in dyld cache` |
+| `check_np` failures | 0 | counted |
+| launchd as pid 1, personas | works | libignition completes, 0 persona errors |
+| `runningboardd`, `backboardd`, SpringBoard | works | `service state: running`, SpringBoard pid 4 |
+| display driver | works | 3 presenter threads, 1220x2715 d=32, `disp0` published |
+| the injected window-server library | **never reaches backboardd** | `ACT`/`SEEN` never fire; `fb_client_opens` 0 |
+| a frame on the panel | **no** | follows |
+
+Two defects were fixed earlier and are what produced a running SpringBoard: the two zero-byte dyld
+cache files, and the stubbed personas. The defect now is narrower than any before it — one process is
+started by a path the injection does not cover — and the measurement to name that path is two watches
+and one boot.
+
+**The goal is not met.**
