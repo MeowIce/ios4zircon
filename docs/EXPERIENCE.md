@@ -1447,3 +1447,81 @@ That is the shortest path from here to `launchd`, and every step of it is a chan
 flow, not to the kernel.
 
 **The goal is not met.** `launchd` has never run on this port.
+
+### 15.39 The handover reaches real launchd, and it is dyld that declines
+
+With `handover=1` in the boot arguments, `init` skips its checks and executes the handover at once:
+
+```
+=== handover: giving process 1 to launchd ===
+  handover sees /sbin/launchd: 0/0
+  handover sees /sbin/launchd.ios: 0/0
+  handover sees /flash/sbin/launchd: -1/2
+  handover sees /System/Library/Caches/com.apple.dyld: 0/0
+$ exec /sbin/launchd.ios
+```
+
+Two defects were found and fixed on the way there:
+
+- **CRLF.** The rc files are checked out on a CRLF host, so `argv[1]` was `/sbin/launchd.ios\r`,
+  `strcmp` never matched the `/sbin/launchd.ios` in `run_command`, and `execve` returned ENOENT for a
+  path that was visibly wrong. `run_rc` now strips the `\r`.
+- **The path after the switch.** `kern.redwood_switch_root` swaps `/flash` with `/`, so after the
+  switch the iOS volume **is** `/` and its launchd is `/sbin/launchd`. The substitution now names
+  that (the probe above proves `stat("/sbin/launchd")` succeeds from the handover point).
+
+`launchd.ios` then runs **as pid 1**, and libignition runs inside it with the right answers:
+
+```
+libignition: 1:   ignition level    : 0x1
+libignition: 1:   program           : launchd.ios
+libignition: 1:   hardware target   : d22ap
+libignition: 1:   platform          : 0x2
+libignition: 1:   initproc          : 0x1
+libignition: 1:        hello: commence primary ignition
+libignition: 1:        hello: hello from launchd.ios.1
+libignition: 1:      goodbye: ignition sequence complete
+```
+
+So the pid-1 gate in 15.35 is satisfied and the ignition sequence **completes**. It then declines the
+cache and the process stops:
+
+```
+shared_region: [1(launchd.ios)] check_np(0x16fabbac0) vm_shared_region_start_address() failed
+CODE SIGNING: cs_invalid_page(0x100410000): p=1[launchd.ios] final status 0x22000000, allowing
+shared_region: [1(launchd.ios)] check_np(0x16fabb050) vm_shared_region_start_address() failed
+        (nothing further from pid 1)
+```
+
+### 15.40 Why the region is empty, in the kernel's own words
+
+`vm_unix.c:2264` (`shared_region_map_and_slide_setup`) is where the mapping is refused, and it is
+refused **silently** — the only `map()` failure the kernel prints is from `vm_shared_region_map_file`,
+which is never reached:
+
+```c
+struct vnode *sr_vnode = vm_shared_region_root_dir(shared_region);
+if (sr_vnode != NULL ? rdir_vp != sr_vnode : rdir_vp != rootvnode) {
+        SHARED_REGION_TRACE_ERROR(("shared_region: map(%p) root_dir mismatch\n", ...));
+        error = EPERM;
+        goto done;
+}
+```
+
+A probe printing `rdir_vp`, `sr_vnode` and `rootvnode` was added at that point and **never printed**,
+so the syscall is not being reached at all: dyld gives up before `map_and_slide_2_np`. That matches
+dyld's `mapSplitCacheSystemWide`, whose only cache-path decisions are inside
+`__shared_region_check_np`-then-map, and `check_np` is what fails.
+
+### 15.41 What is confirmed working, exactly
+
+- XNU boots from flash on this port; `xnusys` mounts; both cryptexes graft as block devices.
+- The OS cryptex **does** contain `System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64`
+  (verified with the APFS reader), at the kernel's first search path.
+- `execve` of the real `launchd.ios` succeeds, keeps pid 1, and libignition runs to completion.
+- `redwood_no_initpanic=1` stops the kernel panicking when pid 1 exits, so a failed attempt leaves a
+  usable machine and a log in pstore instead of a reset.
+- dyld **never** maps the cache, and prints nothing at all — not even its `dyld cache '(null)'`
+  message — inside `launchd.ios`. The check_np failure precedes every message.
+
+**The goal is not met.** `launchd` starts as pid 1 but cannot load libSystem, so there is no userland.
