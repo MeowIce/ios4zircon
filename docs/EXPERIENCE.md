@@ -11331,3 +11331,45 @@ a source callback.
 **Not yet distinguished.** The next measurement is one line: log `AfterWaiting` and `BeforeWaiting`
 **separately**, so "installed but never woken" is told apart from "woken but never sleeps". `main_loop_turn`
 already has the branch; it only needs to `say()` in each arm rather than only on the report.
+
+### 15.395 `say()` writes to fd 2 or `/dev/console`, and neither reaches us here
+
+15.394's arms all read zero, and the reason is not the run loop. `say()`:
+
+```c
+static int say_fd = 2;
+...
+	if (say_kept) {
+		sysctlbyname("kern.redwood.say", NULL, NULL, line, keep);
+		return;
+	}
+	write(say_fd, line, (size_t)n);
+```
+
+**`say_fd` is 2 (stderr) unless a non-SpringBoard poster process opens `/dev/console`** — and that open is
+inside the `name != "SpringBoard"` branch, **which SpringBoard never enters**. So in the SpringBoard process
+`say()` writes to **file descriptor 2**.
+
+**And `say_kept` is 0 there** — the sysctl path (`kern.redwood.say`, which would reach the kernel and the
+console) is only taken when `say_kept` is set, and for SpringBoard it is not.
+
+**So every `tl:`/`tlw:`/`tlc:` line this session went to a file descriptor that is, in this port, not the
+console.** The message in `inject_sb.c`'s own header comment — *"a line for every turn of SpringBoard's main run
+loop"* — is true of the code and false of the plumbing: **the lines are produced and thrown away.**
+
+**This is the sixth instrument this session that could not deliver a result, and the sixth different reason:**
+
+| # | why |
+|---|---|
+| 1 | pmsg drops bytes |
+| 2 | console ring drops bytes; 29k lines evicted everything |
+| 3 | `loader_return()` never reached |
+| 4 | `memory_report()` fires at 60 s, run lasts 47 s |
+| 5 | `watch_main_loop()` inside a `dispatch_after` that may never run |
+| 6 | **`say()` writes to fd 2, which is not the console in SpringBoard** |
+
+**The fix is one line and it is in the library, not the kernel:** set `say_kept = 1` for SpringBoard, so those
+lines go through `kern.redwood.say` and reach the console like the kernel's own output.
+
+**Not done.** Recorded so the next run sets `say_kept` first and then reads the arms — which is the measurement
+15.394 was trying to take.
