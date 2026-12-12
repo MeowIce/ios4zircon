@@ -13263,3 +13263,45 @@ this port's Data volume has been compared against a working reference item by it
    runs the cache at its built slide (`CACHE_BASE 0x180000000`, `inject_sb.c:173`). **That is a real structural
    difference and the first one the record has seen between this port and the one that works** — noted, not acted
    on.
+
+### 15.447 WITHDRAWN: SpringBoard's "spin" is a BLOCKING walk — 411 ms of CPU in 28 s, and its word is not a lock
+
+Two measurements from runs 184/185 that contradict 15.419's "30 s CPU spinning":
+
+**1. The CPU series is not a spin.**
+
+| sample | wall | cpu |
+|---|---|---|
+| 12 s | — | 28+9363 (28.94 s) |
+| 40 s | 28 s later | 29+9773 (29.98 s) |
+
+**411 ms of CPU across 28 s of wall: 1.5%.** A spin would be ~100%. **So SpringBoard is blocked, waking
+periodically, and doing very little** — not busy-looping. **15.419's "30 s CPU" reads a single cumulative figure as a
+rate, and it is not one.**
+
+**2. The other threads' words are `0x11`; SpringBoard's is not.**
+
+```
+other threads:  x19 1e1d34cc0/11        <- value 0x11
+SpringBoard t0: x19 20d86afa8/20d86bdc8 <- a pointer
+SpringBoard t0: x19 1e1d480e0/1e1d47f28 <- a pointer
+```
+
+**`0x11` is `os_unfair_lock`'s "held, owner not recorded" encoding** — a lock someone else holds. **The threads that
+are waiting on locks show `0x11`; SpringBoard shows pointers.** **So SpringBoard is not blocked on a lock at all**,
+which is consistent with 15.441 and now measured directly.
+
+**And the two samples' `x19` addresses differ** (`0x20d8…` vs `0x1e1d…`) while both values are `0x1e1d…`/`0x20d8…`
+pointers — **two different objects in two different places, which is a walk over memory, not a retry on one word.**
+
+**What the shape now is, stated plainly:** SpringBoard's thread is **inside `libobjc` reached from
+`dyld4::prepare`'s `notifyObjCInit`**, **walking pointers, blocked most of the time, doing 411 ms of work in 28 s.**
+That is **I/O or a page-in**, not a lock and not a spin: a walk that touches memory it does not have resident yet.
+
+**And that points at the disk, not the runtime:** `libobjc`'s image walk reads each image's headers and sections, and
+**this port's UFS is the only path those reads go through.** 15.363 fixed one missing cache flush there and the run
+went 63 s → 200 s; **a walk that blocks 98.5% of the time is what remains of the same path.**
+
+**Not claimed: that UFS is the remaining cause.** Claimed: **the stall is a mostly-blocked pointer walk (411 ms/28 s),
+not a spin and not a lock, and the only thing in the stack that can block that long is memory that is not resident —
+which on this port is the UFS read path.**
