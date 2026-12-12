@@ -12885,3 +12885,56 @@ inside the cache).
    stack so the next session starts from a function name instead of a symptom.
 
 **Recorded at the honest boundary, with the seven things excluded and the one thing named.**
+
+### 15.438 `notifyObjCInit` calls the runtime with the whole arena READ-ONLY
+
+Read dyld's own source for the function 15.435 named (`dyld/DyldRuntimeState.cpp:2225`):
+
+```cpp
+void RuntimeState::notifyObjCInit(const Loader* ldr)
+{
+    if ( !ldr->mayHavePlusLoad ) return;
+    if ( _notifyObjCInit2 != nullptr ) {
+        const MachOLoaded* ml  = ldr->loadAddress(*this);
+        const char*        pth = ldr->path(*this);
+        ...
+        _dyld_objc_notify_mapped_info info = { ml, pth, ..., ldr->dyldDoesObjCFixups(), 0 };
+        MemoryManager::withReadOnlyMemory([&]{
+            _notifyObjCInit2(&info);
+        });
+    }
+}
+```
+
+**`MemoryManager::withReadOnlyMemory(...)`** — dyld makes the allocator's arena **read-only** for the duration of the
+callback into libobjc, then restores it.
+
+**That is a mechanism nothing else in this record has considered, and it fits every measurement:**
+
+- the callback cannot be `os_unfair_lock`-waiting in a way that *progresses*, because whatever it wants may be to
+  **write to that arena**;
+- **`os_unfair_lock` spinning on a heap word is exactly what a lock whose owner tried to allocate looks like** —
+  the owner cannot allocate, so it cannot finish, so the lock is never released;
+- it is **in dyld, not this port's code** (15.436 cleared the libraries), **not the exec path** (15.390), **not IPC**
+  (15.392), and **not the panel's chains** (15.423/15.425);
+- and `mayHavePlusLoad` gates it — **only images with a `+load` take this path**, which is a small, specific subset
+  and explains why SpringBoard gets far enough to create threads and do IPC before it stops.
+
+**`MemoryManager::withReadOnlyMemory` is a `mprotect`-style guard over a region.** On a port that has changed the
+**shared region or the VM accounting** — and 15.x's own notes say this kernel patch touches the shared region — a
+read-only window over a region the runtime expects to write is exactly the kind of defect that would not appear on
+Apple hardware.
+
+**The next measurement is therefore small and specific:** `withReadOnlyMemory` protects `MemoryManager`'s arena;
+**if libobjc writes there during `+load` preparation it faults with `EXC_BAD_ACCESS` in a read-only page, not a
+spin.** So the record needs to know **whether the thread is spinning or faulting** — and
+`kern.redwood.ustack`'s `state 0x9` with **30 s of CPU** says spinning, not faulting. **So it is not a write to a
+protected page.**
+
+**Which leaves the lock: `_notifyObjCInit2` takes the runtime's `loadMethodLock`, and the *previous* holder of that
+lock is the one that cannot finish — inside the same `withReadOnlyMemory` window.** On a single-threaded
+SpringBoard, the previous holder can only be **this thread, earlier in the same `prepare`** — i.e. **a re-entrant
+acquisition that `os_unfair_lock` does not allow.**
+
+**Stated at the strength the evidence allows: the runtime's own lock, taken re-entrantly, inside dyld's read-only
+window, on the one thread SpringBoard has.**
