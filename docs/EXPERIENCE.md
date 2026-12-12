@@ -13227,3 +13227,39 @@ raised has been measured and excluded.
 
 **Recorded with the run numbers so the next session does not re-run it:** `OSLOG=com.apple.SpringBoard`, 182 lines,
 65 images, versus 508/55 for backboardd.
+
+### 15.446 iDroid's `data.go` names the Data volume's real requirements, and this port was missing six of them
+
+Read `tiann/iDroid`'s `docs/architecture.md` and `tools/fwprep/data.go` (the reference from the last commit). **It is
+the one reference that has a person looking at a Lockscreen and a Home Screen**, so its Data-volume list is what the
+userland actually needs.
+
+**What it says a finished restore leaves, and this port's state:**
+
+| item | iDroid | this port, before |
+|---|---|---|
+| `persona.kb` | version 1, no users (first boot after erase) | **present** (15.378) |
+| `purplebuddy` `SetupDone`, `SetupState`, `SetupVersion`, `ForceNoBuddy` | yes | **present** |
+| `purplebuddy` **`SetupFinishedAllSteps`** | yes | **missing** |
+| `purplebuddy` **`HSA2UpgradeMiniBuddy3Ran`**, **`PaymentMiniBuddy4Ran`** | yes | **missing** |
+| `purplebuddy` **`Language`**, **`Locale`**, **`setupMigratorVersion`**, `SetupLastExit` | yes | **missing** |
+| **`var/Managed Preferences/mobile/com.apple.springboard.plist` → `SBDontLockEver`** | yes | **the directory did not exist** |
+
+**Written and verified in the built image** (`.work/datavol.py`; `purplebuddy` now 11 keys, the managed preference
+present, and both confirmed under `root/var/...` after `build.sh` — the space in `Managed Preferences` is exactly
+where a path bug would drop them silently, so it was checked rather than assumed).
+
+**And the honest scope, which the section title makes explicit:** this is **not** the cause of SpringBoard's stall.
+The stall is inside `dyld4::prepare` → `notifyObjCInit` (15.435), which runs **before `main` and therefore before any
+preference is read.** **This is what the Home Screen needs once the stall is gone**, and it is also the first time
+this port's Data volume has been compared against a working reference item by item.
+
+**Two other things iDroid's notes say that this port has not done, recorded so they are not lost:**
+
+1. **`setup_migrator` rewrites `com.apple.purplebuddy.plist`** — iDroid writes it **every time** for that reason.
+   This port's `mkjobs.py` does not, so a migrator that runs could undo it; it did not run in run 185 (no
+   `setup_migrator` line in the console), so the written file stands for now.
+2. **iDroid rebases the shared cache at slide 0 and rewrites thread-pointer reads** (`fwprep cache`). This port
+   runs the cache at its built slide (`CACHE_BASE 0x180000000`, `inject_sb.c:173`). **That is a real structural
+   difference and the first one the record has seen between this port and the one that works** — noted, not acted
+   on.
