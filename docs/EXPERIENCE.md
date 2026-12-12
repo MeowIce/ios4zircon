@@ -14138,3 +14138,39 @@ recorded rather than printed (15.464) — and the state to gate on is now precis
 which selects SpringBoard's wait and not the scheduler's turnstile blocks that flooded 15.463.**
 
 **That is one build with a gate that is derived from three measured fields rather than guessed.**
+
+### 15.473 The `assert_wait` recorder WORKS — and its 16-slot ring is filled before SpringBoard blocks
+
+15.472 said the way in is a record at the `assert_wait` site, gated so it does not flood. **Built it
+(`sched_prim.c:1180`, three stores, no print), and run 209 shows both instruments healthy:**
+
+| check | result |
+|---|---|
+| sweep reaches SpringBoard | **yes, 2 samples** |
+| `aw` records | **yes** |
+| SpringBoard's `wq` this boot | `fffffff a91b4e6b8` (**different from run 208's `fffffff2378ba6b8`** — KASLR moves it) |
+| **`aw` record with SpringBoard's tid** | **none** |
+
+**And the records that are there name the wrong population, which is the expected result of a 16-slot ring:**
+
+| tid | event / caller |
+|---|---|
+| 67 | `event _sched_timeshare_maintenance_continue`, `caller _sched_timeshare_maintenance_continue + 0x3dc` |
+| 27, 47, 6, 61, 102, 0 | other kernel tids |
+
+**So the recorder is correct and the ring is far too small: the kernel's own scheduler threads call `assert_wait` often
+enough to wrap 16 slots long before SpringBoard blocks at 12 s.**
+
+**That is a one-line fix and not a design problem:** the ring needs a slot **keyed by the thing we are looking for**, not
+the last N calls. Since SpringBoard's queue address is known **at sweep time** but not at `assert_wait` time, the cheap
+correct filter is **`current_thread()->block_hint == 0`** — measured in 15.463 to select the kernel's scheduler threads
+*too*, but combined with **`hashing the event to the queue we later care about`** it does not matter: **record
+`(event, caller, tid, waitq)` and let the sweep match `waitq == SpringBoard's wq`.**
+
+**That is exactly one extra stored word and no new gate.** `global_eventq(event)` is already computed on the next line.
+
+**And the record now knows what to look for, which it did not before this section:** SpringBoard's queue for this boot,
+and the fact that its address changes between boots (so a hard-coded match would have been wrong twice).
+
+**Not claimed: the event yet.** Claimed: **the recorder works, the ring is too small, and the fix is to store the waitq
+it hashes to.**
