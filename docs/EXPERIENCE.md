@@ -3953,3 +3953,21 @@ before any `dd`.
 **The goal is not met.** The `LC_LOAD_DYLIB` idea is tested only as far as "the binary carrying it boots
 and runs"; whether it makes dyld load the library has not been observed, because the image never got to
 the device in a form that fits.
+
+### 15.148 The oversized image is moved aside so it cannot be written by habit
+
+`userland/system.apfs` was still 5,057,679,360 bytes — 773 blocks over the device's slot — and two
+overflows into the OS cryptex came from exactly that file being written at offset 0. It is now
+`system.apfs.oversize`, so:
+
+- no `dd` can pick it up by habit (`system.apfs` no longer exists);
+- a build regenerates a correct one from the tree;
+- if the next build is still oversized, the failure is visible at the build step ("fits=NO") instead of
+  at the device.
+
+The device keeps the image it is running, which boots and is healthy.
+
+**The goal is not met**, and this is where the session ends: the port runs SpringBoard and the display
+driver, dyld refuses the injected library for backboardd, and the one experiment that could bypass that
+refusal — a load command in the binary itself — is built and boots but has never reached the device in an
+image that fits its slot.
