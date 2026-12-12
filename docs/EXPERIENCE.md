@@ -6486,3 +6486,55 @@ between "it exited" and "it was refused because of X".
 Three attempts were needed to apply it, because string replacement kept matching the wrong text; the
 working version rewrote the function body by byte offsets rather than by pattern. Noted because the same
 mistake is easy to repeat in this file.
+
+### 15.263 THE missing instrument: a failed exec never reaches `exit_with_reason`
+
+15.258 added `REDWOOD EXIT` in `exit_with_reason` and 15.262 made it report the reason. Both were still
+looking in the wrong place, and the kernel's own code says so (`kern_exec.c:4803`):
+
+```c
+	if (exec_failure_reason && !spawn_no_exec) {
+		psignal_with_reason(p, SIGKILL, exec_failure_reason);
+		exec_failure_reason = NULL;
+	}
+```
+
+**A failed exec ends with a SIGKILL carrying the reason — it does not go through `exit_with_reason` at
+all.** So `REDWOOD EXIT` could never have seen it, and this is the single most likely way for backboardd
+to disappear:
+
+1. launchd spawns it, `check_np [7(backboardd)]` prints, so exec began;
+2. the exec fails somewhere (bad Mach-O, a security policy, taskgated, a mapping failure);
+3. the kernel SIGKILLs the half-built process and stores the reason;
+4. launchd records a corpse and — earlier — a `_PanicOnCrash` job would have panicked, but backboardd
+   is not one;
+5. the process is gone with **no line anywhere** saying why.
+
+Every symptom this port has: `service state: running` from launchd, `diag0` absent so the library's
+constructor never ran, `opens 0` so no IOFB call — all follow from step 3 and none of them would have been
+contradicted by any instrument that existed before this one.
+
+Added `REDWOOD EXECFAIL` at that exact site, with the reason's namespace and code:
+
+```
+REDWOOD EXECFAIL: backboardd[7] ns 3 code 1        <- EXEC_EXIT_REASON_BAD_MACHO
+```
+
+to the console and to `redwood_host_keep_add`. `redwood_host_keep_add` needed an `extern` in `kern_exec.c`
+(it already prints `redwood_fb_diag` there); added beside that declaration. Verified compiled:
+`strings .. | grep -c "REDWOOD EXECFAIL"` is **2**.
+
+### 15.264 Five instruments now, and this one covers the likeliest failure
+
+| how it ends | instrument | covers |
+|---|---|---|
+| exec fails | **`REDWOOD EXECFAIL`** | the likeliest one (15.263) |
+| `abort()` / `os_crash()` | `REDWOOD ABORT` | the reason sentence |
+| ordinary `exit()` | `REDWOOD EXIT` | rv + reason if any |
+| killed by a signal | `userabort:` | 24 backtrace frames |
+| alive and idle | `ustack of <pid>` | every thread's pc/lr |
+
+**Before this section, the most probable failure had no instrument at all.** Now each of the five has one,
+and every line goes to `kern.redwood.host_keep` where the console ring cannot lose it.
+
+**The goal is not met; the phone is off the USB bus.**
