@@ -5665,3 +5665,59 @@ whether the *service* works, and it does (`fbprobe`). But a window server that h
 and no refresh rate has no reason to schedule a frame. This is the first difference found between this
 port and a working one that sits **inside the startup path CoreAnimation actually walks**, rather than in
 the properties that turned out not to matter (15.187).
+
+### 15.226 Full property diff: `IOMFBDisplayRefresh` was the only display property missing
+
+15.225 found it by name. Checked exhaustively afterwards — every quoted identifier in the reference
+driver against every one in this port's:
+
+```
+$ comm -23 <(grep -oE '"[A-Za-z][A-Za-z0-9]+"' ref_fb.cpp | sort -u) \
+           <(grep -oE '"[A-Za-z][A-Za-z0-9]+"' MiniIOMobileFramebuffer.cpp | sort -u)
+"HakiosMetal"        <- the reference's Metal plug-in names
+"HakiosMetalDevice"
+"HakiosWaitsForGPU"
+"OFF"                <- boot-arg words
+"fbsubtype"
+"on"
+```
+
+**No display property is missing any more.** The four Metal/boot-arg names are differences of naming, not
+of substance:
+
+- `"HakiosWaitsForGPU"` in the reference vs `"RedwoodWaitsForGPU"` here — and this port's reader is
+  `userland/src/eagl.c:4045`, which asks for **`RedwoodWaitsForGPU`**, so the pair matches. Renaming either
+  side would break it.
+- `HakiosMetal`/`HakiosMetalDevice` are the Metal plug-in's property names, unused here because this port's
+  Metal path is `RedwoodMetal`.
+- `"on"`/`"OFF"`/`"fbsubtype"` are boot-argument words.
+
+### 15.227 `publishRefresh` checked for safety, not just for compiling
+
+Two things could have made it harmful:
+
+- **division by zero**: `told = refreshHz()`, and `refreshHz()` returns `gRefreshHz` only when it is in
+  [1, 240], else `kFBRefreshHz` (60). So `told >= 1` always, and `(1ULL << 32) / told` is safe.
+- **truncation**: `setNumber` builds `OSNumber::withNumber(value, 32)` — **32 bits**. At 60 Hz,
+  `interval = 71,582,788` (highest bit 27) and `ticks = 16,666,667` (highest bit 24), both inside 32 bits.
+  The reference uses the identical helper and the identical widths, so the two agree.
+
+Verified the arithmetic independently: `(1<<32)/60 = 71,582,788 = 0.0166666666 s`, against the true
+`1/60 = 0.0166666667 s` — correct to within one part in 10^9, which is what a 2^-32-second interval can
+represent at all.
+
+### 15.228 The image is complete; the phone is the only thing left
+
+| kernel instrument | count in the built kernel |
+|---|---|
+| `IOMFBDisplayRefresh` | 2 |
+| `REDWOOD ABORT` | 2 |
+| `fb_client_tries` | 7 |
+| `IOWatchdog registered` | 1 |
+
+and in `root.apfs`: `fbdisplay` 66,600, `fbprobe` 66,768, `aks_restore` 68,816 (signed, `com.apple.keystore.device`),
+`tolog` 66,768, `psgrep` 67,144.
+
+**The goal is not met.** No boot has been possible since run 117: the phone is not on the USB bus at all
+(`adb devices` empty, `fastboot devices` empty, `Get-PnpDevice` shows no Android device), so the power hold
+that would restore it cannot be issued over USB.
