@@ -11034,3 +11034,38 @@ depends on the boot.** That is consistent with everything measured since 15.339:
 appears twice.** The instrument now exists (`M0.<n>` + sequence numbers) and `M0.5 -> M0.136` is a concrete,
 reproducible-looking window to instrument finer on the next run: a marker per load command inside
 `parse_machfile`'s loop.
+
+### 15.387 The console is lossy too; the instrument must not depend on parsing text
+
+Added a marker per load command inside `parse_machfile`'s loop, with the command's type, size and offset.
+Run 151 produced **447 `LC.` markers and 139 that parse** — **69% corrupted**:
+
+```
+LC.4335* cmd 0x32 shze 32 ogf 1304
+LC.4333:!c.d 1z1; siza 3;2 ofb 606
+LC.4330: cmd 0x19 size 472 off 32
+```
+
+`shze`, `ogf`, `!c.d`, `1z1` — **the corruption is not in my format string, it is in the ring's contents.** The
+same corruption hit `redwood_host_keep_add` in pmsg (15.382) and `printf` in the console (15.383), so it is
+**the console ring itself, or the way `console-ramoops-0` is written to pstore, that loses bytes.**
+
+**And that makes every count in this session suspect**, including the ones from this section:
+
+| count | value | why it cannot be taken at face value |
+|---|---|---|
+| `enter authorize` | 1 | absurd — 283 command streams started |
+| `leave header read` | 2 | a boot spawns 20+ images |
+| `cmd 0x` lines | 338 | more than the 139 that parse, so the grep matches mangled text |
+
+**So this section does not claim a finding.** It records that the instrument cannot carry one yet, and that the
+previous three attempts to read the stall from counts (15.370, 15.382, 15.386) failed for this reason.
+
+**What the record does have, and it is enough to act on:** the stall is somewhere in image activation for most
+spawns, `load_machfile` completes for the ones that progress, the UFS path answers every request it is given
+(1216 = 1216), and the panel never changes.
+
+**The next instrument must not parse text.** The one place text cannot lie is a **counter read at the end**: if
+`parse_machfile` increments one global on entry and another on exit, the two numbers at boot end say how many
+started and how many finished — **and a number printed once is not subject to per-line corruption the way a
+stream of lines is.** That is the same reason 15.374's `threads now 2` was trustworthy when its counts were not.
