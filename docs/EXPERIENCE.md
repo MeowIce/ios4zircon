@@ -8801,3 +8801,40 @@ marker that is absent for a process known to have run cannot be a completion sig
 **What to trust from here:** `PROBE1`/`PROBE3` (written by the library itself), `FBDIAG` (written by the
 kernel), `ustack` (written by the kernel about a named pid), and launchd's `service state` transitions.
 **Not** `check_np`.
+
+### 15.330 The consolidated state, after the `check_np` correction
+
+Only facts whose source is the writer of the fact, not a marker I inferred from:
+
+| fact | source | run |
+|---|---|---|
+| `PROBE1:SpringBoard`, `PROBE3yes:SpringBoard` | the injected library | 118-123 |
+| `PROBE1:backboardd` absent | the injected library | every run |
+| `FBDIAG: ENVV:DYLD_INSERT_LIBRARIES=...` for backboardd | the kernel, `kern_exec.c:5862` | 120 |
+| `ustacks: no process called backboardd` at 12 s | the kernel, via `psgrep` | 123 |
+| `persona_find_by_type() failed ... No such process`, 7 times, all `(user/501)` | launchd | 123 |
+| `usermanagerd` at `service state: spawning` after `SOURCE_ATTACH` | launchd | 123 |
+| `xpcproxy spawned with pid N` for 5 jobs, none reaching its binary | launchd | 123 |
+| `CreateDisplayList -> N, array NULL` | the framework, via `fbdisplay` | 118-123 |
+| `OPENBY:fbprobe`, `WATCH: opens 1 calls 1`, `FBP:size:0:1125:2436` | the kernel's framebuffer counters | 118-123 |
+
+**The coherent reading, stated as a reading and not a finding:** launchd spawns `xpcproxy` for the
+mobile-domain jobs, `xpcproxy` attaches the bootstrap source (code 0), and then **every one of them stops**.
+The only error launchd logs is `persona_find_by_type()` returning `ESRCH` for user 501 — and `usermanagerd`,
+the daemon that creates that persona, is itself one of the jobs that stops.
+
+**If that reading is right, the port is blocked on persona creation**, and everything downstream —
+backboardd, the window server, the display — waits behind it. It would also explain why
+`usermanagerd` (root, `UserName: None`) hangs despite not needing a persona: it is spawned through the same
+`xpcproxy` path that is failing.
+
+**Two facts argue against a simple persona deadlock:** `containermanager` and `logd` do reach their binaries
+(both are `user=None`), and SpringBoard's library loads (`mobile`). So the user domain is not wholly broken.
+
+**What would settle it in one run, and is a small change:** make `usermanagerd` a **direct child of init**,
+forked and exec'd before the handover, the way `aks_restore`, `fbdisplay` and `fbprobe` already are. Those
+four run perfectly. If persona creation then succeeds and the mobile jobs start, the `xpcproxy` path is
+confirmed as the blocker and the workaround is permanent. If it still fails, the failure is inside
+`usermanagerd` itself and is a different problem with its own logs.
+
+**That is the next change to make, and it is a known-good pattern in this tree rather than a guess.**
