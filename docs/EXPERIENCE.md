@@ -4816,3 +4816,47 @@ process, walk the heap and print runs of printable text as `STR ...`. That is wh
 
 The addresses above are in the shared cache with **slide 0**, so a future screenshot or log of the same
 crash can be compared directly against this table without symbolication.
+
+### 15.190 The abort reason is readable in the kernel: `REDWOOD ABORT: ...`
+
+15.189 concluded that the sentence which ends every crash lives in `os_crash()`'s payload and that a heap
+scan (ios-sweet 0051) was the way to read it. **It does not need a heap scan.** The string is a *user
+pointer passed into the kernel* at `abort_with_payload`, and this port's kernel owns that function
+(`bsd/kern/kern_exit.c:1344`, `abort_with_payload_internal`).
+
+Added, gated on `redwood_abort_reason` (on by default):
+
+```c
+	if (reason_string != USER_ADDR_NULL && bootarg_redwood_abort_reason) {
+		char text[192];
+		size_t n = 0;
+
+		if (copyinstr(reason_string, text, sizeof(text), &n) == 0) {
+			printf("REDWOOD ABORT: %s[%d] ns %u code %#llx: %s\n", ...);
+		}
+	}
+```
+
+`copyinstr` because it is still a user address; 192 bytes is enough for the "Failed to ..." sentences
+CF and BaseBoard produce. It prints the namespace and code beside the text, so a reason and its
+`OS_REASON_*` are on one line.
+
+Verified compiled: `strings ... | grep -c "REDWOOD ABORT"` is **1**.
+
+**Why this is better than the heap scan:** it prints exactly the string the crashing process chose, once per
+crash, at the moment it chose it — no heap walking, no false positives from unrelated text, and it works
+for `os_fault_with_payload` too (same function).
+
+### 15.191 The three instruments now in the kernel, waiting for the phone
+
+| instrument | answers | state |
+|---|---|---|
+| `kern.fb_client_tries` + `TRY:<proc>:<type>` | did anyone **try** to open the display, and who | compiled, not booted |
+| `REDWOOD ABORT: <proc> ... : <text>` | **why** the process called `os_crash` | compiled, not booted |
+| `userabort:` + `applog=1` | where it was and what it printed | working since run 113 |
+
+Plus the framebuffer aligned with the driver that reaches a Home Screen (15.187): no `external`, no canvas
+properties, one `disp0` published from the kernel, no loader duplicate.
+
+**The phone has been off adb and fastboot since run 117's panic** and needs a physical power cycle before
+any of it can be measured. Everything above is committed and the boot image is built.
