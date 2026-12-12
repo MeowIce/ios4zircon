@@ -5152,3 +5152,42 @@ in the binary's signature:
 `com.apple.keystore.device` -> `0x02 createBag` -> `0x03 saveBag` -> **`0x05 setSystem`** ->
 `systembag.kb` written -> keybagd finds a system bag -> no recovery reboot -> usermanagerd makes a persona
 -> `persona_find_by_type(6)` succeeds -> the user domain activates -> backboardd's job starts.
+
+### 15.204 `IOWatchdog` was missing, and `watchdogd`'s job is `_PanicOnCrash`
+
+Read out of `ios167/rootfs/System/Library/xpc/launchd.plist`:
+
+```python
+'/System/Library/LaunchDaemons/com.apple.watchdogd.plist': {
+    '_PanicOnCrash': {'PanicOnConsecutiveCrash': True},
+    'ProgramArguments': ['/usr/libexec/watchdogd'],
+    'KeepAlive': {'SuccessfulExit': False},
+}
+```
+
+and out of `watchdogd`'s own strings: `IOWatchdog`, `failed to discover watchdog KEXT service`. So:
+
+1. `watchdogd` starts, looks for an **`IOWatchdog`** service;
+2. this kernel has none (`grep` over `iokit/Kernel` found no `IOWatchdog`);
+3. it prints "failed to discover watchdog KEXT service" and calls `_os_crash()` — a deliberate SIGABRT;
+4. its job is `_PanicOnCrash`, so **launchd panics the kernel**.
+
+**That is a crash on every boot, from a service this port never had a driver for.** ios-sweet hit exactly
+this and added the same stand-in at their patch 0040.
+
+Added `iokit/Kernel/MiniWatchdog.cpp`:
+
+- an `IOWatchdog : IOService`, registered with `kIOUserClientClassKey = "IOWatchdogUserClient"` and
+  **`IOPMUPrimary = true`** (watchdogd's other step looks for `IOPropertyMatch {IOPMUPrimary: 1}` and
+  crashes when nothing matches — ios-sweet's patch 0045);
+- a user client that logs the first call of each selector (`< 16`) and answers **success** with zeroed
+  outputs, with selector 0 (the check-in) answering **0 = "userspace monitoring disabled"**, which is
+  the truth on a board with no hardware watchdog.
+
+Listed in `iokit/conf/files` (the linker error before that was `Undefined symbols`, because the file was
+compiled nowhere) and started from `GenericARMPE::start` beside the other minis.
+
+Verified compiled: `strings ... | grep -c "IOWatchdog registered"` -> **1**.
+
+**This is the fourth `_PanicOnCrash`-class crash found this session**, after launchd's non-platform-binary
+panic (15.166), and it explains panics that no earlier measurement had attributed to anything.
