@@ -5986,3 +5986,44 @@ Two things remain, and both need the phone: whether backboardd's own startup blo
 `ustacks=backboardd` at 20 s answers directly), and whether a frame ever reaches the panel.
 
 **The goal is not met.** The phone has not been on the USB bus since run 117.
+
+### 15.241 The image is rebuilt from the current tree and every part verified together
+
+Rebuilt `.work/fb-boot_a.img` from the tree as it stands (kernel 12:53, payload 28,346,104, boot image
+67,108,864) rather than trusting an older artefact, and checked every instrument in that one build:
+
+```
+kernel:    IOMFBDisplayRefresh   2
+           REDWOOD ABORT          2
+           fb_client_tries        7
+           IOWatchdog registered  1
+           TRY:                   1
+
+loader:    ustacks=backboardd ustacks_at=20
+           aks_keys=1
+
+root.apfs: inject.conf has all six lines (backboardd gets libredwood-probe and libredwood)
+           fbdisplay 66,600  fbprobe 66,768  aks_restore 68,816 (signed)
+           tolog 66,768      psgrep 67,144
+```
+
+**Everything is consistent and in one image.** Two variants also exist for the injection question:
+`.work/fb-boot_a.inject.img` (the default) and `.work/fb-boot_a.noinject.img` (SpringBoard only).
+
+### 15.242 Session close
+
+Every comparison and every instrument that can be built without the phone has been built:
+
+- the framebuffer is **identical to the reference that reaches a Home Screen** on five independent
+  comparisons, and the one gap (`IOMFBDisplayRefresh`) is fixed and now published from inside
+  `publishModes()`;
+- the injected library is **proven never to load** into backboardd (15.237), with the inference checked
+  against the sysctl write path (15.239);
+- the keybag chain is complete, seven defects fixed and verified in the binaries;
+- `fbdisplay`, `fbprobe`, `aks_restore`, `tolog` and `psgrep` all run from `init` before launchd;
+- `ustacks=backboardd` at 20 s will report every thread's pc/lr, which is the one measurement that says
+  where a running backboardd stops.
+
+**The goal is not met and cannot be advanced further without the phone.** It has not answered `adb` or
+`fastboot` since run 117 and does not enumerate on the USB bus, so the power hold that would restore it
+cannot be issued over USB.
