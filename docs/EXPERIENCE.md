@@ -10493,3 +10493,48 @@ did — pid 12.
 **The next measurement is cheap and decisive:** after a successful `bsdthread_create`, read
 `task->threads` count immediately in the same call and print it. If it is 1, the thread never joined; if it is
 2, the thread joined and later left — and the two have different fixes.
+
+### 15.374 Threads ARE created and join the queue; there are simply almost none of them
+
+Added the decisive measurement — the task's thread-queue length, read immediately after a successful
+`bsdthread_create` (the queue is walked in osfmk, where `struct task` is visible, by
+`redwood_task_thread_count`, and called from the shim).
+
+**Run 145:**
+
+```
+THR: pid 7  create -> 0 threads now 2
+THR: pid 21 create -> 0 threads now 2
+THR: pid 12 create -> 0 threads now 3
+THR: pid 29 create -> 0 threads now 3
+```
+
+**The thread joins. `2` after the first create, `3` after the second — the queue grows exactly as it should.**
+So **creation and joining are not broken**, which refutes the hypothesis 15.373 was written to test.
+
+**And the same run answers the real question in one number:** there are **five `THR:` lines in the entire
+boot.** Five thread creations. In a working boot `launchd` and its jobs would make hundreds.
+
+**So the root cause is not "threads cannot be created" but "almost nothing creates threads."** The kernel
+facility works when it is used; it is barely used.
+
+**That reframes everything again, and this time it fits every measurement:**
+
+| fact | what it means now |
+|---|---|
+| 5 creates in a boot | the userland is not reaching the code that spawns threads |
+| every process has 1 thread at dump time | it never asked for a second one, except in five cases |
+| `pthread_create` never in the console | consistent: it is called five times, and the console is not where I looked |
+| `4 x "0 threads"` at dump time | those tasks had nothing in the queue when sampled — a task between threads, or a dying one |
+
+**So the one-thread finding of 15.372 was correct as an observation and wrong as a cause.** The processes do
+not deadlock *because* they have one thread; they have one thread **because they stopped early** — before the
+part of their start-up that would create more.
+
+**Which puts the real blocker back where it was and says why it matters:** whatever stops these processes stops
+them **before they spawn threads**, and 15.368's evidence stands — 10 of 23 spawns complete the whole activation
+path (`loop exit`, `bad`, `activated`, `switch`).
+
+**The next question is therefore not about threads at all:** what do the 10 that complete do next, and what do
+the 13 that do not complete do differently? **`THR` gives one handle on it:** if a completed spawn creates no
+thread, the process is running but idle; if it creates several, it is progressing.
