@@ -13643,3 +13643,37 @@ kernel exposes for the debugger (`block_hint.h:68`).**
 
 **What is NOT claimed: why the owner left.** Claimed: **the thread waits on a turnstile with no owner, which cannot be
 woken, and that is the whole of the stall.**
+
+### 15.457 WITHDRAWN: `thread->turnstile` is the thread's OWN turnstile, not the lock it waits on
+
+15.456 named the object as "a turnstile with no owner". **Checked `turnstile.c` and that reading is wrong:**
+
+```c
+/* turnstile.c:998-1013, in turnstile_prepare_freelist() or the primitive path */
+struct turnstile *thread_turnstile = incoming;
+if (thread_turnstile == TURNSTILE_NULL) {
+    thread_turnstile = thread->turnstile;      /* <- the thread's OWN, preallocated */
+    ...
+    thread->turnstile = TURNSTILE_NULL;        /* <- consumed */
+}
+...
+thread_turnstile->ts_inheritor = TURNSTILE_INHERITOR_NULL;
+thread_turnstile->ts_priority = 0;
+```
+
+**`thread->turnstile` is the thread's preallocated own turnstile.** Every thread gets one; it is *consumed* (converted
+into a primitive's turnstile and set to `TURNSTILE_NULL`) when the thread blocks for inheritance.
+
+**So `ts fffffff52a8ba400, owner 0, pri 0` is SpringBoard's OWN idle turnstile, not the object it waits on.** **The
+`turnstile` field being non-NULL for SpringBoard and NULL for the others means only that SpringBoard has not yet
+consumed its own — which is what a thread that has not blocked for inheritance looks like.**
+
+**Withdrawn, and with it 15.456's "lost wakeup" conclusion.** It was built on a field whose meaning I inferred rather
+than read.
+
+**What remains is smaller and cleaner than it was:** `state 0x9` (`TH_WAIT|TH_UNINT`), `sc 0`, `block_hint =
+kThreadWaitNone`, `wait_event` stale text, 1.3% of a core, frames moving, storage idle. **Those five still say "parked
+in a kernel wait XNU does not record", and none of them was affected by this section.**
+
+**Recorded as the tenth withdrawal and the fourth of a *measurement attempt*: `kpcb` is for signals, `kstackptr` is
+the stack top, `copyin` cannot read kernel memory, and `thread->turnstile` is the thread's own.**
