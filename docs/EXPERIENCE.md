@@ -11962,3 +11962,37 @@ libraries in subcache `.01`. `0x7c910`'s `b.ne` backwards with a `cmp` is the ac
 **The next step is to name the library**, not the function: `dyld_shared_cache_arm64.01`'s image table can be
 walked with the right header offsets, or the offsets compared against the same cache's `.symbols` (which is
 empty here, 15.376). **Until that is done this record says "a loop in subcache .01" and no more.**
+
+### 15.414 The library cannot be named from the cache files; the address is stable and that is what to use
+
+15.413 said the next step was to name the library behind `dyld_shared_cache_arm64.01` at `0x7c910`. **Tried and it
+cannot be done from the files on this machine:**
+
+- the **main** cache's header says **one** mapping, `0x180000000-0x18005c000` (368 KB) — it is a stub, not a full
+  cache;
+- **subcache `.01`'s header has no image table** — the only `(offset, count)` pair in its first 0x1c0 bytes is
+  `0x15530 / 2710`, and reading 32-byte `dyld_cache_image_info` entries there gives addresses like
+  `0x833a1148f1f02ed`, which is not a code address, so that table is something else;
+- **`dyld_shared_cache_arm64.symbols` is empty** (15.376);
+- `llvm-objdump` refuses the subcache ("is not an object file").
+
+**So the record says "a loop at subcache `.01` + `0x7c910`" and stops there.** That is the honest limit.
+
+**But the frames are stable across every boot in this session:**
+
+```
+1800c0d98 1800c8e2c 1800d8910 1800c8a88 1800c731c
+```
+
+**identical in run 163, 164, 166, 168 and 170.** That is worth more than a name for the next step: **the same
+code, the same library, the same loop, every boot** — so whatever the library is, it is one that SpringBoard
+calls early and that never returns.
+
+**And it can be named from the process instead of the file, with tools that already exist:** `dladdr()` in the
+injected library returns the image and symbol for an address, and `hang_frame` already calls it
+(`inject_sb.c:1295`) — **but the hang watcher never printed (15.401).** **The cheapest way to get the name is
+therefore to make `hang_frame` print once, for a known address, from the constructor** — no watcher, no timing,
+no thread.
+
+**`dladdr(0x1800c731c)`'s `dli_fname` is the answer**, and the library is already loaded into SpringBoard at
+that point.
