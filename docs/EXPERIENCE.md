@@ -6063,3 +6063,46 @@ image rebuilt.
 answers even if `com.redwood.demo` never runs. `psgrep -stack` runs inside the user domain, so it sees
 backboardd with the right pid and asks at the moment the job runs. One of the two will speak; if the first
 does, the second is redundant; if the second does, it names the process by path rather than by a timer.
+
+### 15.244 Session end: what is built, what is verified, and the one thing that stops it
+
+The phone does not enumerate on USB (21 devices present, none of them it), so no boot is possible. Every
+item that can be settled without it has been, and the last one was improved rather than guessed at.
+
+**Built and verified in `.work/fb-boot_a.img`, rebuilt from the tree after the final change:**
+
+| layer | item | evidence |
+|---|---|---|
+| kernel | `ustack of` (the direct stack sysctl) | 1 |
+| | `IOMFBDisplayRefresh` | 2 |
+| | `REDWOOD ABORT` | 2 |
+| | `fb_client_tries` | 7 |
+| | `IOWatchdog registered` | 1 |
+| loader | `ustacks=backboardd ustacks_at=20`, `aks_keys=1` | in `.work/fb/mtkloader.c` |
+| image | `psgrep -stack` in `rc.jobs` | True |
+| | `bin/fbdisplay` 66,600 · `bin/psgrep` 67,144 · `bin/aks_restore` 68,816 | from `root.apfs` |
+
+**What a single boot now answers, in the order the log will show it:**
+
+1. `IOMFBDisplayRefresh: 60 Hz, interval ...` — the one display property that was missing is published.
+2. `run /redwood/bin/fbdisplay: status 0x..` and `FBDISPLAY: CreateDisplayList -> N` — the framework's own
+   display count, independent of launchd.
+3. `ustack of <pid> (backboardd):` followed by its threads' registers — **where a running backboardd is**,
+   in `host_keep`, which cannot wrap.
+4. `kern.fb_client_tries` and `TRY:<proc>:<type>` — whether it ever asked for the display.
+5. `REDWOOD ABORT: ... : <text>` — what it said if it died instead.
+
+**Nothing else can be done from here.** The remaining work is one physical button.
+
+### 15.245 If the next session starts cold
+
+Read, in this order, before changing anything:
+
+1. `docs/EXPERIENCE.md` sections **15.219** (the display service works — do not reopen it), **15.231/15.232**
+   (the kernel half is identical to a working driver on five comparisons), **15.237/15.239** (the injected
+   library never loads, proven twice), **15.243** (the two stack triggers).
+2. Run one boot and read the five lines above **before** forming a theory. Three of this session's
+   conclusions were wrong because they were drawn from a single log or from launchd's mangled lines
+   (15.214).
+3. Prefer kernel-written markers (`check_np`, `ADD0`, `REDWOOD ABORT`, `ustack of`) and `host_keep` over
+   anything launchd prints.
