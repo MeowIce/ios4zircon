@@ -13159,3 +13159,36 @@ cache's pre-optimised images, and `count` there is the number of cache images wi
 this port's rewriting, the loop's length is explained without touching the phone.**
 
 **Recorded because it is the first time a log this port already emits answers a question for free.**
+
+### 15.444 WITHDRAWN: SpringBoard had no dyld printing because the job never carried it
+
+15.443 read "SpringBoard prints 0 `dyld[N]:` lines" as "SpringBoard stalls before dyld maps its images". **Checked
+the job's plist and the premise is false:**
+
+```
+EnvironmentVariables = { CA_ASSERT_MAIN_THREAD_TRANSACTIONS: 1 }
+```
+
+**No `DYLD_PRINT_LIBRARIES`, no `DYLD_PRINT_ENV`.** The `mkjobs.py` block that sets them is gated on
+`label in oslog`, and **`oslog` defaults to `com.apple.backboardd` alone** (`build.sh:470`:
+`OSLOG=${OSLOG-com.apple.backboardd}`). **SpringBoard was never in that list.** The pids printing hundreds of lines
+(6, 28, 29) are backboardd, SpringBoard's *siblings*, and the jobs `OSLOG=all` was used for in earlier runs.
+
+**So the zero is a missing environment variable, not a stall.** **15.443 is withdrawn**, and with it the inference
+that SpringBoard stalls before mapping images.
+
+**What this leaves from the last four sections, and none of it depended on 15.443:**
+
+| finding | status |
+|---|---|
+| stack: `dyld4::prepare` → `notifyObjCInit` → `libobjc +0x8d98` | **stands** (dyld's own symbols) |
+| `[x19]` holds a **pointer**, not a lock word | **stands** (the value, 15.441) |
+| the pointer **changes** between 12 s and 40 s | **stands** (two samples, 15.442) |
+| `_objc_map_images` allocates inside dyld's read-only window | **stands** (source, 15.438) |
+
+**And it gives the fix for the measurement rather than for the port:** `OSLOG=com.apple.SpringBoard` for one run
+puts `DYLD_PRINT_LIBRARIES` and `DYLD_PRINT_ENV` into SpringBoard's environment, and then the image walk is visible
+where it wasn't. **That is one environment variable on the build, not a code change.**
+
+**Recorded because it is the ninth withdrawal, and because it is the same lesson as the eighth: a number is only a
+measurement if the thing that produces it was actually configured to run.**
