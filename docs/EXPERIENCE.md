@@ -13768,3 +13768,41 @@ entirely, printing only when `redwood_blk_count < 4` **on a timer**, or better �
 **Not claimed: that the tracer broke the sweeps.** Claimed: **the sweep ran in 195-197 without the tracer and not in
 201 with it, the tracer's gate runs `get_bsdtask_info` on every block in the system, and the first blocks it caught are
 launchd reaping, not SpringBoard.**
+
+### 15.463 The state gate FIRES with distinct callers, and it catches the scheduler's own threads
+
+15.462 replaced the name gate with `block_hint == 0 && reason == 0` (two loads, no lookup). **Run 202: the tracer fires
+with a variety of tids and seven distinct callers, all resolved:**
+
+| caller | what it is |
+|---|---|
+| `_sched_startup + 0x78` | the scheduler's **startup** thread |
+| `_sched_init_thread + 0x1c` | a thread being **initialised** |
+| `_sched_timeshare_maintenance_continue + 0x3ec` | the **timeshare** maintenance continuation |
+| `_lck_mtx_sleep + 0x78` | **`msleep`/mutex** sleep |
+| `_Call_continuation + 0x40` | a **continuation** being invoked |
+| `_thread_call_daemon_continue + 0x1f4` | the **thread_call daemon** |
+| `_thread_call_thread + 0x3c0` | a **thread_call** worker |
+
+**Every one is kernel-internal. None is `vm_fault`, and none is a userspace thread's first block.** **So the gate is
+right about the state and too broad about the subject:** `block_hint == 0` selects the kernel's own threads as well as
+SpringBoard's.
+
+**And the sweeps are still zero** (`ustack of` count 0 in run 202), which is now three runs in a row with the tracer in.
+
+**What that establishes, and it is worth stating plainly:**
+
+1. **the tracer mechanism works** — it prints, with distinct tids and resolvable callers;
+2. **`block_hint == 0 && reason == 0` selects the wrong population** — the kernel's scheduler threads block that way
+   constantly, so the 30-line budget is spent before any userspace thread runs;
+3. **the sweeps stopped in the three runs that carried the tracer** and ran in the three before it. **The most likely
+   cause is now explicit: `thread_block_reason` is the hottest path in the kernel, and a `printf` guarded by a
+   two-load test that fires for scheduler threads is not free.**
+
+**So the next attempt must not print from `thread_block_reason` at all.** The right place is **`vm_fault`'s own
+`vm_object_assert_wait`** (`vm_fault.c:1587`) — one call site, only page-in waits, and it can record the object pointer
+in a global instead of printing. **That is one line, it cannot fire for scheduler threads, and a sysctl can read the
+recorded object afterwards.**
+
+**Recorded because three runs have now shown the instrument perturbing the thing it measures, and the fix is to record
+rather than print.**
