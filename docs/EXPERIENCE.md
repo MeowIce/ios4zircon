@@ -8723,3 +8723,45 @@ registration is the one that fails (no persona/adoption, which 15.125 already hi
 already showed breaks persona adoption, and backboardd does need `mobile`. The next measurement is which
 domain's registration fails, and `launchd`'s own lines for the job answered that in run 123 and have not
 been read for it.
+
+### 15.328 Checked and cleared: Apple's launchd IS the one running
+
+The 34,536-byte `system.apfs:/sbin/launchd` looked like our own binary masquerading as launchd, which would
+have explained a launchd that cannot complete the xpcproxy protocol. **It is our `stage0`, by design**, and
+the design is correct:
+
+```
+$(build.sh:644)  mv sysroot/sbin/launchd sysroot/sbin/launchd.ios
+$(build.sh:645)  cp obj/stage0 sysroot/sbin/launchd
+```
+
+and run 123's own log shows stage0 handing over:
+
+```
+exec exec /sbin/launchd.ios /sbin/launchd
+```
+
+**So Apple's 541,600-byte launchd is what runs after the switch**, and it is the process that logs
+`(user/501/com.apple.backboardd)` and spawns `xpcproxy`. Cleared — not a defect.
+
+**The xpcproxy sequence in run 123, read through the mangling:**
+
+```
+(14) <Notice>: xpcproxy spawned with pid 15
+(user/501/com.apple.backboardd) <Notice>: internal event: SPAWNED, code = 0
+(user/501/com.apple.backboardd) <Notice>: service state: xpcproxy
+(user/501/com.apple.backboardd) <Notice>: internal event: SOURCE_ATTACH, code = 0
+```
+
+Four lines, then nothing for that job ever again — and `ustacks` at 12 s confirms the process is gone.
+
+**`SOURCE_ATTACH` is the newest fact.** That is launchd attaching the job's bootstrap **source** — its
+Mach-services port — to the connection xpcproxy created. It succeeded (code 0). So launchd got as far as
+handing the job its bootstrap port, and then the process died before exec'ing backboardd.
+
+**Which narrows it to xpcproxy's own body:** it has the bootstrap port, it has the environment, and it dies
+before `execve`. The one thing it still needs is the **persona**, and 15.125 already recorded `Unable to find
+persona` on every user service in an earlier attempt.
+
+**Run 123's log should say whether a persona error appears for this job.** That is the next grep, not
+another boot.
