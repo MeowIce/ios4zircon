@@ -4359,3 +4359,35 @@ the owner's hands.
    root cause makes, and it is the first thing to check.
 4. Only then think about libraries again — and only in a way that leaves the platform binary bit intact,
    which an `LC_LOAD_DYLIB` does not.
+
+### 15.168 The launchd panic is gone. backboardd still does not open the display.
+
+Two boots with the pristine backboardd, measured:
+
+| boot | `non-platform binary` panics | `kern.fb_client_opens` |
+|---|---|---|
+| 105 (patched backboardd) | **2** | 0 |
+| 106 (pristine + `fbprobe` job) | **0** | 1 |
+| 107 (pristine, probe job removed) | **0** | **0** |
+
+So 15.166's root cause is confirmed and fixed — **launchd no longer panics**, and `dyld[7]` appears in the
+log where it never did before, so backboardd now reaches dyld. But the third row is the real answer:
+**with nothing of ours running, nobody opens the display.** The `opens 1` in run 106 was `fbprobe`, the job
+this port shipped for the measurement, not backboardd.
+
+`calls 1` in run 107 with no selector trace is the same single call the counter has shown since run 96; it
+is not a successful open.
+
+**What that means.** The display driver, the `disp0` device-tree node, `external=false` and the canvas
+properties are all necessary and all correct — `fbprobe` proved the service matches, opens with type 0 and
+answers 1125x2436. What is still missing is the step where **backboardd decides to open it at all**, and
+that happens earlier than display discovery: it is the same wall ios-sweet hit at patch 0052 ("backboardd
+survives and opens the display"), which they passed with
+
+- 0050 a permissive `Sandbox` MAC policy (their launchd denied lookups with `error = 159: Sandbox
+  restriction`, and `tccd` exited `OS_REASON_SANDBOX` "profile not found"),
+- 0051/0053 heap text on crash, to read the `NSException` reason,
+- 0052 `RENAME_SWAP` emulation on HFS,
+
+none of which this port has. The next measurement to make is theirs: **catch why backboardd stops**, with a
+heap-text dump or a `/dev/null` tee, rather than guessing further.
