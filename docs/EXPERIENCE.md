@@ -5112,3 +5112,43 @@ What the link actually needed, each item verified rather than assumed:
 
 Any one of the seven missing produces the identical symptom — keybagd fails and the persona chain stops —
 which is why this read as a single mystery through several sessions of guessing at dyld and properties.
+
+### 15.203 The entitlement chain verified down to the signature blob
+
+The concern worth checking: `hasEntitlement` -> `IOUserClient::copyClientEntitlement` ->
+`miniamfi_entitlement_object` -> `copy_entitlements` -> **`cs_entitlements_blob_get`**, and that last
+function returns early unless `CS_SIGNED` is set (`bsd/kern/kern_cs.c:1724`):
+
+```c
+int
+cs_entitlements_blob_get(proc_t p, void **out_start, size_t *out_length)
+{
+	if ((proc_getcsflags(p) & CS_SIGNED) == 0) {
+		return 0;
+	}
+	...
+```
+
+So a signature that does not produce `CS_SIGNED` makes every entitlement check fail. Verified that it does:
+
+```
+llvm-objdump --private-headers obj/aks_restore
+  cmd LC_CODE_SIGNATURE  dataoff 67488  datasize 1328
+
+superblob magic 0xfade0cc0 len 1325 count 4
+  slot 0x0  CodeDirectory
+  slot 0x2  Requirements
+  slot 0x5  Entitlements        <- com.apple.keystore.device
+  slot 0x7  (signature)
+```
+
+`0xfade0cc0` is `CSMAGIC_EMBEDDED_SIGNATURE` and slot `0x5` is `CSSLOT_ENTITLEMENTS` — an adhoc signature
+with an entitlements slot, which is what `ldid -S` produces and what `ubc_cs_blob_get` hands to
+`load_result.csflags`, setting `CS_SIGNED` and `CS_ENTITLEMENTS_VALIDATED` for the exec.
+
+**So the keybag chain holds at every link**, from `aks_keys=1` in the loader down to the entitlements slot
+in the binary's signature:
+`aks_keys` (kernel) -> `keysMethod` -> `hasEntitlement` -> AMFI -> `CS_SIGNED` -> the `0x5` slot ->
+`com.apple.keystore.device` -> `0x02 createBag` -> `0x03 saveBag` -> **`0x05 setSystem`** ->
+`systembag.kb` written -> keybagd finds a system bag -> no recovery reboot -> usermanagerd makes a persona
+-> `persona_find_by_type(6)` succeeds -> the user domain activates -> backboardd's job starts.
