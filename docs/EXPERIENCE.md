@@ -4606,3 +4606,39 @@ Not met, and the remaining chain is now three links long and each one is named:
 The order that makes sense is 3 before 2: SpringBoard's abort is a real fault with a real address, and the
 display never getting opened may simply be backboardd doing nothing because the window server it serves
 has already given up.
+
+### 15.180 The watchdog was masking everything: 90 s -> 420 s
+
+`.work/build-handover.sh` compiled the loader with `-DXNU_WDT_SECONDS=90 -DXNU_WATCH_SECONDS=95`. Ninety
+seconds is short enough that the console ring was still being written when the watchdog pulled the phone
+back, which is why so many earlier logs read as mangled and why `ustacks_at=45` never fired (the run ended
+at iOS-time ~36 s). Raised to **420/430**.
+
+What that changed, measured:
+
+| run | watchdog | `check_np [7(backboardd)]` | readable? |
+|---|---|---|---|
+| 107 | 90 s | **no** | mangled |
+| 112 | 90 s | no | mangled |
+| **113** | **420 s** | **yes, once** | **clean** |
+
+`check_np [7(backboardd)]` — the process this port has been chasing for six turns — appears for the first
+time as a clean token. `check_np [24(SpringBoard)]` also appears, so SpringBoard execs (at pid 24, after
+restarting). The log is now legible enough to read whole tokens without reconstruction.
+
+**Still `opens 0`**, and the run still ends at iOS-time ~36 s — not from the watchdog (420 s now) and not
+from `loader_return_after` (0 = no limit): **XNU goes idle and returns when the last job to run has
+finished.** That is worth understanding before anything else, because it means every experiment has a
+~36 s budget regardless of the watchdog.
+
+### 15.181 The persona wall is real and now isolated
+
+`persona_find_by_type(6)` still returns `3 - No such process` in run 113, and launchd holds **14 services in
+`on-demand-only` mode** ("pending spawn, domain in on-demand-only mode: com.apple.backboardd"). Those two
+are the same fact: the user domain cannot be activated until the type-6 (`PERSONA_SYSTEM_PROXY`) persona
+exists, so backboardd's job is never started in the normal course — it is started only because SpringBoard
+looks its Mach services up, which is why run 109 (no SpringBoard job) had no backboardd at all.
+
+`kern_persona.c` is correct and compiled in (`persona_is_adoption_allowed` accepts SYSTEM and SYSTEM_PROXY;
+`llvm-nm` shows 70 persona symbols). **Nobody creates the type-6 persona**, and `usermanagerd` is the only
+process that can (`com.apple.usermanagerd.persona.create` is in its strings).
