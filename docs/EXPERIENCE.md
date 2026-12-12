@@ -11246,3 +11246,53 @@ that is now measured three times with the instrument that survives truncation.**
 drawing and the panel changing — are the two this session has never had an instrument inside.** That is the
 honest state, and it is a narrow one: the next instrument belongs **inside SpringBoard's own draw path**, not
 in the kernel.
+
+### 15.393 The instrument for SpringBoard's frames exists and is disabled by a boot arg
+
+`userland/src/inject_sb.c` has **exactly the instrument 15.392 said was needed**, and it has been there all
+along:
+
+```c
+/*
+ * Boot-arg touch_lat=1: a line for every turn of SpringBoard's main run loop -- when it woke up (a
+ * touch, a timer, the display link ...), when CoreAnimation's commit of what that turn changed
+ * began and when it was done ...
+ *   tl: a WOKE COMMIT DONE
+ * (a commit with nothing in it takes some microseconds; one that sends changes, a good deal more)
+ */
+static void
+main_loop_turn(__unused CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *info)
+{
+	if (activity == kCFRunLoopAfterWaiting) {
+		main_woke = now_us();
+	} else if (activity == kCFRunLoopBeforeWaiting && info == NULL) {
+		commit_began = now_us();
+	} else if (activity == kCFRunLoopBeforeWaiting && main_woke != 0) {
+		say("tl: a %llu %llu %llu\n", main_woke, commit_began, now_us());
+		main_woke = 0;
+	}
+}
+```
+
+**and `watch_main_loop()` only installs it when `kern.bootargs` contains `touch_lat=1`:**
+
+```c
+	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 || (arg = strstr(args, "touch_lat=1")) == NULL ||
+```
+
+**That boot argument has not been in `.work/build-handover.sh` at any point this session.** So the instrument
+that answers *"does SpringBoard commit a frame"* has been **switched off for every run**, and every discussion
+of SpringBoard since 15.371 was conducted without it.
+
+**Now added** (`cpus=1 … gl=1 touch_lat=1 injectwatch=backboardd …`), the loader rebuilt, and `touch_lat=1` is
+confirmed present in run 158's console. **But run 158 produced one `tl:` line that is not a timeline record
+(`tl: ke`), and `PROBE1`/`PROBE3` are absent —** `library insertion: /` shows the library was inserted, so
+**SpringBoard's injected code ran but the probe did not reach its report point in this run.** That is the same
+run-to-run variance 15.381 recorded, not a new defect.
+
+**So the two measurements this session needs are now available and untaken:**
+- **`touch_lat=1` is on**, so a run in which SpringBoard reaches its run loop will print `tl: a WOKE COMMIT DONE`
+  triples, and the `DONE - COMMIT` difference says whether a commit sent changes (drawing) or not;
+- **`tools/latency.py` and `tools/frames.py`** already parse those lines (`inject_sb.c` names them).
+
+**Recorded as the state: the instrument existed, the switch was off, and the switch is now on.**
