@@ -12414,3 +12414,36 @@ before its first run-loop turn on that build.
 **The honest note, again: the reference is a different Darwin and its fixes transfer only after checking that the
 classes and selectors exist. Two of its findings have now been tested here and neither applied** — the libEDR
 trim (15.423) and this one.
+
+### 15.426 The QEMU port's chain is 16.5-inapplicable too; what IS here is the xpcproxy wall
+
+Found a third reference with a *measured, ordered* list of what stood between its userland and the screen
+(`xVanTuring/UniXNU-qemu`'s README, items 1-5). Read it for the principle, and checked each link against this
+port:
+
+| the reference's link | in this port |
+|---|---|
+| `CA::WindowServer::IOMFBDisplay::ignore_update_p` true until a client makes a `definesDisplayBounds` context | **not tested** — needs the render-server trace |
+| SpringBoard waits in `_completeStartupAfterMainSceneConnect:` → `SBHIconManager init` on a synchronous XPC to **chronod** | plausibly; chronod is in the job list (**2** references) and appears once in the console |
+| chronod waits in its **ActivityKit** setup on **liveactivitiesd** | **`liveactivitiesd` is not a binary in this tree and not a job** — it is a Darwin 17 daemon |
+| liveactivitiesd crashes on `MKBEventsRegister` returning NULL without an AppleKeyStore | **`aks_keys=1` is already set**, so a keybag service exists here |
+
+**So two of the four links cannot exist in this tree, and one is already provided for.** Adding `chronod` to
+`ustacks=` to read its thread state produced **no dump for it** (run 177): the sweep covers pids 2-47 and chronod is
+not in it, so **chronod had already exited or never started by the 12 s sample**.
+
+**And the sweep's own list is the finding, and it is the one this session keeps arriving at:**
+
+```
+ustack of 5, 9, 11, 12 (SpringBoard), 13, 15, 16, 17, 18, 19, 20, 21, 23, 24
+            ^ xpcproxy, xpcproxy, xpcproxy, ... mostly xpcproxy
+```
+
+**Every sampled process except `init`, `SpringBoard` and two test programs is `xpcproxy`** — the trampoline that
+`launchd` starts for a job that has not yet become its real program. **That is 15.375's finding (every job behind
+`xpcproxy` stops there) still standing after everything else was excluded.**
+
+**So the honest state after four reference reads is:** every mechanism this session could measure is sound
+(exec 60/60, IPC 659, UFS 1216/1216, threads created), **the injected code is cleared, and the one thing that
+never changes is that `xpcproxy` processes do not become their daemons.** Four references describe their own
+trees; none of their fixes applies here, and the common symptom across all of them is the one this port has.
