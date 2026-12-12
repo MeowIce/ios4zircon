@@ -5300,3 +5300,38 @@ writer (launchd is Apple's), so the practical version is a program of this port'
 XPC (`launchctl list`-like) at a known time and writes the answer to `kern.redwood.host_keep`. That is the
 next instrument to build when the phone is back, and it answers "which jobs are alive" without trusting
 the console at all.
+
+### 15.210 The `on-demand-only` wall was ALREADY DOWN in run 113, and this port has been misreading it
+
+Counted side by side, which should have been done before writing 15.181:
+
+| run | `on-demand` mentions | `persona ... type 6` | backboardd exec | SpringBoard exec |
+|---|---|---|---|---|
+| 112 | **14** | 24 | absent | pid 4 |
+| **113** | **0** | 4 | **`check_np [7(backboardd)]`** | **`check_np [24(SpringBoard)]`** |
+
+**Run 113 has no `on-demand-only mode` line at all.** The user domain activated, backboardd exec'd, and
+SpringBoard exec'd. The wall described in 15.181 was measured on run 112 and had already fallen by 113 —
+which was the boot that changed the watchdog from 90 s to 420 s (15.180). The most likely reading is that
+the earlier runs were cut short before the domain came up, not that the domain was blocked.
+
+So the current state of this port is **better than four documents in this session claim**:
+
+- the persona wall is not (or is no longer) the thing holding backboardd back;
+- backboardd **does** exec (`check_np [7(backboardd)]`);
+- SpringBoard **does** exec (`check_np [24(SpringBoard)]`);
+- and the display still reports `opens 0`, which is now a *narrow* question about what backboardd does
+  after it starts — exactly what `kern.fb_client_tries` and `REDWOOD ABORT` were built to answer.
+
+**The lesson, again:** the port has been reasoning from single runs. Comparing two runs of the same binary
+pair would have shown this immediately, and no theory about personas needed to be built on run 112's log.
+
+### 15.211 `com.redwood.demo` runs in the user domain, so rc.jobs is subject to the same gate
+
+`com.redwood.demo.plist` is `RunAtLoad` with `ProgramArguments = [/redwood/sbin/init, /redwood/etc/rc.jobs]`,
+and run 113 shows `hello_dyn started` **0** times — the job never ran. It is a user-domain job, so whatever
+holds the user domain holds it too.
+
+That is why the process-report step added to `rc.jobs` (tolog + psgrep, 15.209) did not appear in any log
+either: `rc.jobs` itself has never run in these boots. The step is correct and will speak as soon as the
+demo job does.
