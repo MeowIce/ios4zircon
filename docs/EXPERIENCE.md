@@ -11296,3 +11296,38 @@ run-to-run variance 15.381 recorded, not a new defect.
 - **`tools/latency.py` and `tools/frames.py`** already parse those lines (`inject_sb.c` names them).
 
 **Recorded as the state: the instrument existed, the switch was off, and the switch is now on.**
+
+### 15.394 The gate is open and the run loop never turns
+
+15.393 turned on `touch_lat=1`. **Run 158 confirms every part of the chain except the last:**
+
+| step | evidence |
+|---|---|
+| the argument reaches the kernel | `boot-args = debug=0x8 serial=3 … touch_lat=1` in launchd's own line |
+| the library is inserted into SpringBoard | `FBDIAG: PROBE3yes:SpringBoard` (pmsg, twice) |
+| the probe's constructor runs | `PROBE3yes` is **written by that constructor** |
+| `watch_main_loop()`'s gate | `strstr(kern.bootargs, "touch_lat=1")` — **the string is there** |
+| the observer is installed | `CFRunLoopAddObserver(CFRunLoopGetMain(), …)`, three of them |
+| **a run-loop turn completes** | **zero `tl:` lines** |
+
+**So the observer is installed on SpringBoard's main run loop and it never fires once in the whole boot.**
+
+**And that is not a subtle result.** `main_loop_turn` is called for `kCFRunLoopAfterWaiting` and
+`kCFRunLoopBeforeWaiting`; its report needs `BeforeWaiting` **with `main_woke != 0`**, i.e. a turn that woke
+and then went back to waiting. **Zero reports means SpringBoard's main run loop did not complete a single
+wake-and-sleep cycle.**
+
+**Which fits every measurement before it:**
+- **`cpu 29+9356 → 30+9771`** (15.391) — it is burning CPU, and a run loop that never sleeps burns CPU;
+- **the same frames in both dumps** — it is in the same call, not cycling;
+- **`mach_msg2 = 659`** (15.392) — it does IPC, so it is not idle;
+- **`mach_msg2` with a send/receive loop that never returns to the run loop** is exactly *"waits, is woken,
+  waits again without the run loop seeing a turn"*.
+
+**So SpringBoard is inside `CFRunLoopRun` but its loop never reaches `BeforeWaiting`** — which on this port means
+**the run loop's sleep is not returning**, or the observer's activity never occurs because the loop is stuck in
+a source callback.
+
+**Not yet distinguished.** The next measurement is one line: log `AfterWaiting` and `BeforeWaiting`
+**separately**, so "installed but never woken" is told apart from "woken but never sleeps". `main_loop_turn`
+already has the branch; it only needs to `say()` in each arm rather than only on the report.
