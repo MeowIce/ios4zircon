@@ -13883,3 +13883,36 @@ the running kernel needs the debugger — but the record now has the address, wh
 
 **Recorded as the eleventh withdrawal, and the first one caused by reading the wrong field of a correct struct rather
 than by misreading a struct.**
+
+### 15.466 The sweep is INTERMITTENT: 13, 14, then 0 across three identical-shape boots
+
+15.463 said the hot-path print stopped the sweeps. **Measured again with the print gone and the sysctl read in its
+place (15.465's `wq`), and the count is not stable:**
+
+| run | change | `ustack of` | bytes |
+|---|---|---|---|
+| 203 | pager record (no hot-path print) | **13** | 264,735 |
+| 204 | `wq` printed | **14** | 264,834 |
+| 205 | `wq` + its first two words | **0** | 264,610 |
+
+**Same boot size all three times (264.6–264.8 KB), `handover: giving` reached every time, and the only difference is
+the sweep.**
+
+**And the sweep is a `fork`ed watcher in `init.c` (`i == 48 || 480 || 2400`), which `setsid`s and samples
+`kern.redwood.ustack` for pids 2..47.** A forked child can be killed, can lose a race with `init`'s `execve` into
+launchd, and can be starved. **Nothing in runs 203-205 changed it.**
+
+**So the instrument that every measurement since 15.415 depends on — the sweep — is not reliable run to run**, and the
+`0` in run 205 is a **lost sweep**, not a regression from the new read. **That also explains 15.461's "the boot has
+drifted": run 201's zero was the same loss, not the tracer.**
+
+**What that corrects, and it is the most important correction of the session:**
+
+- **15.463's "the hot-path print stopped the sweeps" is not established** — 203/204/205 differ by a *sysctl-side* read
+  only, and the count went 13 → 14 → 0 with no hot-path print in any of them;
+- **the sweep's own failure rate must be measured before any further inference from a missing sweep.** One way: have
+  the watcher print its own `i` alongside the first sweep, so "it never reached i==48" and "it swept and the ring ate
+  it" are different lines.
+
+**Not claimed: which of the three runs is typical.** Claimed: **three boots of the same shape gave 13, 14 and 0, so a
+single run's sweep count cannot be used to justify a change.**
