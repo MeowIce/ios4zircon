@@ -11563,3 +11563,36 @@ names. **A run whose ustack dump for SpringBoard shows a thread called `redwood 
 started; one that shows only the main thread proves it did not.**
 
 **Recorded so the next run checks that name rather than re-reading the watcher's logic**, which is correct.
+
+### 15.402 SpringBoard has ONE thread, so the hang watcher's thread was never created
+
+15.401 named the cheap check: the watcher sets its thread name, and the kernel's ustack dump prints thread names.
+Run 164's dump for SpringBoard:
+
+```
+ustack of 12 (SpringBoard):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 sc 0 ... cpu 29+9427 ms: 1800d984c ...
+```
+
+**`1 threads`.** Not "the watcher thread is there and never dumps" — **the watcher thread does not exist.**
+
+**So `pthread_create(&thread, NULL, hang_watch, NULL)` in `watch_for_hangs()` produced no thread**, even though
+15.374 measured `bsdthread_create` returning **0** and the task queue going **2 then 3** in other processes.
+
+**Both measurements are from this port and they disagree.** The difference is *which process*:
+
+- 15.374's `THR: pid N create -> 0 threads now 2` lines were for **other** processes (7, 12, 21, 29);
+- **SpringBoard's own create produced nothing.**
+
+**And that is a much better lead than the run loop**, because it is the *first* thing SpringBoard does that
+fails: a process that cannot create a thread cannot run a queue that needs one, and `hang_watch` is only the
+first casualty — libdispatch's own worker threads are created the same way.
+
+**What this does not yet say:** whether SpringBoard's `pthread_create` failed, or succeeded and the thread was
+never scheduled and never counted. **The instrument for that exists and is cheap:** the `THR:` counter from
+15.374 prints `create -> %d threads now %u` for the calling pid — **so a run that prints it for pid 12 answers
+this directly**, and that instrument is already in the kernel.
+
+**Not done.** Recorded because it turns "the main queue does not drain" into "SpringBoard has one thread", which
+is a fact about the process rather than about a queue.
