@@ -7024,3 +7024,81 @@ and the absence of its output had already been written down as a finding. That i
 itself out of a lead.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.284 THE reason `diag0` never appeared: the write was refused, and the refusal was ignored
+
+15.282 found that `kern.fb_diag` was never printed, so the absence of `diag0` proved nothing. Following the
+string further found something worse — **the write could never have succeeded**.
+
+`kern.fb_diag` is declared (`MiniIOMobileFramebuffer.cpp:306`):
+
+```c
+SYSCTL_STRING(_kern, OID_AUTO, fb_diag, CTLFLAG_RW | CTLFLAG_LOCKED, redwood_fb_diag, ...);
+```
+
+with a comment directly above it that says what it is for:
+
+> "a scratch string **user space can write**, for a library that has no other way to report a step"
+
+**The comment and the flags disagree.** `CTLFLAG_RW` alone, without `CTLFLAG_ANYBODY`, is enforced at
+`kern_newsysctl.c:1743`:
+
+```c
+	if (!(oid->oid_kind & CTLFLAG_ANYBODY) &&
+	    (error = proc_suser(req->p))) {
+		goto err;                       /* EPERM */
+	}
+```
+
+That check sits inside `if (req->newptr && req->p)`, so **reads are free and writes are root-only**.
+
+Now put the two halves together:
+
+1. backboardd runs as **mobile**, uid 501 — its plist says `UserName mobile`.
+2. dyld loads the injected library and its `__attribute__((constructor))` runs.
+3. `redwood_diag("diag0")` **reads** the string (allowed), appends `diag0;`, then **writes** it back.
+4. The write is refused with EPERM because the caller is not root.
+5. `inject.c:78` is:
+   ```c
+   	sysctlbyname("kern.fb_diag", NULL, NULL, buf, strlen(buf) + 1);
+   ```
+   **the return value is ignored.**
+
+So the library can load, run its constructor, and reach its very first statement — and leave no trace
+anywhere, silently, every single time. `diag0` absent never meant "the library did not load"; it meant
+**"the library tried to report and was told no, and nobody looked at the error"**.
+
+Fixed by giving the sysctl the flag its own comment already promised:
+
+```c
+SYSCTL_STRING(_kern, OID_AUTO, fb_diag, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, ...);
+```
+
+`CTLFLAG_ANYBODY` with `SYSCTL_INT`/`SYSCTL_STRING` is already used in this tree (`redwood_scp.c:502`,
+`vm_unix.c:166`), and `sysctl_handle_string` does not branch on the flag — the permission decision is
+entirely in `kern_newsysctl.c`, which is where the flag is read.
+
+**Security note:** this makes a 256-byte diagnostic string writable by any process, so a hostile one could
+forge a tag in it. It is a scratch buffer on a diagnostic path, not a control path — nothing reads it to
+decide anything — so the exposure is "a log line could be wrong", which is the cost of being able to read
+the log at all. Recorded here so the trade is explicit rather than accidental.
+
+Verified compiled.
+
+### 15.285 Seven defects now, and the seventh is the one that hid everything
+
+| # | section | what |
+|---|---|---|
+| 1 | 15.265 | fb counters read only before launchd |
+| 2 | 15.273 | `WATCH` printed a failed read as `0` |
+| 3 | 15.275 | `REDWOOD EXECFAIL` skipped unnamed processes |
+| 4 | 15.278 | `ustack` output wrapped and dropped |
+| 5 | 15.280 | `psgrep -stack` in a file handover never runs |
+| 6 | 15.282 | `kern.fb_diag` never printed |
+| 7 | **15.284** | **`kern.fb_diag` write refused for the only process that writes it** |
+
+**The seventh explains the six.** Every conclusion this project drew about the injected library — that it
+does not load, that it is irrelevant to backboardd's failure — rested on a channel that was **write-protected
+against its only writer**, with the error discarded at the call site.
+
+The claim "the injected library is irrelevant to the failure" is now **withdrawn**: it was never tested.
