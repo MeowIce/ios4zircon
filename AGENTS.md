@@ -15,6 +15,10 @@
 6. `zircontool` subcommands: `boot-log`, `panic`, `log --follow`, `ctl`, `phone`, `image`, `doctor`. New host tooling goes
    in as a subcommand, in the same style.
 
+## Replies
+
+- **Always answer in English**, whatever language the prompt is written in.
+
 ## Device safety
 
 - Never write any `*_b` partition. `boot_a` only, and only after `docs/rescue.md` is re-checked.
