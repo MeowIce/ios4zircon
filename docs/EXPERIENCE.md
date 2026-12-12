@@ -14598,3 +14598,39 @@ image's `__objc_methlist` section, the answer is the cache rewrite, not the runt
 
 **Recorded because the chain is complete and every link is a source line, which is more than this record has had at
 any point in the last four hours.**
+
+### 15.488 A constructor during `dyld::prepare` cannot replace classes, use dispatch, or schedule threads
+
+Run 216 loaded `libredwood-sb` (the `DL0` line proves it), **and every single replacement failed:**
+
+```
+redwood: SpringBoard: activation NOT replaced, setup assistant NOT replaced, application snapshots NOT changed,
+the side button's long press NOT checked, battery level NOT replaced, battery state NOT replaced,
+poster switcher NOT withheld
+```
+
+**That is the whole set.** `objc_getClass` returns nil for every class — **because the constructor runs before those
+classes are loaded.** **`dyld` calls each image's initialisers during `prepare`, and `notifyObjCInit` (where SpringBoard
+is stuck) is on that same path.**
+
+**And it explains why the hang watcher never printed:** `watch_for_hangs` uses `dispatch_get_main_queue()` in a
+`pthread`, and **a constructor that early cannot rely on either.** The heartbeat never increments, the `quiet`
+counter should still reach 20 — **but the thread itself may never be scheduled, because the process has one thread and
+it is inside `dyld`.**
+
+**So the record's own instrument was built on an assumption this boot disproves:** that a constructor in SpringBoard
+runs after the runtime is usable. **It does not.**
+
+**What this changes for the next step, and it is the useful part:**
+
+| what works in that constructor | what does not |
+|---|---|
+| `dladdr` (dyld only) — **proved by the DL0..DL8 lines** | `objc_getClass`, `class_getInstanceMethod` |
+| `sysctlbyname` — **proved by the `kern.bootargs` read** | `dispatch_*`, `pthread_create` scheduling |
+| `printf`/`write` — **proved by the output** | `replace_method` on any class |
+
+**So the method-list validator of 15.487 can run — it uses only `_dyld_*` and pointer arithmetic, no runtime** — **and
+the hang watcher cannot, and never could.**
+
+**Recorded because this is the first section that explains a *failure of the instrument* from the stall itself rather
+than from a mistake in the instrument: the constructor is early because the stall is early.**
