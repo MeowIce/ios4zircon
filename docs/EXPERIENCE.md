@@ -6763,3 +6763,45 @@ and the same for the kernel lines: `REDWOOD EXIT` prints `(no reason)` rather th
 `dlopen` fails.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.275 The same silence, one layer down: `REDWOOD EXECFAIL` skipped unnamed processes
+
+15.273 fixed the watcher printing a failed read as a zero. Checking the other instruments for the same
+class of mistake found one in `REDWOOD EXECFAIL` (`kern_exec.c:4811`):
+
+```c
+	if (p != NULL && p->p_comm[0] != 0) {
+		printf("REDWOOD EXECFAIL: ...");
+	}
+```
+
+`set_proc_name()` runs **during** image activation, so an exec that fails *before* it leaves `p_comm`
+empty — and then the line is skipped entirely. A failure at exactly the earliest point, which is where a
+bad Mach-O or a refused security policy fails, would have produced nothing.
+
+Fixed: the guard is `p != NULL` alone, and the name is replaced only for printing:
+
+```c
+	const char *who = p->p_comm[0] != 0 ? p->p_comm : "(unnamed)";
+```
+
+so the line always appears, with the pid and the reason — which are what identify the failure anyway.
+Verified compiled: `strings .. | grep -c unnamed` is **3**.
+
+### 15.276 Every instrument now fails loudly, checked one by one
+
+| instrument | could it be silent about a real event? | now |
+|---|---|---|
+| `REDWOOD EXECFAIL` | yes, when the process had no name | prints `(unnamed)` |
+| `REDWOOD EXIT` | no reason → prints `(no reason)` | fine |
+| `REDWOOD ABORT` | only fires on abort_by_payload | by design; EXECFAIL/EXIT cover the rest |
+| `userabort:` | fires on SIGABRT | fine |
+| `ustack of <pid>` | needs a pid; `psgrep` reports when it finds none | fine |
+| `WATCH` | printed a failed read as `0` | now `?` (15.273) |
+| `FBDISPLAY` | `dlopen` failure prints why | fine |
+
+**Three of these were caught in this session by reading the instrument back rather than trusting it**, and
+two of those were in code written the same session. That is the pattern worth keeping: an instrument is a
+piece of code, and it lies the same way any other code does.
+
+**The goal is not met; the phone is off the USB bus.**
