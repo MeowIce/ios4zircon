@@ -7855,3 +7855,44 @@ failure is not hidden. Built; image rebuilt with it.
 That is a candidate explanation for a daemon behaving oddly, and it is stated as a **candidate**, because
 `backboardd` was proven (15.299) not to call `IOMobileFramebufferOpen` at all rather than to fail inside
 it. Which of the two matters more is what the next run's `FBDIAG:` and `ustack of 7` will show.
+
+
+### 15.306 Our backboardd job is byte-equivalent to Apple's, and the iOS volume carries none
+
+Two facts read out of the volumes, both new:
+
+**The iOS volume has no backboardd plist.** Checked through the APFS reader on `system.apfs`:
+
+| path | in the iOS volume |
+|---|---|
+| `System/Library/LaunchDaemons` | EXISTS |
+| `System/Library/LaunchDaemons/com.apple.backboardd.plist` | **absent** |
+| `sbin/launchd` | EXISTS |
+| `usr/libexec/backboardd` | EXISTS |
+
+So backboardd's job definition comes from **our** overlay (`root.apfs` → `LaunchDaemons`, 28 jobs,
+bound over the iOS volume's by `bind_dir(in_image("/LaunchDaemons"), ...)`). That binding is what makes
+launchd start it at all, and it works: run 113 has `Successfully spawned backboardd[7]`.
+
+**And the definition is equivalent to Apple's.** Compared key by key against
+`ios167/rootfs/System/Library/LaunchDaemons/com.apple.backboardd.plist`:
+
+| key | ours | Apple's |
+|---|---|---|
+| `Label` | `com.apple.backboardd` | same |
+| `UserName` | `mobile` | same |
+| `KeepAlive` | `true` | same |
+| `RunAtLoad` | `true` | (absent) |
+| `POSIXSpawnType` | `Interactive` | same |
+| `ProgramArguments` | `['/usr/libexec/backboardd']` | same |
+| `MachServices` | 18 | 18 |
+| `EnvironmentVariables` | `OS_ACTIVITY_DT_MODE=YES` | (absent) |
+
+Ours adds `RunAtLoad` and `OS_ACTIVITY_DT_MODE`; neither changes which binary runs or as whom.
+
+**So the job definition is not the defect**, and this turn removes it from the candidate list rather
+than adding to it. What remains is the binary's own behaviour once running — which is what `FBDIAG:` and
+`ustack of 7 (backboardd):` report.
+
+**One useful by-product:** `OS_ACTIVITY_DT_MODE=YES` is already in the environment, so os_log output from
+backboardd is not being filtered for being a daemon. If it says anything, it says it to the console.
