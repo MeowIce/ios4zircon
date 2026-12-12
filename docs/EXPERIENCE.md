@@ -13702,3 +13702,37 @@ is worth knowing and worth its own investigation **before** it is used again: th
 **Recorded because it is the second time tonight that the instrument, not the target, was the thing that failed
 (15.444 was the first), and because the next session must not add arguments to this loader without re-testing that
 the kernel still starts.**
+
+### 15.460 The block tracer FIRES, and the first blocks from "pid 12" are `task_wait_to_return` — a pid collision
+
+15.459 said the tracer compiled but the boot arg broke the kernel. **Re-gated on `p_pid == 12` with no boot argument
+(run 200), and it fires:**
+
+```
+BLK 0 reason 0 caller fffffff007302afc cont 0      (three times, all identical)
+```
+
+**`0xfffffff007302afc` resolves to `_task_wait_to_return + 0x84`.**
+
+**So the tracer works and its first samples are NOT SpringBoard.** Pid 12 exists before SpringBoard does — **pid reuse** —
+and what blocked there is a **task-exit wait**. **The gate has to be the process name *and* the pid, or the name alone
+with a helper that can be called safely at this point.**
+
+**And run 200 is not comparable with 195-197 for a second reason:** its `build.sh` re-ran with the **default `INJECT`**,
+so `libredwood-sb` was inserted into SpringBoard again (the console names it). **15.436 established that the injected
+libraries are not the cause of the stall, but a run with them is not the run the earlier measurements were taken on.**
+
+**What this run establishes, exactly:**
+
+1. **the block-site tracer compiles, links, and prints** — the instrument works;
+2. **`p_pid == 12` alone is the wrong gate** — it caught a task-exit wait before SpringBoard existed;
+3. **the boot still works with the tracer in** (265,784 bytes of console, `handover: giving` reached) — **so the tracer
+   itself is harmless, which is what 15.459 could not tell**;
+4. **no `ustack of` line appeared**, because this run's `init` did not take the sweep path — the injection changed the
+   process set.
+
+**The next run must: build with `INJECT` empty (as runs 195-197 were), and gate the tracer on the process name.** Both
+are one-line changes and neither needs a boot argument.
+
+**Recorded because the tracer is now proven to work, and the failure is in its gate rather than in the instrument —
+which is the first time tonight that has been true.**
