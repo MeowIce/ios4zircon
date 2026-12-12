@@ -7787,3 +7787,71 @@ one the UART mangled, and `host_keep` is the channel that is not mangled. The ne
 candidate is that `init` mounts before the `DEVFS` block of `bsd_init.c:984` has run. That cannot happen
 in a normal boot, because `init` is exec'd long after, but it is the shape of the remaining unknown and
 is written here so it can be checked rather than rediscovered.
+
+
+### 15.304 The iOS volume mounts. The failure is one step later, at `/redwood`
+
+Correcting 15.302/15.303, which were wrong: **the iOS volume mounts.** Run 112 has, in order:
+
+```
+-- the iOS root volume on /dev/ufs_xnusys as the root --
+ufs: block 0 of xnusys at 0 of 8589934592 bytes: bytes 32..36 4e 58 53 42 (err 0)
+apfs: container 0 at 0 (devsize 8589934592): read 0, magic NXSB
+apfs: volume 0 "System" of container 0 (at 0 MB): 178879 files, 136229 directories, 1229986 blocks
+[ ok ] mount the iOS volume read only
+```
+
+**178,879 files and 136,229 directories** is the real iOS volume, mounted read-only.
+
+**Why it looked like a failure:** run 112's pstore ring holds output from **two boots interleaved**, and
+one of them was captured mid-write, so `mount /dev/ufs_xnusys: No such file or directory` and
+`[FAIL] mount the iOS volume read only` sit in the same file as the `[ ok ]` lines. The `[FAIL]`s are the
+mangled duplicate of a *different* attempt. Counting them per run (110, 111, 112, 114, 117 fail; 113, 115,
+116 have only `[ ok ]`) made that visible.
+
+**The actual failure is the next check:**
+
+```
+  synthetic directory /flash/redwood: File exists
+[FAIL] a synthetic /redwood on it, for this image
+```
+
+`synthetic_dir()` calls `kern.apfs_synthetic`, which returns **EEXIST** — and `apfs_vfsops.c:713` says
+why: it looks the vnode up, and if it exists, returns EEXIST.
+
+**Then the volume was checked, and the name really is taken:**
+
+```
+$ apfs lookup system.apfs "redwood"
+redwood  mode 0040755  dir   children: []
+```
+
+**`/redwood` exists in `system.apfs` as an EMPTY directory.** So the synthetic overlay — the one that
+carries `bin/init`, `fbdisplay`, `etc/rc.jobs` and the injected libraries onto the iOS root — is never
+established, and every `check()` after it runs against a `/flash` with no `/redwood` of ours on it.
+
+**Fixed by making the check idempotent**, which is what it should have been (the same idea as
+`aks_restore`, which leaves an existing keybag alone):
+
+```c
+	if (errno == 17 && stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+		return 1;
+	}
+```
+
+A directory already at the path satisfies the requirement. Every other error still fails, so a real
+failure is not hidden. Built; image rebuilt with it.
+
+### 15.305 What this changes about the backboardd theory
+
+15.301 and 15.303 both reasoned from a mount failure that had not happened. With the mount working and
+`/redwood` missing instead, the coherent story is:
+
+- the iOS volume is the root, with Apple's own 178k files;
+- **our** `/redwood` overlay, which is where `bin/init`, the injected libraries and the helper programs
+  live, was never mounted on it;
+- so anything looking under `/redwood` on the iOS root found an empty directory.
+
+That is a candidate explanation for a daemon behaving oddly, and it is stated as a **candidate**, because
+`backboardd` was proven (15.299) not to call `IOMobileFramebufferOpen` at all rather than to fail inside
+it. Which of the two matters more is what the next run's `FBDIAG:` and `ustack of 7` will show.
