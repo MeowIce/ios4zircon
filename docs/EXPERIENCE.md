@@ -12347,3 +12347,40 @@ in `backboardd`, and what SpringBoard sends it synchronously at start-up.
 
 **And the honest state of the objective: unchanged.** The panel still shows the loader's message. **Five excludes,
 one unmeasured dependency.**
+
+### 15.424 THE ANSWER, IN THE REFERENCE'S OWN SOURCE: SpringBoard's main thread waits for a display-mode confirmation that never comes
+
+Searched again as 15.422 said to. `oosexgang/hakios-xnu-kernel`'s `Documentation/darwin26-boot.md` item 7 names
+it, and the library's own source states the mechanism exactly — `components/brightness/inject_backlight.c`:
+
+> "BacklightServicesHost asks CoreBrightness to take the panel to a display mode (on, dimmed, off:
+> `-[BLSHOSDisplayInterface transitionToDisplayMode:withDuration:didChangeAlwaysOnBrightnessCurve:]`) and **waits
+> for `-[BLSHOSDisplayInterface didCompleteTransitionToDisplayMode:withError:]`. That answer comes from the display
+> driver through CoreBrightness, and this phone's panel has no such driver: the panel is on all the time and
+> **nothing ever answers**. Darwin 27's backlight watchdog then aborts SpringBoard ("BLS CB_DM watchdog:
+> OSDI:…:LCD transitionToDisplayMode:ActiveOn withDuration:0.167400s"), over and over, and **the screen stays
+> black**."
+
+**That is this port's failure described from the inside:** one thread, an `os_unfair_lock` on a heap word, two
+state bits, 30 s of CPU, no progress, and a panel that never changes. **`BacklightServices` waits for
+`didCompleteTransitionToDisplayMode:` and nothing sends it.**
+
+**And the reference's fix is a library this port does not have:** `libhakios-backlight.dylib`, injected into
+**SpringBoard**, which lets the request go where it went and then **calls
+`didCompleteTransitionToDisplayMode:withError:` itself on SpringBoard's main queue once the ramp is over**, "as
+the driver would" — plus making every `-[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:]` a day longer so
+the panel does not go dark seconds after the first frame.
+
+**This port has neither** (`grep` over `userland/build.sh`, `mkjobs.py` and the injected libraries: no
+`didCompleteTransition`, no `BLSHOSDisplayInterface`, no `SBBacklightIdleTimer`). **SpringBoard asks, nothing
+answers, and it waits — and 15.420 showed it is not the injected library doing it, because removing that did not
+stop the spin.**
+
+**So the next step is the reference's fix, and it is a library rather than a boot argument:** inject a hook into
+SpringBoard that completes the display-mode transition. **The reference's file is 286 lines and does exactly one
+thing**, and it is BSD-2-Clause-Patent like the rest of that tree — **read it for the method names and the
+completion protocol, and write this port's own against its own addresses** (the reference uses 24B119's; this port
+is 20F66, so the selectors are stable but any Ivar or IMP offsets are not).
+
+**Not yet built. And the honest note this record keeps making: the answer was in the base project's own
+documentation and source all along, one search away.**
