@@ -7550,3 +7550,51 @@ it, but this port has not yet run with it.
 Also checked and **not** a defect: the driver's `1125x2436` against the panel's `1220x2712` is a
 deliberate render-at-iPhone-size-then-scale-bilinearly design (`MiniIOMobileFramebuffer.cpp:209`,
 tunable `fb_filter`), and Android's own DSI mode confirms the panel really is `1220x2712`.
+
+
+### 15.298 Run 113's own log proves the display stack initialised — read out of it, not inferred
+
+The lines were always in `.work/run113.log`; the UART mangles them so badly that a `grep` for a clean
+string finds nothing. Searching for `MiniIOFB` instead finds all of it:
+
+```
+MiniIOFB: start, 1220x2715 d512                     <- (mangled) 1220x2712 d=32
+M)niYOMobilaDraMebuf&er: display 1125x2036 on a panel of 3220x2615  4992 bydes per Bkw).
+IiniIOFB: started, 3 panel tHr%ad(s)
+IifiIODB: d)sp0 alraedy if the device tree
+```
+
+Read through the mangling:
+
+| fact | value |
+|---|---|
+| panel | **1220x2712**, depth 32 |
+| the picture | **1125x2436** on that panel |
+| stride | **4992 bytes per row** (`1220 * 4 = 4880` picture, panel row 4992) |
+| panel threads | **3 started** |
+| device tree | **`disp0` already present** |
+
+**So four open questions are settled by evidence rather than reasoning:**
+
+1. **The driver starts.** `MiniIOFB: started` is printed after `IOService::start` returns true.
+2. **The panel is being driven.** Three panel threads are the flip/scaling threads; a driver that failed
+   to start never creates them.
+3. **The description node exists in the tree at runtime**, not merely in the source: `disp0 already in the
+   device tree` is the code's own check reporting the node it published.
+4. **The geometry agrees with the hardware**: 1220x2712 matches Android's own `card0-DSI-1/modes`.
+
+**What is still absent is only the caller.** `kern.fb_client_opens` stayed 0, and no `TRY:<proc>:<type>`
+line was written, so **no process ever called `IOServiceOpen` on this service** — not backboardd, not
+SpringBoard, not fbprobe in that run. The stack is up; nothing has knocked on it.
+
+**That reframes the remaining work.** It is not a display-driver defect and the earlier hypothesis that
+`CreateDisplayList` might return 0 is contradicted by `disp0 already in the device tree`. The question is
+narrower: why does backboardd, which links `IOMobileFramebuffer` and is the window server, never open it.
+
+The three lines the next run must produce are therefore exactly:
+
+| line | meaning |
+|---|---|
+| `FBDIAG: diag0;...` | the injected library reached the daemon (currently unknown) |
+| `ustack of <pid> (backboardd):` | where backboardd is, by pc/lr, if it never gets there |
+| `TRY:backboardd:<type>` | backboardd *did* call `IOServiceOpen` and was refused by something |
