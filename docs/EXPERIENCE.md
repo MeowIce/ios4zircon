@@ -10393,3 +10393,50 @@ lock, not because the framebuffer is wrong.
 thread's `tid` in its own word; the owner is in the same process, so it is one of SpringBoard's other
 threads — and `kern.redwood.ustack` already prints every thread of a task (`ustack: N threads`). **Reading all
 of SpringBoard's threads in one dump names the holder.**
+
+### 15.372 EVERY PROCESS HAS ONE THREAD, and that is why the lock never releases
+
+The `ustack` dump already iterates every thread of a task (`redwood_task_ustacks`,
+`osfmk/kern/bsd_kern.c:1519`). Read literally, run 143's output says:
+
+```
+ustack of 12 (SpringBoard):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 sc 0 stops 0 cpu 30+9602 ms: 1800d984c ...
+
+ustack of 13 (xpcproxy):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 sc 244 ...
+```
+
+**`1 threads` for every process** — nine occurrences, all `1`. SpringBoard has **one thread**, `xpcproxy` has
+**one thread**, `init` has **one thread**.
+
+**And (15.371) that single thread is spinning on a userspace lock inside libSystem.**
+
+**So the conclusion is not "the lock's holder is another thread" — there is no other thread to be the
+holder.** A process whose only thread waits for a lock that only that thread could release is dead by
+construction.
+
+**This explains, in one fact, everything this session has measured and could not explain:**
+
+| observation | explanation |
+|---|---|
+| **the panel never changes** (15.361) | SpringBoard's one thread is in a lock; nothing draws |
+| `cpu 30+9602` for SpringBoard (15.371) | the one thread spins, so CPU climbs and nothing progresses |
+| `xpcproxy` blocked in `posix_spawn` (15.364) | it is the *only* thread, and `posix_spawn` needs the same serialisation a second thread would provide |
+| `posix_spawn` reached `loop exit` for only 10 of 23 (15.368) | the same one-thread limit, at a different point in the path |
+| `pthread_create` / `bsdthread_create` never in any console (checked) | **thread creation is not happening at all** |
+
+**So the real root cause is that iOS processes on this port never get a second thread.** Everything else —
+`posix_spawn`, the image activator, the lock, the blank panel — is downstream of that.
+
+**The obvious question, and it is now the only one:** why does `bsdthread_create` fail (or never be called)?
+That is `bsd/kern/kern_bsd.c`'s `bsdthread_create` → `thread_create` → `thread_start`. On this port the
+obvious candidates are the machine-dependent thread start path (`machine_thread_create`,
+`arm64_thread_create`) and the pthread workqueue startup.
+
+**Corrected claim, explicitly:** 15.371 said "the holder is one of SpringBoard's other threads". **It is not —
+there is no other thread.** The lock's holder is either SpringBoard itself (a re-entrant acquisition that a
+plain `os_unfair_lock` does not allow) or a thread that has already exited with the lock held. **Both are what
+one thread with a lock must produce.**
