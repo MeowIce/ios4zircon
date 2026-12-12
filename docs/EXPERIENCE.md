@@ -14174,3 +14174,38 @@ and the fact that its address changes between boots (so a hard-coded match would
 
 **Not claimed: the event yet.** Claimed: **the recorder works, the ring is too small, and the fix is to store the waitq
 it hashes to.**
+
+### 15.474 SpringBoard's wait did NOT come through `assert_wait` — its queue has zero records
+
+15.473 said the fix was to store the queue the event hashes to. **Built it, run 210, and the match FAILS in a way that
+answers the question:**
+
+| | address |
+|---|---|
+| **SpringBoard's `wq`** (2 samples) | **`0xfffffff8aeee66b8`** |
+| the `aw` records (130 of them) | **`0xfffffff8aeee4468`** |
+
+**8,784 bytes apart, and NOT ONE record names SpringBoard's queue.**
+
+**So `assert_wait` was never called for the event SpringBoard is waiting on.** The recorder is correct (324 records, the
+instrument is healthy, 20 sweeps), and the absence is the measurement: **the wait did not enter through `assert_wait`.**
+
+**Which narrows the mechanism to the other entry points XNU has, and each is enumerable:**
+
+| entry point | sets `waitq`? | would be caught by the recorder? |
+|---|---|---|
+| `assert_wait` / `assert_wait_timeout` | yes | **yes — and it was not** |
+| `waitq_assert_wait64` (called directly) | yes | **no** |
+| `lck_mtx_sleep` / turnstile | yes | no — **but type is `WQT_TURNSTILE`, and SpringBoard's is `WQT_QUEUE`** |
+| `ipc_port` receive | yes | no — **but type would be `WQT_PORT`** |
+
+**`WQT_QUEUE` (15.471) plus "not from `assert_wait`" leaves exactly `waitq_assert_wait64` called directly** — which is what
+`assert_wait` itself calls, and what a subsystem that manages its own waitq uses. **`vm_object_assert_wait` is one such
+caller** (`vm_fault.c:1587`), **and 15.464 measured zero pager waits, so it is not that one.**
+
+**So the candidate set is now: a direct `waitq_assert_wait64` on a `WQT_QUEUE`-type queue.** That is a small, greppable
+set in the tree, and **the recorder can be moved one level down — into `waitq_assert_wait64` itself — which catches every
+caller including the ones that skip `assert_wait`.**
+
+**Recorded because the negative (zero records) is the most specific fact the record has about this wait: not the entry
+point the instrument watched.**
