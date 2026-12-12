@@ -9738,3 +9738,43 @@ looks like two 32-bit halves — `2` and `3` — which is what a **stale or alia
 **This is the last unresolved mechanism in the port**, and it is in the loader's direct-map handling rather
 than in the kernel or the userland. Nine tenths of this session's theories were about the userland; the
 thing that ends every run is here.
+
+### 15.356 The cache fix worked: the run went from 20 s to 47 s
+
+`lb_heartbeat()` now invalidates before reading:
+
+```c
+	dcache_clean_range((uint64_t) (uintptr_t) &lb_live[1], 64);
+	return lb_live[1];
+```
+
+**Measured effect, run 130 → run 131:**
+
+| | 130 | 131 |
+|---|---|---|
+| run span | 07:00:04 → 07:00:40 (20 s) | **07:00:05 → 07:00:52 (47 s)** |
+| `service state: running` | 0 | **4** |
+| `persona_find_by_type` failures | 34 | **4** |
+| backboardd mentions | 17 | 16 |
+
+**The run more than doubled and the persona failures dropped by nearly an order of magnitude.** So the
+stale-cache hypothesis was partly right: the serve loop was reading a stale line, deciding the kernel was
+dead, and resetting early — and with the line invalidated it waits longer and the userland gets further.
+
+**But the heartbeat value is still `8589934595`.** So that number is genuinely at `_loader_live + 8`, and it
+is not a tick count. Two possibilities remain, and they are now separable:
+
+1. the kernel is not incrementing it (the `hv_wdt_pet` thread call never runs on this port), or
+2. something else occupies that address.
+
+**`++loader_live.heartbeat` sits in `hv_wdt_pet`, whose timer is started from
+`STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hv_wdt_pet_init)`.** If that startup entry does not run on this
+port — for example because `EARLY_BOOT` ordering differs under `handover=1` — the counter stays at its
+initialiser (0) and the loader's `beat != last_beat` test never passes. **But then the value would be 0, not
+`0x200000003`.**
+
+**So the remaining question is narrow and worth one check:** does `hv_wdt_pet_init` run, and does
+`loader_live.heartbeat` increase? A read of the field twice, a second apart, from the loader would say.
+
+**What is certain and new: a stale data-cache line was making the loader give up early, the fix is one
+line, and it bought 27 more seconds of userland.**

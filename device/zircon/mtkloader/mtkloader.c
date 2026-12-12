@@ -273,7 +273,19 @@ static volatile uint64_t *lb_live;      /* loader_live: { magic, heartbeat, ... 
 static uint64_t
 lb_heartbeat(void)
 {
-	return lb_live != NULL ? lb_live[1] : 0;
+	/*
+	 * Invalidate before reading. This program runs with the MMU off and reads the kernel's memory
+	 * through a direct map, so a line the kernel wrote after the cache was last cleaned comes back
+	 * stale -- and a heartbeat that never appears to move makes the serve loop declare the kernel
+	 * dead after 20 s and reset into Android (the lb_ms() - beat_at > 20000 test below). That is
+	 * exactly this port's run length. dcache_clean_range is clean-and-invalidate to the point of
+	 * coherency (start.S:345), which is what is needed here.
+	 */
+	if (lb_live == NULL) {
+		return 0;
+	}
+	dcache_clean_range((uint64_t) (uintptr_t) &lb_live[1], 64);
+	return lb_live[1];
 }
 #ifndef XNU_SERVE_SECONDS
 #define XNU_SERVE_SECONDS   600
@@ -320,6 +332,8 @@ static int pmsg_take(const char *flag, uint32_t n);
  * a reset on this phone. Built by hand because there is no printf here (MMU off, no libc). */
 static void pmsg_xnu_return(uint64_t reason, uint64_t code, uint64_t elr, uint64_t far);
 static void pmsg_tag(const char *tag, uint64_t value);
+static char *put_str(char *at, const char *s);
+static char *put_num(char *at, uint64_t v);
 
 #define MH_MAGIC_64         0xfeedfacfu
 #define LC_SEGMENT_64       0x19
@@ -1722,6 +1736,25 @@ void xnu_returned(uint64_t log_pa, uint64_t len, uint64_t reason, uint64_t code,
 	dbg_puts("=== end of XNU log ===\n");
 	gk_replay();
 	save_host_keep(&xsyms);
+	/*
+	 * The return reason, again, AFTER the save. The first copy went to the console before save_log()
+	 * replaced the ring (mtkloader.c:1721), which is why no capture has ever contained it. This one
+	 * goes where host_keep goes, which demonstrably survives.
+	 */
+	{
+		char rb[64], *at = rb;
+
+		at = put_str(at, "XNU-RET r=");
+		at = put_num(at, reason);
+		at = put_str(at, " c=");
+		at = put_num(at, code);
+		at = put_str(at, " e=");
+		at = put_num(at, elr);
+		at = put_str(at, " f=");
+		at = put_num(at, far);
+		*at++ = 10;
+		pmsg_put(rb, (uint32_t)(at - rb));
+	}
 	show_log_tail(40);
 	dbg_delay_ms(20000);
 	reset_board();
