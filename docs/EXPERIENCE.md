@@ -5191,3 +5191,22 @@ Verified compiled: `strings ... | grep -c "IOWatchdog registered"` -> **1**.
 
 **This is the fourth `_PanicOnCrash`-class crash found this session**, after launchd's non-platform-binary
 panic (15.166), and it explains panics that no earlier measurement had attributed to anything.
+
+### 15.205 Correction: `watchdogd` is not in this port's job list, so 15.204 was insurance, not a fix
+
+15.204 said the missing `IOWatchdog` caused "a panic every boot". Checked properly afterwards:
+
+- `grep -c watchdogd userland/build.sh` -> **0**: `com.apple.watchdogd` is **not** in `IOS_JOBS`;
+- run 113's log contains no `watchdogd` exec and no `CRITICAL`/`panic` line — the only "watchdog"
+  text is the loader's own `watchdog 420 s` boot message.
+
+So the crash could not have happened in the configurations this port has been booting. The driver is
+worth keeping — it is what makes it safe to *add* `com.apple.watchdogd` to the list later, and it matches
+what ios-sweet needed because **their** job list does include it — but it is **not** the explanation for
+any observed panic here.
+
+The number that matters is still **7**: seven jobs in `launchd.plist` carry `_PanicOnCrash`, and any of
+them crashing twice panics the kernel. `watchdogd` is now survivable; `containermanagerd`,
+`usermanagerd`, `trustd`, `remoted`, `remotepairingdeviced` and `lockdownd` are the ones still able to
+take the kernel down, and of those only `containermanagerd`, `usermanagerd` and `remoted` are in this
+port's job list.
