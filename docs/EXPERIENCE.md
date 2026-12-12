@@ -10097,3 +10097,47 @@ completes the identical code path. The difference is what each one reads.
 **Beware the console copy of these markers:** they land in pmsg (31 lines, mangled) and *not* in the console
 ring (grep finds 42 `SPAWN` lines there, but they are dyld's own `SPAWNED, code = 0`, not ours). Use
 `pmsg-ramoops-0` for these.
+
+### 15.365 The imgact handler index is 0 for everything, and the run is now 500 s
+
+Two edits to `redwood_act_note` (`kern_exec.c:429`), and both were needed:
+
+1. **the top guard** — `redwood_inject_want == NULL` returned for every process unless `injectwatch`
+   parsed;
+2. **a second name comparison further down** — `strlen(redwood_inject_want) != baselen || memcmp(...)` —
+   which returned for every program that was not the watched one. **It also called `strlen(NULL)` when the
+   boot argument had not parsed: a kernel NULL dereference in the middle of every exec.**
+
+Run 136 had 23 `SPAWN:` markers and **zero** `ACTP:` markers with the marker compiled in, which is exactly
+what a filter ahead of it produces. After removing both, run 137 has `ACTP` for every spawn.
+
+**What run 137 says, and it is one token:**
+
+```
+ACTP pid 1 i 0 launchd
+ACTP pid 3 i 0 fbdisplay
+ACTP pid 6 i 0 aks_restore
+ACTP pid 1 i 0 xpcproxy        (repeated for pids 15, 18, 19, 20, 21, 25, 26)
+```
+
+**`i 0` for every single process, xpcproxy included.** So `execsw[0].ex_imgact` is the handler that claims
+every image — and `redwood_act_note` runs **before** the call, so this says the spawn **reaches the activator
+loop and is claimed by handler 0**, not that it stops before it.
+
+**Which moves the block one level deeper, and makes it concrete: not the path lookup, not the loop, but
+inside `execsw[0].ex_imgact`.** That is the Mach-O image activator (`osfmk/kern/mach_loader.c`'s
+`mach0_imgact`/`load_machfile` path), which reads the Mach-O header and its segments — **the thing that must
+page in from storage.**
+
+**And the run length more than doubled again with these two fixes:**
+
+| | 133 | 134 | 137 |
+|---|---|---|---|
+| run span | 63 s | 200 s | **500 s** |
+| `activated` + `switch` | 0 | pid 21 only | **pids 21, 22, 23** |
+
+**The `strlen(NULL)` in that filter was real.** Removing a NULL dereference from the exec path is a fix in
+its own right, independent of the instrument.
+
+**Next: the block is inside handler 0's read of the Mach-O.** The same marshal question as 15.363 applies one
+layer up — a header read that waits for a page the loader never fills.
