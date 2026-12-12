@@ -11687,3 +11687,39 @@ point**, which is exactly the timestamp the heartbeat print was going to add —
 **What that means for the next run:** read the two `ustack of 12 (SpringBoard)` blocks and their
 `ustack: N threads` lines. If the first sample already says 1, the threads were gone by 12 s; if it says 3 and
 the second says 1, the drop happened between them. **The instrument is already in the image.**
+
+### 15.406 SpringBoard is GONE by the second sweep, and that reframes 15.402–15.405
+
+The two samples 15.405 said to read are in run 164's pmsg, and reading them changes the finding:
+
+```
+sweep 1 (12 s):  ustack of 5, 9, 11, 12 (SpringBoard), 13, 14, 15, 17
+sweep 2 (40 s):  ustack of 5, 9, 14, 18, 19, 21, 24, 28
+```
+
+**pid 12 — SpringBoard — is in the first sweep and absent from the second.**
+
+**So SpringBoard is not "running with one thread". It exited between 12 s and 40 s.** The `1 threads` in the
+first sample was taken **while it still existed**, and every measurement after that describes a process that is
+no longer in the table.
+
+**And that fits `launchd`'s own line (15.381) exactly:**
+
+```
+(com.apple.SpringBoard) <Notice>: This service is defined to be constantly running and is inherently inefficient
+```
+
+**`launchd` refuses to keep a job that says it runs forever, so when SpringBoard exits, nothing restarts it.** So
+the sequence is: SpringBoard spawns, runs some start-up, **exits**, and is not restarted — and the panel keeps
+showing the loader's message because nothing is left to draw.
+
+**What this corrects:** 15.391's "accumulates CPU" and 15.398's "the main queue is not drained" are both
+descriptions of **a process that was alive at the time of the sample** — the first sweep. They are not
+descriptions of a steady state, because there was no steady state: the process ended.
+
+**What it does not yet say:** *why* it exited. That is now the whole question, and it is a different one from
+every question this session has asked since 15.371. **The instrument that answers it exists:** the `REDWOOD EXIT`
+hook (`redwood_exitname`) and `kern.redwood.ustack`'s neighbour in `bsd/kern/kern_exit.c`. **Adding
+`SpringBoard` to `redwood_exitname` prints its exit reason** — it is currently `usermanagerd,backboardd`.
+
+**That is one boot-argument change and it names the reason directly.**
