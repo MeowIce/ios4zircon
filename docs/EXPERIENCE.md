@@ -12529,3 +12529,42 @@ job states, **not** the fix for the panel — and the record says which.
 
 **What it changes for the objective:** the `xpcproxy` elision is now correct rather than blanket, so that candidate
 is closed as "was a defect, now fixed, did not affect the spin". **The list of excluded causes is now seven.**
+
+### 15.429 `SBHIconManager init` waits on a synchronous XPC to `chronod`, and `chronod` never starts
+
+Searched for the 16.5 startup wait. Two independent sources converge, and one is a **crash report showing the exact
+stack** (result [1], a simulator log): SpringBoard's startup blocks in
+`-[SpringBoard _completeStartupAfterMainSceneConnect:]` → **`-[SBHIconManager init]`**, "registers with
+**ChronoServices** to load widget extensions **synchronously**". And result [7] documents the general failure:
+**`xpc_connection_send_message_with_reply_sync` blocks the main thread until watchdog** when the service on the
+other end does not answer.
+
+**That is this port's shape**: one thread, a lock, 30 s of CPU, no progress, no drawing — a synchronous XPC on the
+main thread with no reply.
+
+**And the service is not there.** In run 179's console, `chronod` appears **exactly once — and that occurrence is
+this port's own `ustacks=` boot-argument string.** Not a start, not a state, not a failure. **`chronod` never runs.**
+
+Its job exists and is complete — `root/LaunchDaemons/com.apple.chronod.plist` has `KeepAlive`, `LaunchEvents`,
+`EnvironmentVariables`, `POSIXSpawnType`, **2 `MachServices`** — and its binary exists
+(`System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod`).
+
+**So the job is registered, the binary is present, and launchd never starts it.** That is a concrete, checkable
+mismatch, and it is the first time this session has found a daemon that *should* run, *can* run, and does not
+appear at all in the log.
+
+**Two explanations, and they are distinguishable by one run:**
+
+1. **launchd refuses the job** — its plist has a key this launchd cannot parse, or `POSIXSpawnType` makes launchd
+   use a spawn path that fails before anything is logged. This port's `mkjobs.py` already strips
+   `HighPriorityIO` for exactly this reason (15.x);
+2. **it starts and dies before it can print** — a crash at `+load`/constructor before the log line, which would
+   leave no state line either. `redwood_exitname` (now `usermanagerd,backboardd,SpringBoard`) would catch it if
+   `chronod` were added.
+
+**The next change is one word in each list:** add `chronod` to `redwood_exitname=` and to `applog_name=`, and
+`mkjobs.py`'s `strip_unknown` will say whether it drops a key. **That answers which of the two it is without
+guessing.**
+
+**Not claimed: that this is SpringBoard's lock.** Claimed: **the service its startup waits on synchronously never
+starts**, which is the first link of this chain that is observable in this port's own log.
