@@ -13305,3 +13305,44 @@ went 63 s → 200 s; **a walk that blocks 98.5% of the time is what remains of t
 **Not claimed: that UFS is the remaining cause.** Claimed: **the stall is a mostly-blocked pointer walk (411 ms/28 s),
 not a spin and not a lock, and the only thing in the stack that can block that long is memory that is not resident —
 which on this port is the UFS read path.**
+
+### 15.448 `state 0x9` is `TH_WAIT|TH_UNINT` and `sc 0` — an uninterruptible page-in, not a syscall
+
+15.447 said the stall is a mostly-blocked walk and named storage as the only candidate. **The thread state confirms the
+shape and rules out a syscall:**
+
+```
+ustack t0 state 0x9 sc 0
+```
+
+- **`0x9` = `TH_WAIT|TH_UNINT`** (`osfmk/kern/thread.h:413,416`): queued for waiting **and** uninterruptible.
+- **`sc 0`**: no syscall in progress.
+
+**An uninterruptible wait with no syscall is a fault** — the kernel cannot interrupt it, and the thread is not in
+`mach_msg`, `read`, or any trap. **That is a page-in: the thread touched a page that is not resident and is waiting
+for it from the file system, which on this port is the UFS read path (15.363).**
+
+**So the four measurements now agree, and each one excludes something:**
+
+| measurement | excludes |
+|---|---|
+| 411 ms CPU / 28 s wall (15.447) | a spin, a busy loop |
+| `sc 0` | a syscall, IPC, the exec path |
+| `state 0x9` = `TH_UNINT` | an interruptible sleep, a normal lock wait |
+| word is a pointer, not `0x11` (15.447) | `os_unfair_lock`/`pthread` mutex |
+| stack: `prepare` → `notifyObjCInit` → `libobjc` (15.435) | `main`, preferences, the panel chains |
+
+**What is left is one mechanism: `libobjc`'s image walk (which reads each image's headers and sections,
+`objc-runtime-new.mm:3569`) faults on pages that are not resident, and the page-in goes through this port's UFS
+path.**
+
+**And 15.363 measured exactly this path once already:** the missing `FlushPoC_DcacheRegion` in `ufs_request` meant the
+request descriptor could be stale; fixing it took a run from 63 s to 200 s and produced the first `ufs: first read`.
+**A path that was that broken is the right place for a remaining 98.5%-blocked walk.**
+
+**The measurement this needs does not exist yet**: there is no read-latency or in-flight counter in `ufs_request`
+(greps for `read`/`wait`/`timeout`/`retry` in run 185 return nothing). **Adding two lines there — a start timestamp and
+an in-flight count printed with `PARSE` — costs one build and answers it.**
+
+**Not claimed: that the page-in is slow or wrong.** Claimed: **the thread is in an uninterruptible fault with no
+syscall, which is a page-in, and the page-in's only path on this port is UFS.**
