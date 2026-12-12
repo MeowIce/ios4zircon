@@ -11786,3 +11786,41 @@ the 12 s sample**, and the `THR` line's queue of 3 was momentary.
 **That is where the next question actually is:** a `bsdthread_create` that reports success and a queue that reads
 3 immediately, and a task that has 1 thread ten seconds later — **inside ten seconds, without an exit and
 without a signal.**
+
+### 15.409 The terminate counters were not atomic, so their first reading was nonsense
+
+15.408's instrument counted `bsdthread_terminate` with two plain `unsigned` globals, incremented on whatever core
+ran the syscall and read on the heartbeat's core. **Run 167 printed:**
+
+```
+THRT: 0 wq 0
+THRT: 1 wq 0
+THRT: 0 wq 2      <- wq 2 while total reads 0
+```
+
+**`wq` exceeding its own total is impossible for a counter that only increments.** The cause is the same class
+of defect this record fixed twice tonight in the loader and in `ufs_request`: **a value written on one core and
+read on another with no ordering and no atomicity.**
+
+**Fixed with `_Atomic` and `os_atomic_inc`/`os_atomic_load(relaxed)` on both sides. Run 168, same instrument:**
+
+```
+THRT: 0 wq 0
+THRT: 1 wq 0
+```
+
+**Monotonic, and it says something the earlier reading could not:** in this boot **one thread terminated and
+none of the terminations was a workqueue thread.**
+
+**What that means for 15.408's question ("where do the two threads go"):** **not through `bsdthread_terminate`
+as workqueue threads.** One ordinary thread exited; the count does not account for a mass departure, so the
+two threads seen at `create -> 0 threads now 3` either **never entered the queue count as separate entries**
+(two creates for one thread) or **left by the other path** (`bsdthread_terminate` with the workqueue tag unset,
+which is the same counter and reads 0 for `wq`).
+
+**Honest limit of this run:** only two heartbeat samples were captured before the run ended, so "1 termination"
+is a lower bound over a short window, not a total for the boot. **The counter is now correct; the window was
+short.** The next run with an 8-minute boot will give the real total.
+
+**And the record keeps the wrong reading next to the right one, because the wrong one is what a non-atomic
+counter looks like and this session has now paid for that three times.**
