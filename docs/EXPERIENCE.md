@@ -13453,3 +13453,38 @@ distinguishable, and the answer to "does the walk finish" becomes a measurement 
 **Recorded because it is the third correction of the same number (15.419 said 30 s CPU, 15.447 said 1.5%, this says
 7.9%), and because the arithmetic that fixes it — total CPU against wall time, and a sweep schedule — is the part that
 should survive.**
+
+### 15.452 ANSWERED: the walk does NOT finish — 1.3% of a core over 108 s, frames moved, storage idle
+
+15.451 said the missing measurement was a later sweep. **`init.c:1771` fired only at `i == 48`** — a userspace
+one-shot (0.25 s/step, 4800 steps = 20 min), not the kernel's `thread_call`. **Changed to fire at `i == 48 || 480 ||
+2400` (12 s, 2 min, 10 min)** and run 191 has both the 12 s and the 2 min samples:
+
+| | 12 s | ~120 s | change |
+|---|---|---|---|
+| cpu | **35+9368 = 44.368 s** | **36+9737 = 45.737 s** | **+1.369 s** |
+| rate over 108 s | — | — | **1.3% of one core** |
+| `x19` | `1e1d481d0/1e1d47f78` | `213bf8758/213bfc3b0` | **moved** |
+| user frames | `1800c0d98 1800c8e2c …` | `1800d9068 1000d954 …` | **moved** |
+| ufs requests | 7850 | **8009** | +159 |
+| `in ReadBlocks` | 0 ms | **0 ms** | none |
+
+**Three things follow, and each is a measurement rather than an inference:**
+
+1. **It does not finish.** 1.3% of a core for 108 s is not a walk making progress toward a conclusion; it is a walk
+   that is nearly always waiting.
+2. **It is not frozen.** The `x19` pointer and every frame changed, so it is not stuck on one address or one object.
+   **15.441's "the pointer changes" is confirmed at a second timescale.**
+3. **The wait is not storage.** 159 requests in 108 s (1.5/s) and **0 ms in ReadBlocks** — the loader did no read
+   work at all. **15.449 stands.**
+
+**So the shape is now: a live loop that advances, spends 98.7% of its time in an uninterruptible wait (`TH_UNINT`,
+`sc 0`), and waits on something that issues almost no storage traffic.** That is either a timer-paced retry (a sleep
+that is not a sleep) or a kernel object that is released rarely.
+
+**And a 1.5-requests/second rate with 0 ms of loader time is worth noting on its own:** the storage path answers
+instantly when asked, and it is asked almost never. **So the 98.7% is not I/O latency — it is a wait.**
+
+**The next measurement is the one that was blocked before: the kernel object.** With the 2-min sweep now working, a
+`stackshot`-style read at 120 s would name it — and **the port already has the sysctl plumbing in
+`redwood_ustack.c`**, so the place to add it is known.
