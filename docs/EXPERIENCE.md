@@ -12568,3 +12568,45 @@ guessing.**
 
 **Not claimed: that this is SpringBoard's lock.** Claimed: **the service its startup waits on synchronously never
 starts**, which is the first link of this chain that is observable in this port's own log.
+
+### 15.430 `chronod`'s job is on-demand, and nothing here asks for it — but SpringBoard does
+
+15.429 said launchd never starts `chronod`. **Its plist says why it would not start it unprompted, and why it
+still should:**
+
+```
+RunAtLoad     = False
+KeepAlive     = ['Crashed']
+MachServices  = com.apple.chrono.widgetcenterconnection, com.apple.chronoservices
+POSIXSpawnType= Interactive
+UserName      = mobile
+```
+
+**`RunAtLoad` is false, so it starts only when a client asks for one of its Mach services** — and
+**`com.apple.chronoservices` is exactly the service `SBHIconManager init` registers with, synchronously, before
+SpringBoard's run loop** (15.429).
+
+**So the request should exist and launchd should honour it.** `DENY` in `mkjobs.py` does **not** match
+`com.apple.chronod` (checked: the filter is `[]`), so the job is generated and passed in.
+
+**Three ways this fails, and each is distinguishable:**
+
+1. **launchd does not start a job on a Mach service request** in this port's launchd/stage0 combination — the job
+   is registered but the demand path is broken;
+2. **the client's request never leaves SpringBoard** because it is made while SpringBoard holds the lock that then
+   waits — i.e. the lock is *outside* the request, not caused by its absence;
+3. **chronod starts and dies before `execve` completes** — but `redwood_exitname` now includes `chronod` and run
+   180 printed **no `REDWOOD EXIT` for it**, so it did not exit through `exit_with_reason`.
+
+**(3) is excluded by run 180's own log.** That leaves (1) and (2), and **they are told apart by asking launchd
+directly**: `launchctl kickstart system/com.apple.chronod` from `init`, or simply **`RunAtLoad = True`** for one
+run — if chronod then appears, the demand path is what is broken.
+
+**The cheapest test is the plist key:** set `RunAtLoad` true for `com.apple.chronod` in `mkjobs.py` (one line, and
+it is a per-label special case already used for other jobs), and a boot says whether the binary runs at all when
+launchd starts it directly. **If it runs, SpringBoard's synchronous request was never being honoured; if it does not
+run even then, the binary itself fails before `execve` completes and `redwood_exitname` should have caught it —
+which would make (3) wrong and the exit hook's coverage the next question.**
+
+**Not claimed: that this is SpringBoard's lock.** Claimed: **the daemon SpringBoard waits for synchronously is
+on-demand, nothing starts it, and one plist key decides whether it can run at all.**
