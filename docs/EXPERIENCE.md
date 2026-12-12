@@ -7747,3 +7747,43 @@ format string, and the mount point exists in the image.
 ```
 
 and the loader prints `ufs_shared_pa=` in its boot-args line.
+
+
+### 15.303 Every precondition for `/dev/ufs_xnusys` checked, and it still does not mount
+
+15.302 left one question: why the node is missing. Every input it depends on has now been read out of
+run 113 and the sources.
+
+| precondition | value seen | verdict |
+|---|---|---|
+| `ufs_shared_pa` in the boot args | `5469372416` (`0x146020000`) | present and plausible |
+| the driver found the page | it read block 0 and reported `NXSB` | page is valid |
+| `ufs_cmajor` obtained | no `no device numbers to be had` | succeeded |
+| devfs loop reached | no `no node for ...` | attempted |
+| partition count | `lb.parts = 1` (`mtkloader.c:5412`) | one part |
+| partition name | copied from `XNU_UFS_PART` = `"xnusys"` (`:5424`) | `xnusys` |
+| flags | `0`, i.e. not `BLOCK_PART_UNIT` (`:5422`) | not skipped |
+| node name format | `"ufs_%s"` (`redwood_ufs.c:1493`) | `ufs_xnusys` |
+| mount point `/flash` | present in `flashboot.apfs` | exists |
+
+**Every factor agrees, and the mount still returns `ENOENT`.** There is no remaining discrepancy I can
+find by reading code, and no change I can justify making.
+
+**Two things this iteration did produce, both worth keeping:**
+
+1. **The `ENOENT` is ambiguous** — `mount(2)` returns it both for a missing device and for a missing
+   mount point — and that ambiguity is what made this look like a name bug for several turns. It is not
+   a name bug: the name matches the driver's own format string exactly.
+2. **`[FAIL] mount the iOS volume read only` is a genuine blocker**, unlike the false `[FAIL]` of 15.301.
+   `init.c:186` returns early on it, so `/flash` is never the iOS volume and every later step — including
+   the launchd handover — runs against the RAM disk.
+
+**What answers it:** the next run's own `ufs:` lines. `redwood_ufs_init()` prints a specific sentence for
+each way it can fail before the loop (`ufs: no part page`, `ufs: no device numbers to be had`,
+`ufs: no node for %s`), and none of them appeared in run 113's *console* — but run 113's console is the
+one the UART mangled, and `host_keep` is the channel that is not mangled. The next image sends it there.
+
+**Stated as a theory, not a finding:** if the device node does exist and the mount still fails, the next
+candidate is that `init` mounts before the `DEVFS` block of `bsd_init.c:984` has run. That cannot happen
+in a normal boot, because `init` is exec'd long after, but it is the shape of the remaining unknown and
+is written here so it can be checked rather than rediscovered.
