@@ -4935,3 +4935,37 @@ theories it is a *missing file*, not a missing property.
 `/private/var/Users/mobile`; `usermanagerd` carries `/private/var/Users/%s` and
 `/private/var/keybags/usersession.kb` in its strings. All three are now in the skeleton, so the memory
 filesystem `init` builds on `/private/var` has them from the first boot.
+
+### 15.195 `aks_keys=1` was also missing: the bag cannot be made without it
+
+`src/aks_restore.c` says what it needs in its own failure message:
+
+> `aks_restore: the bag is not made: 0x%x (aks_keys=1? the entitlement?)`
+
+and the kernel (`MiniAppleKeyStore.cpp:15`, `:255`) makes bags only with **boot-arg `aks_keys=1`**. The
+loader's boot arguments had no `aks_keys` at all (checked: 0 occurrences in `.work/build-handover.sh`).
+Added, and verified in the built loader (`grep -o "aks_keys=1" .work/fb/mtkloader.c` -> `aks_keys=1`).
+
+So the keybag chain needed **three** things that were each absent, and are now all present:
+
+| link | was | now |
+|---|---|---|
+| `/redwood/bin/aks_restore` | not built, not in `root.apfs` | built, 67,480 bytes in `root.apfs` |
+| it runs before launchd | nothing ran it | `init.c` forks and waits, before handover |
+| `aks_keys=1` in the boot args | absent | in the loader |
+| `/private/var/keybags/` | not in `var.skel` | in the skeleton |
+
+The boot image is built with all four. **Nothing has been measured on the phone** — it is still off adb
+and fastboot from run 117's panic and needs a long power hold.
+
+### 15.196 What the next boot will say, and where to look
+
+| line | meaning |
+|---|---|
+| `aks_restore: status 0x0` | the bag was made (or already there) |
+| `aks_restore: the bag is not made: 0x...` | the kernel refused; the number says why |
+| no `FATAL KEYBAG ERROR` / no reboot into recovery | the keybag link is closed |
+| `persona_find_by_type(6)` absent from the log | the persona exists — **the wall is down** |
+| `on-demand-only mode: com.apple.backboardd` absent | the user domain activated |
+| `kern.fb_client_tries` > 0 with `TRY:backboardd:0` | backboardd asked for the display |
+| `REDWOOD ABORT: <proc> ...: <text>` | whatever still dies, and Apple's own sentence for why |
