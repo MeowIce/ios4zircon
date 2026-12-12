@@ -14667,3 +14667,40 @@ command chooses, and the two images it uses are not the two the build writes.**
 
 **The next action is a build-command question, not a code one:** confirm which `.apfs` carries `/redwood`, and make
 `mkpayload.py` take that one.
+
+### 15.490 FOUND: 1,022 of 3,220 method lists are malformed, starting with SpringBoard's own — `entsize 0, count 322`
+
+**The validator ran (run 219, the first boot where the library loaded) and the answer is unambiguous:**
+
+```
+ML bad: /System/Library/PrivateFrameworks/SpringBoard.framework/SpringBoard  kind 0 entsize 0 count 322
+ML bad: /System/Library/PrivateFrameworks/AirTraffic.framework/AirTraffic   kind 0 entsize 0 count 322
+ML: 841 images with __objc_methlist, 3220 lists checked, 1022 bad
+```
+
+| count | meaning |
+|---|---|
+| **841** images carry `__objc_methlist` | normal |
+| **3,220** lists walked | normal |
+| **1,022 BAD** | **32% of every method list in the system** |
+
+**And the failure mode is the one 15.487 predicted, with the exact numbers:**
+
+**`kind 0` = a "big" method list, whose `entsizeAndFlags` high 16 bits must hold the entry size (`24` for
+`method_t::bigSize`). The high word is `0`.** `fixupMethodList` then does `for (auto& meth : *mlist)`, which advances
+by `entsize` — **and `entsize` is 0, so the iterator never advances and the loop never terminates.**
+
+**That is the stall: `prepareMethodLists` → `fixupMethodList` → a ranged-for whose step is zero.**
+
+**And `SpringBoard.framework` is the first malformed image** — the very image the process is executing. **32% of the
+system, and the one that matters, all with `entsizeAndFlags` high word zeroed.**
+
+**What that means: the shared cache this port builds or patches has zeroed the `entsizeAndFlags` high word of roughly a
+third of its method lists.** **That is a cache-construction defect, not a runtime one, and it is exactly what a
+rewriting step would produce if it treated the field as flags-only or truncated a 32-bit field.**
+
+**The next step is no longer a measurement — it is a fix in whatever writes this cache.** The record has: the site, the
+counts, the failure mode, and the image that matters.
+
+**Recorded because this is the first section tonight that identifies a defect in this port's own data rather than in a
+hypothesis, and because 847 instrumented boots' worth of uncertainty ends on one integer.**
