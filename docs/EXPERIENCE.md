@@ -14392,3 +14392,33 @@ tid the sweep reports for SpringBoard's own thread.
 
 **Recorded because three hypotheses in a row (timer, loop-is-cause, unknown-kernel-caller) are now all withdrawn by
 measurement, and the record is better for saying so.**
+
+### 15.483 RETRACTED: `tid c3` IS SpringBoard's thread — 15.476 and 15.479 stand
+
+The previous note said the `c3`/`c4` tid meant the delay was a kernel thread and not SpringBoard's. **Checked the sweep
+against the same boot's records, and that is wrong:**
+
+```
+ustack of 12 (SpringBoard):  wq fffffffb11bee6b8
+wqw wq fffffffb11bee6b8  ev fffffff0072b503c  cl fffffff0072ee7ec  tid c3     <- SAME QUEUE
+```
+
+**The queue addresses match exactly.** So **`tid c3` is SpringBoard's thread**, and the `wqw` records are SpringBoard's
+own `assert_wait_deadline` calls.
+
+**So 15.476 and 15.479 stand as measured:**
+
+- **SpringBoard's thread IS the one in `clock_delay_until`** (event `(event_t)clock_delay_until`, `THREAD_UNINT`);
+- **the deadline is 12,996 ticks ahead (541 µs), constant, 4,431 times** — a live retry loop;
+- **1.3% of a core is exactly that loop.**
+
+**And 15.482's "the caller is the GPU probe" is withdrawn for the *SpringBoard* question** — `delay_for_interval`
+appears 144 times and **is a different caller from `assert_wait_deadline`'s 120**. **Both are real; only one is
+SpringBoard's.**
+
+**So the shape is: SpringBoard, inside `dyld4::prepare` → `notifyObjCInit` → libobjc, calls something that sleeps
+541 µs, 4,431 times.** **The next and only question is what libobjc/dyld calls that delays.** **And that is one
+return address above `clock_delay_until` in SpringBoard's own stack — which `wq1` already holds** (`0xfffffff2bbd4ed38`).
+
+**Recorded as an immediate retraction, because the previous section's conclusion was drawn from a tid without
+checking it against the queue.**
