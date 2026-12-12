@@ -10141,3 +10141,39 @@ its own right, independent of the instrument.
 
 **Next: the block is inside handler 0's read of the Mach-O.** The same marshal question as 15.363 applies one
 layer up — a header read that waits for a page the loader never fills.
+
+### 15.366 The Mach-O header read completes; the block is further into `load_machfile`
+
+Instrumented the first storage read of an image activation — the `vn_rdwr(UIO_READ, vp, header,
+sizeof(*header), 0, ...)` at `mach_loader.c:3801` — with a marker before it, on error, and after it with the
+residual count and the magic.
+
+**Run 138's result, and it refutes the obvious guess:**
+
+```
+HDR: pid 2 size 922912
+HDR: pid 2 read 512
+HDR: pid 2 read ok resid 0 magic feedfacf
+...
+HDR: pid 1 size 922912
+HDR: pid 1 read 512          <- no "read ok"
+```
+
+**Ten reads started, ten completed** (`grep -c "read ok"` = 10, `grep -c "read 512"` = 10). **The header read
+is not the block.** Every one returned `resid 0` and the right magic (`feedfacf` = `MH_MAGIC_64`).
+
+**So `load_machfile` gets past its header read and blocks further in** — in the segment load, which is the
+part that actually maps and pages the image in. That is `load_segments`, and its first page-in is
+`vnode_pager`'s fault of the __TEXT segment.
+
+**What the markers also say, and it is worth a second look:** all ten reads report **`size 922912`** and the
+same magic. Ten different programs (`aks_restore`, `fbdisplay`, `fbprobe`, `xpcproxy`, ...) with one size is
+possible only if they are **the same file** — and in this port they are: `build.sh` makes `stage0` a
+multi-call binary that everything under `/redwood/bin` is a link to, and launchd's jobs point at
+`/redwood/bin/<name>`. **Same inode, same size.** That is consistent and not a defect.
+
+**Also true of run 138 and worth recording:** the console ring is nearly empty (2246 bytes) — it holds the
+*loader's* tail (`UniPro link state 2 (up)`, `starting Android`) and no XNU lines. The run's own markers are
+in pmsg only. **pmsg is the file to read for this run.**
+
+**So the instrument has moved the target again, correctly:** header read ✓, next candidate `load_segments`.
