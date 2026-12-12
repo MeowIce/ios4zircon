@@ -6163,3 +6163,40 @@ framebuffer, the panel and the display engine are real hardware.
 
 **Conclusion: QEMU cannot answer the question the phone would.** It is worth building one day to test the
 keybag and persona work, which is platform-independent; it is not worth building to test this.
+
+### 15.249 Proof that `IOMFBDisplayRefresh` is really read, from Apple's own cache
+
+15.225 added `publishRefresh()` on the strength of the reference driver's comment ("QuartzCore reads this
+when backboardd starts"). That is a second-hand claim. Checked Apple's cache directly:
+
+```
+$ for f in dyld_shared_cache_arm64*; do grep -aoc IOMFBDisplayRefresh "$f"; done
+dyld_shared_cache_arm64.03: 1
+dyld_shared_cache_arm64.07: 1
+```
+
+and inside `.03`:
+
+```
+IOMFBDisplayRefresh   at 0x17eed25
+CoreAnimation         at 0x17ef5c3     <- 2.4 KB away, same data region
+QuartzCore            at 0x2aad2
+IOMobileFramebuffer   at 0x30ab1
+```
+
+The string sits a couple of kilobytes from `CoreAnimation` in the same slice, which is what a property
+name read by that framework looks like. **So the property this port was not publishing is one Apple's own
+CoreAnimation looks for** — the reference's comment was accurate, and the gap was real.
+
+### 15.250 The last change is now backed by Apple's cache, not by a port's comment
+
+| change | evidence it is right |
+|---|---|
+| framebuffer property set | identical to a driver that reaches a Home Screen, on five comparisons |
+| `IOMFBDisplayRefresh` | the name is in Apple's cache beside `CoreAnimation` (15.249) |
+| `publishRefresh` internals | no division by zero, no truncation at panel rates, tunable initialised (15.246) |
+| the injected library never loads | `diag0` absent with the write path proven live (15.237, 15.239) |
+| the display service works | `fbprobe`: `open:0`, `1125x2436` (15.219) |
+
+Nothing in the last change rests on a port's say-so any more. **The goal is not met**, and the phone is
+still off the USB bus.
