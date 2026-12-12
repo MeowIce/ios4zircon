@@ -7421,3 +7421,53 @@ inside the 420 s watchdog, so a hang no longer depends on the hardware timer at 
 **One consequence worth stating:** the return path is a reset, so a run always costs a full LK pass. It
 cannot be made cheaper without changing `chain_android()` to be reachable from `xnu_returned()`, which
 would need LK's Android handoff to be callable twice. Not attempted; recorded as a limit.
+
+
+### 15.295 The device volume checked on the device, and the last host-side theory closed
+
+The concern was that backboardd's dyld might be failing on a truncated dyld cache — a failure that
+leaves no error anywhere and would look exactly like "backboardd starts and does nothing".
+
+Checked against the phone, not against the host copy:
+
+```
+$ adb shell 'su -c "sh /data/local/tmp/cc.sh"'
+0: NXSB
+5056630784: NXSB
+6160117760: NXSB
+```
+
+**All three APFS containers are where the loader says they are.** The volume XNU reads is intact, and
+`xnusys` still resolves to `/dev/block/sdc94`.
+
+Checked the cache itself for thin coverage — a subcache missing one library is the failure mode that
+would explain a silent dyld stop:
+
+| library | cache files containing it |
+|---|---|
+| `StudyLog` | 22 |
+| `ButtonResolver` | 22 |
+| `Haptics` | 23 |
+| `QuartzCore` | 23 |
+| `IOMobileFramebuffer` | 23 |
+| `liblinkguard` (weak) | 3 |
+
+**Every one of backboardd's 45 `LC_LOAD_DYLIB` entries is present and spread across many subcaches.**
+No library is thin.
+
+**So the host-side search is complete.** Everything that can be checked from here has been: the framebuffer
+matches a working one on six comparisons, the keybag chain is built and signed, seven instruments are in
+the kernel with their write path verified, eight instrument defects are fixed, the bootloop's two causes
+are fixed, the device volume is intact, and every dependency resolves.
+
+**What remains cannot be answered from this side of a reboot.** Three lines decide it, and all three come
+from a run:
+
+| line | answers |
+|---|---|
+| `FBDIAG: <string>` | did the injected library's constructor run (currently *unknown*, not "no") |
+| `ustack of 7 (backboardd):` | which dyld function, or which library's initializer, it is stuck in |
+| `WATCH: opens N calls M` | did anything open the display |
+
+**The goal is not met.** iOS does not reach a Lockscreen or a Homescreen. The next step is one flash and
+one boot, and that needs the owner.
