@@ -12938,3 +12938,60 @@ acquisition that `os_unfair_lock` does not allow.**
 
 **Stated at the strength the evidence allows: the runtime's own lock, taken re-entrantly, inside dyld's read-only
 window, on the one thread SpringBoard has.**
+
+### 15.439 The runtime allocates INSIDE dyld's read-only window, and the lock it waits on is recursive
+
+Two source facts, read together, and the second refutes part of 15.438 while sharpening the rest.
+
+**`loadMethodLock` is a recursive mutex** (`objc-runtime-new.mm:163`):
+
+```cpp
+ExplicitInitLock<recursive_mutex_t> loadMethodLock;
+...
+recursive_mutex_locker_t lock(loadMethodLock);     // lines 3756, 3787
+```
+
+**So 15.438's "re-entrant acquisition that `os_unfair_lock` does not allow" is wrong** — the lock is recursive by
+design, and re-entry is permitted. **Withdrawn.**
+
+**And `_objc_map_images` — the function dyld's `notifyObjCInit` calls — does this first** (`objc-runtime-new.mm:3569`):
+
+```cpp
+_objc_map_images(unsigned count, const char * const paths[],
+                 const struct mach_header * const mhdrs[])
+{
+    std::vector<_dyld_objc_notify_mapped_info> infos;
+    for (unsigned i = 0; i != count; ++i ) {
+        ...
+        infos.push_back(info);          // <-- HEAP ALLOCATION
+    }
+    ...
+    map_images(count, infos.data(), makeImageMutable);
+}
+```
+
+**`std::vector::push_back` allocates** — and it is called **inside** `MemoryManager::withReadOnlyMemory(...)`
+(15.438), i.e. **while dyld has the allocator's arena read-only.**
+
+**That is a concrete, checkable inconsistency:** dyld makes its arena read-only expecting the runtime's callback to
+be read-only work, and the runtime's callback *grows a vector*. **On Apple's stack this is safe because the
+allocation goes somewhere the window does not cover; on a port whose allocator or shared region is set up
+differently, it does not.**
+
+**What the observed shape says about which way it fails:** the thread is **spinning on a lock** (`state 0x9`,
+30 s CPU, 15.419), **not faulting**. So the allocation is not taking an `EXC_BAD_ACCESS`; instead something it
+needs — the malloc arena's own lock — is held by a thread that cannot proceed **because the arena is read-only.**
+**That is a lock waiting on itself through the allocator, and it is the first explanation tonight that matches
+"one thread, spinning, 30 s of CPU, no fault" exactly.**
+
+**And it explains the gate**: `mayHavePlusLoad` means only images with a `+load` reach this path, which is why
+SpringBoard gets far enough to start threads and do IPC before it stops (15.436).
+
+**The next measurement is specific and needs no new hook:** `malloc`'s arena lock is `os_unfair_lock` inside
+libsystem's zone. **If the spin's `[x19]` address (15.419: `0x1e...` heap) is inside a malloc zone's lock word, that
+is checkable from the address alone** — the zone's arena structs are in libsystem's writable data, not the heap, so
+a heap address argues against it and a data address argues for it.
+
+**Not claimed: that this is the defect.** Claimed: **the runtime allocates inside a window dyld made read-only, the
+runtime's lock is recursive (so re-entry is not the cause), and the observed spin-not-fault is what an allocation
+blocked on a read-only arena looks like.**
