@@ -10177,3 +10177,42 @@ multi-call binary that everything under `/redwood/bin` is a link to, and launchd
 in pmsg only. **pmsg is the file to read for this run.**
 
 **So the instrument has moved the target again, correctly:** header read ✓, next candidate `load_segments`.
+
+### 15.367 Five layers verified: the image activates; the stall is after `load_machfile` returns
+
+Markers now cover the whole activation path. Run 141, one boot:
+
+| marker | count | what it proves |
+|---|---|---|
+| `SPAWN: activate` | 23 | enters `exec_activate_image` |
+| `PASS: pid N pass 0..3` | **194** | `parse_machfile` runs **all four passes** |
+| `SEG64: pid N off … filesz …` | **190** | `LC_SEGMENT_64` reaches `load_segment` and the loop continues past it |
+| `SPAWN: activated` | 10 | ten spawns get all the way out |
+
+**So the image is parsed and its segments are loaded, and the block is *after* `load_machfile` returns** —
+in what `exec_activate_image` does next, or in `posix_spawn`'s handling of the image it now has.
+
+**The one that enters and does not leave, by pid:**
+
+```
+SPAWN: activate pid 18 ?      <- and no "activated pid 18"
+SPAWN: activated pid 17
+SPAWN: activated pid 22
+SPAWN: activated pid 25
+SPAWN: activated pid 26
+SPAWN: activated pid 29
+```
+
+**pid 18 enters and never finishes while 17, 22, 25, 26 and 29 all do.** That is a control case in the same
+boot, on the same code path, with the same binary — which is the most useful thing this record has had.
+
+**What is left in `exec_activate_image` after the activator:** `exec_extract_strings` (reads the argv/env from
+the image's `__TEXT`), `exec_add_apple_strings`, `exec_handle_sugid`, the code-signature and entitlement
+step, and `exec_copyout_strings`. **The code-signature step is the first that touches the whole image's
+pages** and the one the `cs_invalid_page` line in 15.363 already pointed at from a different direction.
+
+**Also recorded because it wasted a run:** the marker for segments had to go in the `LC_SEGMENT_64` case, not
+`LC_SEGMENT` (mach_loader.c:1177 vs 1092). On arm64 only the `_64` case is reached, so a marker in the 32-bit
+case reads zero and looks like a block that is not there. It is the same shape of mistake as the two
+`redwood_act_note` filters in 15.365: **an instrument that cannot fire is indistinguishable from the absence
+of the event it watches.**
