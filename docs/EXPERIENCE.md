@@ -4161,3 +4161,53 @@ for pids 1 and 11–23 — so **backboardd stops before dyld's main path**, not 
 
 The owner saw a **white flash** this time, which is new. It is not yet known whether that is the panel
 being cleared by the loader, the driver's own start, or something else; nothing in the log claims a fill.
+
+### 15.159 open-mapple says how the display is opened, and it is not by injection
+
+The `iosonand-tracker` skill's site names this project's base (`oosexgang/hakios-xnu-kernel`) and the
+open-mapple port (`open-mapple/xnu_kernel_mediatek_common`) — the second is a **MediaTek MT6781** port,
+the same display family. Its `iokit/Kernel/arm/MappleFramebuffer.cpp` header states the contract:
+
+> `IOMobileFramebuffer.framework (iOS 16.7)` counts `/arm-io` children with `device_type
+> "display-subsystem"`, waits for that many services matching `IOServiceMatching("IOMobileFramebuffer")`,
+> opens each with type 0 and reads `canvas-width`/`canvas-height` from **the service's provider**.
+
+**That is why `opens 0`.** My `publishDisplayNode()` (`iokit/Kernel/MiniIOMobileFramebuffer.cpp:1937`)
+published `device_type = "display-subsystem"`, `compatible` and `name`, but **no `canvas-width` or
+`canvas-height`** — so the framework had nothing to read and opened nothing. The keys are real: both are
+in Apple's own cache,
+
+```
+$ grep -ao "canvas-[a-z]*" dyld_shared_cache_arm64.13 | sort -u
+canvas-height
+canvas-width
+$ grep -c "display-subsystem" dyld_shared_cache_arm64.13
+2
+```
+
+Both properties are now set on the `disp0` node from `gFBWidth`/`gFBHeight` (1125x2436, the iPhone X size
+the driver already reports). **Measured after the change: `opens 0` still.** So either the framework is not
+loaded at all in backboardd, or it wants them elsewhere — the next step is to see whether
+`IOMobileFramebuffer.framework` is loaded, which nothing in the ring shows yet.
+
+### 15.160 The other ports do not inject a library into backboardd to get a picture
+
+S8 (`WiktorWdowiak/s8-ios`) reaches the Home Screen with "MiniIOMobileFramebuffer **CPU rendering**";
+open-mapple drives "CoreAnimation's **CPU renderer**"; the Moto G7 Power reaches the Home screen with
+"SpringBoard/backboardd run and render". **None of them describe inserting a dylib into backboardd.** The
+display comes up because the kernel service answers the framework's questions — which is the contract in
+15.159, and which this port's driver was one property short of.
+
+This does not by itself explain why `PROBE1` (a library that only reports) fails in backboardd, but it does
+mean the library is not the only road, and probably not the shortest one.
+
+### 15.161 What `dlopen_test` reached, and what it could not report
+
+The job ran (`xpcproxy spawned pid 12`, `check_np [12(dlopen_test)]`) — the kernel's injection path reached
+it, so a process of ours does execute through `exec_inject_env`. It could not say what it found: its output
+goes to `/dev/console`, which the ring drops, and a `kern.fb_diag` write added for the purpose did not land
+either (`diag` still shows only `ADD0:backboardd`).
+
+`SYSCTL_STRING` with a fixed 256-byte buffer is the likely reason a user-space write does not take
+(`sysctlbyname` set on a `SYSCTL_STRING` is not the same as `SYSCTL_STRING`'s own `sysctl_handle_string`
+path). A dedicated `SYSCTL_INT` per verdict would be more reliable than a shared scratch string.
