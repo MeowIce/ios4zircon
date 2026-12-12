@@ -7598,3 +7598,58 @@ The three lines the next run must produce are therefore exactly:
 | `FBDIAG: diag0;...` | the injected library reached the daemon (currently unknown) |
 | `ustack of <pid> (backboardd):` | where backboardd is, by pc/lr, if it never gets there |
 | `TRY:backboardd:<type>` | backboardd *did* call `IOServiceOpen` and was refused by something |
+
+
+### 15.299 Proven, not inferred: backboardd never called into the framebuffer
+
+15.298 showed the display stack is up and nothing opened it. The remaining question was whether
+backboardd simply had not got that far, or had reached the call and been refused. Its own import table
+settles it.
+
+```
+$ llvm-nm -u backboardd | grep -E "IOServiceOpen|IOMobileFramebuffer"
+_IOMobileFramebufferOpen
+_IOMobileFramebufferSetDebugFlags
+_IOServiceOpen
+```
+
+**backboardd imports `_IOMobileFramebufferOpen` directly.** That function is the only way for it to reach
+the display, and inside the framework it ends in `IOServiceOpen` — which the kernel's user-client
+`initWithTask` hooks with
+
+```c
+	redwood_fb_client_tries++;
+	snprintf(tag, sizeof(tag), "TRY:%s:%u", who->p_comm, (unsigned) type);
+	strlcpy(redwood_fb_diag, tag, sizeof(redwood_fb_diag));
+```
+
+**`TRY:backboardd:<type>` therefore would have been written by any attempt, refused or not.** Run 113 has
+no `TRY:` line at all, and `kern.fb_client_tries` stayed 0.
+
+**Conclusion: backboardd never called `IOMobileFramebufferOpen`.** Not "was refused", not "opened and
+failed" — never reached it.
+
+(This also disposes of the register-level access question: the client's methods are C++ `externalMethod`
+dispatch in the same kernel, so no MediaTek register path is involved in the open at all.)
+
+### 15.300 So the failure is upstream of the display, and the candidate list is short
+
+Everything below the window server is now accounted for:
+
+| layer | state | evidence |
+|---|---|---|
+| panel | driven | `MiniIOFB: started, 3 panel thread(s)` |
+| driver | started | `MiniIOFB: start, 1220x2712 d=32` |
+| description node | published | `disp0 already in the device tree` |
+| service | registered | `fbprobe` opened it, `FBP:open:0` |
+| **the caller** | **never called** | no `TRY:`, `fb_client_opens 0` |
+
+So backboardd stopped somewhere in its own start-up, before the display stage. Its entry point imports
+740 symbols across 45 dylibs, so the candidate set is everything it does before it opens the display.
+
+**The three instruments were chosen for exactly this.** `FBDIAG:` says whether the injected library's
+constructor ran (unknown — and if it did, the daemon got past dyld), `ustack of <pid>` names the function
+it is sitting in, and `REDWOOD EXECFAIL`/`REDWOOD EXIT` catch it dying. Every one of those writes to a
+buffer that cannot wrap and is sent over USB whole.
+
+**No further host-side work changes this.** The next fact comes from a boot.
