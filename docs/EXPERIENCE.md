@@ -11108,3 +11108,35 @@ needs a hook that is reached.**
 
 **State of the tree:** 288 commits, clean. Nothing uncommitted. The device runs the build with all four
 measured fixes and no line-per-event markers.
+
+### 15.389 `memory_report` does not run either, and the reason closes this line of work
+
+Moved `redwood_parse_report()` from `loader_return()` (never reached, 15.388) to `memory_report()`, which
+prints the memory line on every `MEMORY_REPORT_BEATS` heartbeat.
+
+**Run 154: `PARSE` count is 0, and there is no memory line in the console either** — `grep -c MB` finds 11
+lines but none of them is this one. **`memory_report` never ran.**
+
+**Why, and it is arithmetic rather than a defect:** `MEMORY_REPORT_BEATS` is 6 and `HV_WDT_PET_SECONDS` is 10,
+so the report fires **every 60 seconds**. This port's runs last **20–47 seconds**. **The hook is correct, the
+counter is correct, and the run is too short for either.**
+
+**That is the fourth instrument placement in a row that could not fire, and the four reasons are different
+each time:**
+
+| # | placement | why it could not fire |
+|---|---|---|
+| 1 | `redwood_host_keep_add` | pmsg drops bytes (15.382) |
+| 2 | `printf` per event | ring drops bytes; 29,359 lines evicted everything (15.387, 15.388) |
+| 3 | `loader_return()` | **never reached** — the loader reclaims the machine (15.388) |
+| 4 | `memory_report()` | fires at 60 s; the run lasts 47 s at most |
+
+**So the honest position is that this session cannot measure `parse_machfile`'s completion ratio without first
+making the run longer or the hook fire earlier.** Both of those are changes to the port, not to the instrument.
+
+**And the cheap one is the hook:** `hv_wdt_pet` itself runs every **10 seconds** (it is the heartbeat, and it
+demonstrably runs — the `heartbeat` value in the loader proves the timer ticks). **The report belongs in
+`hv_wdt_pet`, not in `memory_report`** — one edit, and it fires inside the shortest run this port produces.
+
+**Not done tonight.** Recorded so the next session starts from "put it in `hv_wdt_pet`" rather than repeating
+four placements.
