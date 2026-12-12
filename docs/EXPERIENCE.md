@@ -11925,3 +11925,40 @@ it helped — because the measurement says it does not matter, and 4 is what the
 **This is the fourth withdrawal this session and the second caused by a grep on the lossy ring.** The rule that
 catches it is now written twice in this record and was still not followed: **never count a word in this console
 with a pattern that requires the word intact.**
+
+### 15.413 SpringBoard is in a loop: 30 s of CPU, the same five frames, a backwards branch
+
+Read the 40 s sample with a loss-tolerant pattern (`springboard\)`, case-insensitive), which is the discipline
+15.412's withdrawal called for. Both samples are readable and agree:
+
+```
+ustack of 12 (SpringBoard):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 sc 0 ... cpu 30+9674 ms: 1800c0d98 1800c8e2c 1800d8910 1800c8a88 1800c731c ...
+```
+
+**`cpu 30+9674` — thirty seconds of user CPU and 9.7 of system — with `1 threads`.**
+
+**All five frames resolve to `dyld_shared_cache_arm64.01`, offsets `0x64d98`–`0x7c910`, a tight cluster in one
+library.** The code at them:
+
+| frame | code | reading |
+|---|---|---|
+| `0x64d98` | `ldr w8,[x0]` / `tst w8,#3` / `b.eq` / `bl` | **test two flag bits, then call** |
+| `0x6ce2c` | `ldr`/`mov`/`bl`/`ldr`/`ldr`/`tbz` | a call and a test |
+| `0x7c910` | `str`/`add`/`add`/`cmp`/**`b.ne` backwards** | **a loop** |
+
+**So SpringBoard's single thread is inside a loop in one library, testing status bits and calling through, with
+thirty seconds of CPU burned.** It is not waiting, not blocked, and not sleeping — **it is looping**, which is
+exactly what `sc 0` + high CPU + identical frames means and what 15.391 inferred from the CPU counter alone.
+
+**What this is not:** not a syscall (frames are library code, and the `sc 0` stub reading of 15.376 was about a
+different thread), not a deadlock, not a missing service (15.392), and not the exec path (15.390).
+
+**What it is, at the strength the evidence supports:** a **retry loop on a status word**, in one of the system
+libraries in subcache `.01`. `0x7c910`'s `b.ne` backwards with a `cmp` is the actual loop; `0x64d98`'s
+`tst #3` is the condition being tested.
+
+**The next step is to name the library**, not the function: `dyld_shared_cache_arm64.01`'s image table can be
+walked with the right header offsets, or the offsets compared against the same cache's `.symbols` (which is
+empty here, 15.376). **Until that is done this record says "a loop in subcache .01" and no more.**
