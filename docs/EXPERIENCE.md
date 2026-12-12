@@ -9345,3 +9345,44 @@ by `loader_return_after`, and the reason there is no `XNU-RET` is that the kerne
 the run should last 430 s; it lasts 20 s. **So neither timer explains it and the reset is earlier than both**
 — which is the actual open question, and it is now stated as a question about a *number in the image* rather
 than a theory about the userland.
+
+### 15.346 All three timers are accounted for, and none of them is 20 s
+
+Read out of the image and the loader source:
+
+| timer | value | bound |
+|---|---|---|
+| `XNU_WDT_SECONDS` | 420, but **clamped**: `t = XNU_WDT_SECONDS > 31 ? 31 : XNU_WDT_SECONDS` (`mtkloader.c:3767`) | **31 s** |
+| `XNU_WATCH_SECONDS` | 430 | the watcher core's snapshot |
+| `XNU_RETURN_AFTER` | 350 | the kernel's own timed return |
+
+**The run lasts 20 s.** So:
+
+- it is **before** the 31 s hardware watchdog, so the watchdog did not fire;
+- it is **before** the watcher's 430 s, so no snapshot was due — and indeed there is no
+  `=== end of watcher snapshot ===` line;
+- it is **before** `loader_return_after`'s 350 s, so the kernel did not return — and indeed there is no
+  `XNU-RET` in pmsg and no `=== XNU returned to mtkloader ===`.
+
+**And yet the console ends with `=== end of XNU log ===` and `host_keep: 578 bytes`, and then
+`starting Android`.**
+
+**That combination is only produced by one path:** `xnu_returned()` runs, saves the log, prints
+`host_keep: %u bytes`, prints `=== end of XNU log ===`, and then resets. Which means `xnu_returned()` **did**
+run — and `pmsg_xnu_return()` is called *first* in it (`mtkloader.c:1642`, "first: pmsg is the only channel
+that survives"), so `XNU-RET` **should** be in pmsg.
+
+**It is not.** So either the pmsg write failed, or pmsg was cleared afterwards.
+
+**And there is a candidate for exactly that, already in this session's notes:** `marker_set(0)` calls
+`pmsg_take()` on the run and done flags, and `plog_reset()` runs at the start of a boot. If pmsg is reset by
+the *next* boot's loader before the capture reads it, everything the previous run wrote there is gone — and
+`host_keep` would be the only survivor because it is re-sent by the kernel's own buffer, not by pmsg.
+
+**That is a testable claim and it is not being adopted as one:** the capture reads `pmsg-ramoops-0` from
+Android, and Android's own boot may have overwritten it. The kernel's `host_keep` is 578 bytes and clearly
+from the run; `XNU-RET` would be 20 bytes written at the same moment.
+
+**Next step, and it is a capture change rather than a kernel change:** read `pmsg-ramoops-0` **before**
+Android has booted — which means capturing during the return window, or having the loader copy `XNU-RET`
+into `host_keep` as well, where it demonstrably survives.
