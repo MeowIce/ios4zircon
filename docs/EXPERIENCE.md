@@ -6410,3 +6410,39 @@ one of those at once, and until now nothing would have printed it.
 before this section, and it is the last real gap in the instrumentation.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.260 `REDWOOD EXIT`'s name match verified: `p_comm` really is the basename
+
+15.258 filters on `strncmp(p->p_comm, "backboardd", ...)`. That is only right if `p_comm` holds the base
+name and not the full path — `set_proc_name` copies `imgp->ip_ndp->ni_cnd.cn_nameptr`, and if that were
+`/usr/libexec/backboardd` the filter would never match and the new instrument would be silent for the
+same reason the old one was.
+
+Checked three ways:
+
+1. **`cn_nameptr` is the last path component.** `vfs_lookup.c` sets `cnp->cn_nameptr = ndp->ni_next + 1`
+   after each separator it walks past, so by the time exec names the process it points at the base name.
+2. **An existing line in this kernel prints `p_comm` and shows a bare name.** `vm_unix.c:2094`:
+
+   ```c
+   printf("redwood: check_np [%d(%s)] start_address=%#llx region=%d\n",
+       proc_getpid(p), p->p_comm, ...);
+   ```
+
+   and run 113's output is `check_np [7(backboardd)]` — **not** `[7(/usr/libexec/backboardd)]`.
+3. **Length is safe.** `set_proc_name` clamps to `MAXCOMLEN` (16 on this build), and `"backboardd"` is 10
+   characters plus the terminator.
+
+So the filter matches, and `REDWOOD EXIT` will fire for backboardd specifically rather than for everything
+or for nothing.
+
+### 15.261 Correcting an assumption: `check_np` was never this port's own marker
+
+While checking the above: `check_np [N(name)]` is not a line this port added. It comes from
+`shared_region_check_np` in **Apple's own** `vm_unix.c` (`:2066`), and the `redwood:` prefix plus the
+`start_address`/`region` fields were added around it.
+
+That matters because several conclusions in this session used `check_np` as "a kernel-written marker" and
+counted it as trustworthy. It still is trustworthy — it is Apple's code printing `p_comm` — but it is not
+a *redwood* diagnostic, and calling it one was sloppy. `ADD0:`, `REDWOOD ABORT`, `REDWOOD EXIT` and
+`ustack of` are the port's own; `check_np` is Apple's, with extra fields.
