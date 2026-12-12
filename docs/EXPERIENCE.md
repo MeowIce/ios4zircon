@@ -11469,3 +11469,27 @@ its queue".**
 
 **Recorded as the session's clearest finding about SpringBoard: it starts, it is on the main thread, and its
 main queue never runs a two-second block.**
+
+### 15.399 A misread, corrected: that SpringBoard line is launchd saying it spawned
+
+Reading run 163's console I took `SpringBoard[12] besausg sysdem suppo` for a SpringBoard assertion. It is
+not. The whole line, with the characters the ring dropped restored, is:
+
+```
+successfully spawned SpringBoard[12] because system support
+```
+
+**which is `launchd` announcing a successful spawn** — `SPAWNED, code = 0` and `SOURCE_ATTACH, code = 0` appear
+beside it in the same log. **SpringBoard starts cleanly.**
+
+**Recorded because it is the seventh time this session that a half-read line nearly became a finding.** The
+ring drops characters, and a fragment like `besausg sysdem suppo` is worse than nothing: it reads as an error
+and is the middle of a success message. **The rule that has held all night is the one that catches this — read
+the *whole* line, and prefer a number printed once over a word recovered from a damaged stream.**
+
+**So 15.398 stands unchanged and nothing in this section changes it:** the observer installs on the main thread,
+the two-second block never runs, and the main queue is not being drained.
+
+**And it sharpens what to look for:** SpringBoard spawns successfully and its main queue does not run a block two
+seconds later, so **it is a live process whose `main()` has not reached the point where the run loop starts
+draining** — or it is draining a different loop than `dispatch_get_main_queue()` feeds.
