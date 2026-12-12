@@ -14459,3 +14459,44 @@ boots of this kernel.**
 
 **Recorded because this is the first section tonight whose conclusion is "the toolchain cannot go further" rather than
 "the hypothesis was wrong", and the evidence for it is six independent checks.**
+
+### 15.485 The symbol table is extracted (592 MB) and its arrays do not parse at the documented offsets
+
+15.484 said the symbols were unnamable. **That was wrong — they were compressed, and decompressed fine.** What is true:
+
+| step | result |
+|---|---|
+| `dyld_shared_cache_arm64.symbols` data fork | **0 bytes** |
+| its `com.apple.ResourceFork` | **129,402,299 bytes** |
+| decmpfs type | **14 = `LZBITMAP_RSRC`** (**not** LZFSE — the first guess) |
+| container | `u32 table_size`, then `table_size/4 - 1` cumulative offsets; **9035 chunks** = `ceil(592101376/65536)`; chunk magic **`ZBM` v9** |
+| decoder | **`zbitmap` crate's `decmpfs-decode`** (`cargo install`), **2.1 s** |
+| output | **592,101,376 bytes — exact** |
+
+**And the payload is a `dyld_v1` cache. Its header, read with the field order from dyld's own
+`include/mach-o/dyld_cache_format.h` (`localSymbolsOffset` at `0x48`, `size` at `0x50`):**
+
+```
+localSymbolsOffset 0x4000      localSymbolsSize 0x233891cd
+  nlistOffset   0xa980         nlistCount      8,705,811
+  stringsOffset 0x84e1ab0      stringsSize     0x1aea771d
+  entriesOffset 0x18           entriesCount    2710
+```
+
+**`8,705,811 x 16 = 139,292,976` and `stringsOffset = 139,283,120`** — the nlist array ends within 10 KB of
+where the strings begin, **so the sizes are self-consistent and the counts are real.**
+
+**But `entriesOffset = 0x18` cannot be right:** it falls inside the 24-byte info struct itself, and the 2710 entries
+read there are not monotonic `nlistStartIndex` values (first three: `[0xb8000,0,0]`, `[0x33a,0xf3000,0]`,
+`[0x33a,0,0xcbe000]`).
+
+**So the header is real and the array is somewhere else.** That is a layout question for `dsc_extractor`, not for
+trial.
+
+**What is verified and reproducible tonight:** the decompression (`tools/decmpfs/` in the work tree, `decmpfs-decode`
+installed), **592,101,376 bytes**, the header fields above, **and 8.7 million nlist entries** whose array base is the
+one thing still to pin down.
+
+**And one correction to 15.484:** the symbols were never missing — **`0 bytes` in the data fork and 129 MB in the
+resource fork**, which the earlier check read as "0 bytes" and concluded from. **That is the twelfth instrument
+misread of this session.**
