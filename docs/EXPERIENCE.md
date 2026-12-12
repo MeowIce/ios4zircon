@@ -9496,3 +9496,50 @@ IPSW *parser* and provides no `ipsw` executable (checked: no binary in `~/.local
 
 **An uninterruptible wait is a driver I/O, a lock, or a page-in.** That is the class of the bug, and it is a
 kernel-side class, not the userspace theories of 15.322–15.347.
+
+### 15.350 The frames located in the cache: subcache .11, and the code read directly
+
+Symbol names are still unavailable, but the frames are **found and their code is readable**, which is enough
+to start saying what the process is doing.
+
+**The mapping scan, done right** (`mapping_offset`/`mapping_count` per subcache header, which 15.349 did not
+do correctly):
+
+```
+dyld_shared_cache_arm64.11   0x1a25e4000-0x1a9420000   holds 0x1a46608b0, fileoff 0x207c8b0
+```
+
+**So every frame of backboardd's stack is in `dyld_shared_cache_arm64.11`**, and the pc's code reads:
+
+```
+38c01528  f9000be9  37f80068  92401d18  1400000a  f9000bfa  910043e1  aa1303e0  aa1403e2  97fecd5c
+```
+
+which is:
+
+| word | instruction | meaning |
+|---|---|---|
+| `f9000be9` | `str x9, [sp, #16]` | save |
+| `37f80068` | `tbnz w8, #31, ...` | **branch on the sign bit of a status word** |
+| `92401d18` | `and x24, x8, #0xff` | take a byte of that status |
+| `f9000bfa` | `str x26, [sp, #24]` | save |
+| `910043e1` | `add x1, sp, #16` | argument |
+| `97fecd5c` | `bl 0x1a4613e44` | **call** |
+
+**And the call target is resolvable:** `bl`'s imm26 from `0x1a46608d4` gives **`0x1a4613e44`**, which is also
+in `.11` at `fileoff 0x202fe44`.
+
+**Read as code, this is a function that takes a status word, tests its sign, masks a byte out of it, and calls
+another function with a pointer to a local.** That is the shape of an error-return check — `if (status < 0)`
+then a helper — not of a blocking primitive.
+
+**But the process's *state* is `TH_WAIT | TH_UNINT`**, which is the kernel's, not this code's. **So the pc is
+where the thread was when it was sampled, and the uninterruptible wait is happening in a system call this
+code made**, not in these instructions.
+
+**The next step is therefore not more symbolisation: it is to find which syscall or kernel path a thread in
+`TH_UNINT` at this pc would be in** — and `kern.redwood.ustack` already records state and CPU time, so a
+second sample with the *kernel* stack would settle it. That is a smaller change than any symboliser.
+
+**Recorded with the offsets so the next attempt starts here** rather than re-deriving the split-cache layout:
+subcache `.11`, mapping `0x1a25e4000-0x1a9420000`, pc at `fileoff 0x207c8b0`, call target at `0x202fe44`.
