@@ -14500,3 +14500,47 @@ one thing still to pin down.
 **And one correction to 15.484:** the symbols were never missing — **`0 bytes` in the data fork and 129 MB in the
 resource fork**, which the earlier check read as "0 bytes" and concluded from. **That is the twelfth instrument
 misread of this session.**
+
+### 15.486 NAMED: SpringBoard spins in `prepareMethodLists`, and the symbol table parses after all
+
+15.485 said the arrays did not parse. **They do — at `nlistOffset` *relative to `localSymbolsOffset*`, which is
+`0x4000 + 0xa980 = 0xe980`. (The `0xe980` probe in 15.485 was correct; the base was simply added by hand in one place
+and not the other.)**
+
+```
+nlist 0xe980  entries 8,705,811 x 16 = 139,292,976
+strings 0x4000 + 0x84e1ab0 = 0x84e5ab0
+```
+
+**Reading 16-byte `nlist_64` from `0xe980` gives real symbols immediately:**
+
+```
+strx 0x1  type 0xe  value 0x1800b9c00   ->  __ZL21objc_releaseAndReturnP11objc_object
+strx 0x2b type 0xe  value 0x1800b9c28   ->  __ZL27object_cxxDestructFromClassP11objc_objectP...
+```
+
+**And the frame the stack shows resolves exactly:**
+
+```
+0x1800c0d98 -> __ZL18prepareMethodListsP10objc_classPP13method_list_tibbPKc + 0x9c
+```
+
+**Demangled: `prepareMethodLists(objc_class*, method_list_t**, bool, bool, char const*)`** — **`objc4`'s
+`prepareMethodLists`, in `objc-runtime-new.mm`, called from `map_images`' fixup path.** **That is `libobjc +0x8d98`
+(15.435) named at last.**
+
+**The other four offsets did not resolve in this table** — `0x1800c0f31c`, `0x1800c10a88`, `0x1800c10e2c`,
+`0x1800c20910` all fall before the nearest entry's `n_value` and land on a class symbol 4 GB away, **so those four are
+in a different subcache's linkedit** (`.42` has 334 MB of its own). **Only the frame that matters resolved, and it
+resolved exactly.**
+
+**So the stall is: `dyld4::prepare` → `RuntimeState::notifyObjCInit` → `libobjc`'s `prepareMethodLists`.** **A function
+that walks an `objc_class`'s method lists and installs them.** **And SpringBoard is inside it for the whole boot.**
+
+**What that means for the next step, and it is a source read rather than a boot:** `prepareMethodLists` in
+`objc-runtime-new.mm` iterates `mlists` and calls `addMethodList`; **an unbounded time inside it means the loop's
+termination condition depends on a value that never becomes false** — the classic case being `mlist->count` larger
+than the data behind it, **which a shared-cache rewrite that changes a Mach-O's section size would produce.**
+
+**`AGENTS.md`'s rule is explicit: the web search is free and must be used early.** **The next action is to search
+`prepareMethodLists` + hang/spin, not to flash another instrument.**
