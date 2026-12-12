@@ -5421,3 +5421,36 @@ Everything that could be established without the phone has been:
 
 The one thing left is a boot, and the phone has not answered `adb` or `fastboot` since run 117 — not
 because of a panic (there was none), but because it needs a power hold that cannot be done over USB.
+
+### 15.216 The probes now run from `init`, before launchd exists: the display question stops depending on it
+
+Every measurement of the display in this port has been downstream of launchd, and launchd's own lines are
+the ones the UART mangles worst (15.214). So the two questions that actually matter are now asked **before
+the handover**, by `init` itself:
+
+| program | question | where its answer goes |
+|---|---|---|
+| `fbdisplay` | does `IOMobileFramebufferCreateDisplayList` see a display, and what does the array hold | `kern.redwood.host_keep` (whole, 64 KB, never wraps) |
+| `fbprobe` | does `IOServiceMatching("IOMobileFramebuffer")` + `IOServiceOpen(type 0)` + selector 8 work | `kern.fb_diag` and the fb counters |
+
+`fbdisplay` is new (`userland/src/fbdisplay.c`): it `dlopen`s the framework out of the shared cache, looks
+up **`IOMobileFramebufferCreateDisplayList`** — the function whose answer decides whether CoreAnimation has
+a main display at all — calls it, and writes the count and the first entries to `host_keep`. Pure public
+API, no private headers.
+
+`init.c` forks and waits for both, just before `run_rc()` in the handover block:
+
+```
+for each of { "/redwood/bin/fbdisplay", "/redwood/bin/fbprobe" }:
+        stat, fork, execve, bounded wait4, print "ask <path>: status 0x.."
+```
+
+Verified: `obj/init` contains `/redwood/bin/fbdisplay`, and `root.apfs` has `bin/fbdisplay` at 66,600 bytes.
+
+**What this changes.** The display question no longer needs launchd, a persona, a keybag or a job list to
+answer. If `fbdisplay` reports 0 displays, the enumeration is wrong and no amount of daemon work will help;
+if it reports 1 with the right size, then the kernel side is correct and the remaining problem is entirely
+inside backboardd — which is what `fb_client_tries` and `REDWOOD ABORT` are for.
+
+Both probes are also in `rc.jobs`, so they run a second time once launchd does start, and the two answers
+can be compared.
