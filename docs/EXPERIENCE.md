@@ -10343,3 +10343,53 @@ name it is `sc 0` — backboardd waiting on a kernel object — and that is a di
 section has been chasing.**
 
 **Recorded so the next run does not repeat six runs of counters that cannot answer the question.**
+
+### 15.371 SpringBoard is blocked in a userspace lock, not in `posix_spawn`
+
+Followed the `sc 0` lead from 15.370. Its owner is **`ustack of 12 (SpringBoard)`**, and the record is:
+
+```
+ustack t0 state 0x9 sc 0 stops 0 cpu 30+9602 ms: 1800d984c 1800d9954 1801c8a88 1800c731c
+                                               1a4614ddc 1a464e968 1a46261cc 1a46242e0
+```
+
+**`cpu 30+9602` — thirty seconds of CPU, 9.6 s of it in this state.** SpringBoard is alive, has run, and is
+now blocked.
+
+**Every frame resolves into a system subcache**, not into our library:
+
+| address | location |
+|---|---|
+| `1800d984c`, `1800d9954`, `1801c8a88`, `1800c731c` | `dyld_shared_cache_arm64.01` |
+| `1a4614ddc`, `1a464e968`, `1a46261cc`, `1a46242e0` | `dyld_shared_cache_arm64.11` |
+
+**And the code at `0x6b31c` in `.01` is a spin:**
+
+```
+885f7e69    ldaxr  w9, [x19]
+6b08013f    cmp    w9, w8
+54ffff41    b.ne   .-8          <- spin until the word changes
+```
+
+**That is an atomic load-acquire retry loop — the shape of `os_unfair_lock`'s contended path or
+`pthread_mutex`'s.** SpringBoard is waiting on a **userspace lock** inside libSystem, and has burned 9.6
+seconds doing it.
+
+**So `sc 0` is not the image activation at all, and it is not `posix_spawn` either.** It is a lock that is
+held and never released — and a lock held across a *blocked* thread is exactly what a deadlock looks like from
+one side.
+
+**This is a different defect from the one 15.365–15.369 chased, and the record should say so plainly.** Nine
+sections of this record assume one blocker; there are at least two:
+
+1. **`sc 244`** — `xpcproxy` inside `posix_spawn` (13 threads in run 143);
+2. **`sc 0`** — **SpringBoard** spinning on a userspace lock in libSystem (6 threads), 9.6 s of CPU.
+
+**(2) is the one that would stop the screen**, because SpringBoard is the process that draws. **And it is
+consistent with the user's report in 15.361:** the panel never changes, because SpringBoard is stuck in a
+lock, not because the framebuffer is wrong.
+
+**Next, and it is a small step:** find the lock's owner. A contended `os_unfair_lock` records the owning
+thread's `tid` in its own word; the owner is in the same process, so it is one of SpringBoard's other
+threads — and `kern.redwood.ustack` already prints every thread of a task (`ustack: N threads`). **Reading all
+of SpringBoard's threads in one dump names the holder.**
