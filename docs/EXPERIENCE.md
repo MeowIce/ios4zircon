@@ -9696,3 +9696,45 @@ Lockscreen would have appeared, at the 25.3 s the port's own comment documents.*
 kernel writes at `loader_live + 8`; the loader reads `lb_live[1]` — **which is also +8.** They agree, so the
 offset is not the bug; **the value being `0x200000003` means something else writes there**, or the loader's
 `lb_live` pointer is not `loader_live`.
+
+### 15.355 The heartbeat is unconditional, so the loader is reading something else
+
+Checked the one thing that would have explained a still heartbeat trivially — that the tick is only fed
+when `hv_wdt_pet` is set. **It is not gated:**
+
+```c
+	if (hv_wdt_enabled) {
+		... smc #0 ...
+	}
+	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
+		memory_report();
+	}
+```
+
+**The increment is outside the guard**, so the field goes up every 10 s (`HV_WDT_PET_SECONDS`) whether or
+not the SMC pet is enabled. And `hv_wdt_pet(NULL, NULL)` is called directly from `STARTUP(EARLY_BOOT, ...)`,
+so the timer starts at boot.
+
+**So a live kernel one minute in must show a heartbeat in the low tens.** This port shows:
+
+```
+heartbeat 8589934595      /* 0x2_0000_0003 */
+```
+
+**That is not a tick count, and it cannot be produced by the increment.** The loader reads `_loader_live + 8`
+and the kernel writes `_loader_live + 8`: `magic` is a `uint64_t` first, `heartbeat` second, both
+8-byte-aligned, so the offset is right.
+
+**What is left, and it is now narrow:**
+
+1. the `_loader_live` symbol the loader finds is not the kernel's `loader_live`, or
+2. something else writes to that address after boot, or
+3. `kva_to_pa` maps it to the wrong place (the loader runs with the MMU off and uses a direct map).
+
+**All three are checkable from the loader's side without a boot:** print the resolved address and the
+first 32 bytes at boot, and compare against the kernel's `nm` output for `_loader_live`. `0x2_0000_0003`
+looks like two 32-bit halves — `2` and `3` — which is what a **stale or aliased mapping** would produce.
+
+**This is the last unresolved mechanism in the port**, and it is in the loader's direct-map handling rather
+than in the kernel or the userland. Nine tenths of this session's theories were about the userland; the
+thing that ends every run is here.
