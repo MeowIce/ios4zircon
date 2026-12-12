@@ -14097,3 +14097,44 @@ with `bh` and the type known, because 15.455 dismissed it as "stale text" withou
 
 **Recorded because two independent fields (`block_hint` and `waitq_type`) now agree, which is the first time in this
 session that two different structures have said the same thing about this wait.**
+
+### 15.472 `wait_event` is NOT the event: it resolves to `_clock_delay_until`, a spin function, so it is a leftover
+
+15.471 said `wait_event` is worth re-reading now that the queue type is known. **Read it against the unstripped
+kernel with `slide 0x0` (run 208's own console prints `slide 0x0`):**
+
+```
+0xfffffff0072b503c -> _clock_delay_until + 0x0   (type S = small data)
+```
+
+**`_clock_delay_until` is a busy-wait** (`clock.c:1546`, reached from `cpu.c:624`), **and nothing in the kernel uses its
+address as an `event_t`.** A `waitq` event is a **caller-supplied pointer**, always a variable's address — so a value
+that lands exactly on a function symbol is **not** an event a `thread_wakeup` would ever be called with.
+
+**So `wait_event` is a leftover in the thread struct, not the queue's event.** **That is the fourth field in this
+struct to be wrong for this purpose** (`kpcb`, `kstackptr`'s saved fp, `turnstile`, and now `wait_event`), and **the
+pattern is the same every time: the field is real, its meaning is not what its name suggests for a thread in this
+state.**
+
+**What that rules out, and it is useful:** the event cannot be read from the thread. **But the queue itself is the
+object, and its address is stable (`0xfffffff2378ba6b8`).** A `struct waitq` in this kernel has **no back-pointer to its
+owning object** (`waitq.h:305` `WAITQ_HDR(waitq, waitq_eventmask:_EVENT_MASK_BITS)` — flags, interlock, queue, links,
+and nothing else), **so the queue does not name who will wake it.** That is a deliberate property of XNU's design, not a
+gap in this port.
+
+**So the record's position, stated exactly:**
+
+| known | how |
+|---|---|
+| the **type** of wait | `WQT_QUEUE` — a bare `assert_wait` (15.471) |
+| the **queue's address**, stable ≥190 s | `wq = 0xfffffff2378ba6b8` (15.470) |
+| the thread is **on it**, `TH_WAIT\|TH_UNINT`, `sc 0` | `state`, `sc` (15.448) |
+| **not** a mutex, port, set, turnstile, pager, or storage | `bh`, `wqh`, `pager`, `ufs` (15.449/15.454/15.471) |
+| **what will wake it** | **unknown, and not recoverable from the thread or the queue** |
+
+**The way to get it is the one 15.458 built and 15.459 could not run:** a print **at the `assert_wait` site**, which
+names the caller. **It compiles and links; it needs no boot argument (15.460 re-gated it on the state); it must be
+recorded rather than printed (15.464) — and the state to gate on is now precisely known: `waitq_type == WQT_QUEUE`,
+which selects SpringBoard's wait and not the scheduler's turnstile blocks that flooded 15.463.**
+
+**That is one build with a gate that is derived from three measured fields rather than guessed.**
