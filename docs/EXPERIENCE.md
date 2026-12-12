@@ -8314,3 +8314,51 @@ failure is one mechanism: dyld declining a correctly-formed insertion for this o
 **The next instrument to add, when there is another run to spend:** dyld's own reason. Setting
 `DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` in backboardd's `EnvironmentVariables` makes dyld print
 why it skips an insertion to stderr, which launchd already points at `/dev/console` for this job.
+
+
+### 15.320 The spawn-type theory checked and refuted in one command
+
+The two jobs differ in `POSIXSpawnType` — backboardd `Interactive`, SpringBoard `App` — and `Interactive`
+is the one that would make launchd restrict the spawn, so it looked like the answer.
+
+**It is not.** The launchd in this image does not know `App` either:
+
+```
+$ strings -a sbin/launchd | grep -E '^(App|Interactive|Standard|Background|Adaptive|Daemon)$'
+Adaptive
+Background
+Daemon
+Interactive
+Standard
+```
+
+`App` is absent, so SpringBoard's value is unknown to this launchd too — **and SpringBoard's library loads
+anyway.** A value launchd does not recognise cannot be what decides whether dyld honours an insertion,
+since the process that has the unrecognised value is the one that works.
+
+**What remains true from this check:** the two jobs are otherwise identical in every startup-relevant
+key (`StandardErrorPath /dev/console`, same `MachServices` shape, same `UserName`), and the same
+`inject.conf` line names both for the same library. **So the difference is not in the job descriptions at
+all**, which is a useful narrowing even though the specific hypothesis failed.
+
+### 15.321 What run 120 leaves, stated as narrowly as the evidence allows
+
+| fact | state |
+|---|---|
+| `DYLD_INSERT_LIBRARIES` reaches backboardd | **yes** — `FBDIAG: ENVV:...` |
+| the same variable reaches SpringBoard | **yes** — `PROBE3yes` |
+| the library is loaded by SpringBoard | **yes** — `PROBE1` |
+| the library is loaded by backboardd | **no** |
+| both are named by the same config line | **yes** |
+| both plists are accepted by launchd | **yes** — zero `Unknown key` |
+| the libraries are unsigned | **yes** — `LC_CODE_SIGNATURE` 0 for all three |
+| backboardd reaches `running` | **no** — `service state: xpcproxy` |
+
+**The unsigned libraries are now the most interesting row.** SpringBoard loads them, so an unsigned
+insertion is accepted somewhere in this system — but SpringBoard's process is started by launchd's `App`
+path while backboardd's goes through `Interactive`, and one of those two paths may run a different
+signature check before `main`.
+
+**Not claimed as the cause.** It is the next thing to measure, and the way to measure it is dyld's own
+voice: `DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` in backboardd's `EnvironmentVariables`, with
+`StandardErrorPath` already at `/dev/console`.
