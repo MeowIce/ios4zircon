@@ -6446,3 +6446,43 @@ That matters because several conclusions in this session used `check_np` as "a k
 counted it as trustworthy. It still is trustworthy — it is Apple's code printing `p_comm` — but it is not
 a *redwood* diagnostic, and calling it one was sloppy. `ADD0:`, `REDWOOD ABORT`, `REDWOOD EXIT` and
 `ustack of` are the port's own; `check_np` is Apple's, with extra fields.
+
+### 15.262 `REDWOOD EXIT` now names the reason, not just the return value
+
+15.258 printed `rv` only. A bare `rv 0` says the process left; it does not say **why**, and for a failed
+exec the kernel already has the answer in the `exit_reason` argument that `exit_with_reason` receives.
+
+`struct os_reason` (`bsd/sys/reason.h:44`) declares the two fields needed:
+
+```c
+	uint32_t    osr_namespace;
+	uint64_t    osr_code;
+```
+
+and `bsd/sys/reason.h:244` names the codes for exactly this case:
+
+```
+EXEC_EXIT_REASON_BAD_MACHO         1
+EXEC_EXIT_REASON_SECURITY_POLICY   8
+EXEC_EXIT_REASON_TASKGATED_OTHER   9
+EXEC_EXIT_REASON_DECRYPT          11
+...
+```
+
+So `redwood_exit_note(proc_t p, int rv, os_reason_t reason)` now prints:
+
+```
+REDWOOD EXIT: backboardd[7] rv 0 reason ns 3 code 8
+```
+
+when there is a reason, and `(no reason)` when there is not — both to the console and to
+`redwood_host_keep_add`. `sys/reason.h` is already included at `kern_exit.c:97`, so nothing new is pulled
+in. Verified compiled: `strings .. | grep -c "reason ns"` is **2**.
+
+**What that buys:** if backboardd's exec fails, the line names the failure class directly — a bad Mach-O, a
+security policy, taskgated — instead of leaving a return value to be interpreted. That is the difference
+between "it exited" and "it was refused because of X".
+
+Three attempts were needed to apply it, because string replacement kept matching the wrong text; the
+working version rewrote the function body by byte offsets rather than by pattern. Noted because the same
+mistake is easy to repeat in this file.
