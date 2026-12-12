@@ -8509,3 +8509,91 @@ before its first syscall was recorded.
 
 **Next measurement, and it is cheap:** `posix_spawn` failures are logged by launchd itself. Run 122's
 launchd output for the job, read in order, is the place to look — and it has not been read line by line yet.
+
+
+### 15.324 The job is not respawned, which contradicts the "exec failed" reading
+
+`KeepAlive` is true for this job, so a process that dies is restarted. Counted in run 122:
+
+```
+$ tr -d '\000' < run122.log | grep -ac "com.apple.backboardd"
+7
+```
+
+Seven mentions, **all inside the 200 ms between 07:00:25.04 and 07:00:25.21**, and none afterwards for the
+whole rest of the boot. **launchd did not restart the job**, which means launchd does not believe it exited.
+
+So the two readings are now in conflict, and the evidence for each is:
+
+| reading | evidence for | evidence against |
+|---|---|---|
+| the exec failed | no `check_np [15(backboardd)]`, no `dyld[15]`, no `ENVV` | `KeepAlive` would respawn it, and it never respawned |
+| the exec succeeded and the process is stuck | not respawned = still alive; `service state` moved past `spawning` | no dyld, no `check_np` as backboardd, no injection code ran |
+
+**Both cannot be true.** The one thing that would settle it is a process listing taken while the system is
+in that state — which needs the run to pause long enough, or a second process to look.
+
+**Stated plainly: the backboardd question is not answered, and I have now produced three incompatible
+explanations for it in three consecutive sections.** That is the signal to stop theorising and take the
+measurement that cannot be misread.
+
+**The measurement that cannot be misread:** `ustack of <pid>` — which exists, works, and writes to
+`host_keep`. The watcher already forks a `psgrep -stack backboardd SpringBoard` at the 60 s mark. **Run 122
+has no `ustack of` line**, so either the fork did not happen, or `psgrep` found no process by that name —
+and *which* of those two it was is itself diagnostic:
+
+- if `psgrep` ran and found nothing, the process is gone (exec failed);
+- if `psgrep` ran and found it, the dump is in `host_keep` and names where it is;
+- if `psgrep` never ran, the watcher died and that is a separate defect.
+
+**Run 122's pmsg is 611 bytes**, far too small to contain a 40-thread dump, so the third case is the one the
+data supports — and the watcher's own health is now the thing to check, not backboardd's.
+
+**That is where this stops tonight.** The next step is to verify the watcher ran at all, from its own
+`WATCH:` lines: run 122 has `WATCH: opens 1 calls 1` and `opens 2 calls 2`, so the watcher **is** alive and
+sampling. It therefore reached the 60 s fork. Which means `psgrep` was forked and produced nothing, and the
+reason is inside `psgrep` or in what it found.
+
+
+### 15.324 The job is not respawned, which contradicts the "exec failed" reading
+
+`KeepAlive` is true for this job, so a process that dies is restarted. Counted in run 122:
+
+```
+$ tr -d '\000' < run122.log | grep -ac "com.apple.backboardd"
+7
+```
+
+Seven mentions, **all inside the 200 ms between 07:00:25.04 and 07:00:25.21**, and none afterwards for the
+whole rest of the boot. **launchd did not restart the job**, which means launchd does not believe it exited.
+
+So the two readings are now in conflict, and the evidence for each is:
+
+| reading | evidence for | evidence against |
+|---|---|---|
+| the exec failed | no `check_np [15(backboardd)]`, no `dyld[15]`, no `ENVV` | `KeepAlive` would respawn it, and it never respawned |
+| the exec succeeded and the process is stuck | not respawned = still alive; `service state` moved past `spawning` | no dyld, no `check_np` as backboardd, no injection code ran |
+
+**Both cannot be true.** The one thing that would settle it is a process listing taken while the system is
+in that state — which needs the run to pause long enough, or a second process to look.
+
+**Stated plainly: the backboardd question is not answered, and I have now produced three incompatible
+explanations for it in three consecutive sections.** That is the signal to stop theorising and take the
+measurement that cannot be misread.
+
+**The measurement that cannot be misread:** `ustack of <pid>` — which exists, works, and writes to
+`host_keep`. The watcher already forks a `psgrep -stack backboardd SpringBoard` at the 60 s mark. **Run 122
+has no `ustack of` line**, so either the fork did not happen, or `psgrep` found no process by that name —
+and *which* of those two it was is itself diagnostic:
+
+- if `psgrep` ran and found nothing, the process is gone (exec failed);
+- if `psgrep` ran and found it, the dump is in `host_keep` and names where it is;
+- if `psgrep` never ran, the watcher died and that is a separate defect.
+
+**Run 122's pmsg is 611 bytes**, far too small to contain a 40-thread dump, so the third case is the one the
+data supports — and the watcher's own health is now the thing to check, not backboardd's.
+
+**That is where this stops tonight.** The next step is to verify the watcher ran at all, from its own
+`WATCH:` lines: run 122 has `WATCH: opens 1 calls 1` and `opens 2 calls 2`, so the watcher **is** alive and
+sampling. It therefore reached the 60 s fork. Which means `psgrep` was forked and produced nothing, and the
+reason is inside `psgrep` or in what it found.
