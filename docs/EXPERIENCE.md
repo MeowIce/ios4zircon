@@ -9115,3 +9115,61 @@ not get past the check-in.
    `nullcomm` and backboardd both stop.
 
 **Neither is understood well enough to change safely, and the second is the current wall.**
+
+### 15.338 Gate 2 named: it is persona creation, not the check-in protocol
+
+Run 126's launchd output, read through the duplication, gives the answer to "why does a job with Mach
+services stop after `SOURCE_ATTACH`":
+
+```
+com.apple.backboardd: internal event: SPAWNED, code = 0
+com.apple.backboardd: service state: xpcproxy
+com.apple.backboardd: internal event: SOURCE_ATTACH, code = 0
+(and nothing further, ever)
+```
+
+and, 15 times in the same boot:
+
+```
+Unable to find persona with type 6: 3 - No such process
+Unable to find persona with type 4: 3 - No such process
+```
+
+**Persona types 4 and 6**, not just 6. Type 4 is the user session and type 6 the login session; both are
+created by `usermanagerd` at session setup.
+
+**So gate 2 is not the XPC check-in protocol. It is that the personas do not exist**, and launchd cannot
+adopt a persona it cannot find, so the job never completes the check-in that would make it `running`.
+
+**And that explains the whole pattern of 15.336 without contradiction:**
+
+| job | persona needed | outcome |
+|---|---|---|
+| `com.redwood.demo` | none (no `UserName`, no `MachServices`) | `running` |
+| `com.redwood.nullcomm` | none, but 11 services | stops at `SOURCE_ATTACH` |
+| `com.apple.backboardd` | `mobile` | stops at `SOURCE_ATTACH` |
+| `com.apple.SpringBoard` | `mobile` | stops, but its injected library loads |
+
+### 15.339 The one blocking question, and what is known about it
+
+**`usermanagerd` creates these personas, and `usermanagerd` does not survive.**
+
+- started by launchd (runs 118–123): dies inside `xpcproxy`, never reaches its own code;
+- started from `init` (run 124): reaches `USERMANAGERD SESSION SETUP DONE` — **its own success message** —
+  and then dies, with `EXC_CORPSE_NOTIFY` for its pid and **no reason logged**;
+- started from `init` again (run 125): does not even reach that message.
+
+**Checked and cleared as the reason:** no `persona.kb`/`usersession.kb` write error, no `RENAME_SWAP`
+error, no `Operation not supported`, no `Unable to unpack sandbox profile`, and the Sandbox policy syscall
+is never called at all (15.334).
+
+**What is not known:** why it dies after its own success message. Nothing in the kernel instruments it,
+because `redwood_exitname` matches on exit and it does not exit cleanly — `EXC_CORPSE_NOTIFY` means the
+kernel tried to deliver an exception for a **corpse**, i.e. the process was killed by a signal whose handler
+was not there.
+
+**The next measurement must be a signal name.** A `psignal` hook on `usermanagerd` — the same shape as
+`redwood_exit_note` but on the signal path — would print which signal and from whom. That is a small,
+targeted instrument, and it is the only way to learn why the daemon that gates everything dies.
+
+**Everything from the Lockscreen backwards now waits on that one answer.**
