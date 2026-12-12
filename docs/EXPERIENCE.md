@@ -13806,3 +13806,42 @@ recorded object afterwards.**
 
 **Recorded because three runs have now shown the instrument perturbing the thing it measures, and the fix is to record
 rather than print.**
+
+### 15.464 The hot-path tracer was the perturbation (sweeps back to 13), and there are ZERO pager waits
+
+15.463 said the next attempt must not print from `thread_block_reason`. **Removed it, and recorded instead at
+`vm_fault.c:1587`'s `vm_object_assert_wait` — one global, no printing, read by the existing sweep.**
+
+**Two results, both clean:**
+
+| measurement | result |
+|---|---|
+| `ustack of` sweeps | **13** — back, in the first run without the hot-path tracer |
+| **`pager:` waits** | **`0 waits, last object 0`** — on every sweep |
+
+**So 15.463's suspicion is confirmed:** the `printf` in `thread_block_reason` was what stopped the sweeps, not the
+tracer's gate and not the pipeline. **And the page-in hypothesis of 15.448-15.449 is now refuted from the only place
+that could have confirmed it:** a thread waiting for a pager from a non-ready object calls `vm_object_assert_wait`,
+and **that call never happened during this boot.**
+
+**What is left is now a very short list, and every entry has been measured:**
+
+| excluded | by |
+|---|---|
+| a syscall | `sc 0` (15.448) |
+| a mutex / port / semaphore / rwlock / compressor | `block_hint = kThreadWaitNone` (15.454) |
+| a wait queue | `wait_event` is stale text (15.455) |
+| the thread's own turnstile | 15.457 |
+| **a page-in from a pager** | **`pager: 0 waits`** (this section) |
+| **the port's storage driver** | **7850 requests frozen, 0 ms in ReadBlocks** (15.449) |
+| a spin or a live loop | 1.3% of a core, frames move (15.452) |
+
+**`TH_WAIT|TH_UNINT`, `sc 0`, `block_hint = None`, no waitq, no pager, no storage, 1.3% of a core.**
+
+**And that combination leaves the one thing this port has changed in the scheduling paths** (15.373/15.383): **a bare
+`assert_wait` that neither a wait queue nor a pager nor a tracked primitive accounts for** — i.e. **this port's own
+code**, which is where the next look belongs and where `redwood_*` symbols can be enumerated from the binary in one
+command rather than another boot.
+
+**Recorded because it is the first section tonight that removed an instrument AND refuted a hypothesis with the
+instrument's replacement.**
