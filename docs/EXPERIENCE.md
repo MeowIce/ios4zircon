@@ -10899,3 +10899,45 @@ consumes none.**
 **What it says about the failure: the blocked call is the Mach-O header `vn_rdwr`**, which is what
 `exec_activate_image` → `execsw[0].ex_imgact` → `mach0_imgact` reaches before anything else. **That is the
 function 15.369 named, now confirmed by a method that cannot be fooled by truncation.**
+
+### 15.384 The blocked call, named: `vn_rdwr` of the Mach-O header at mach_loader.c:3838
+
+The instrument and the source line, side by side:
+
+```c
+	printf("M0.%u: enter header read\n", ++redwood_seq);
+	if ((error = vn_rdwr(UIO_READ, vp, (caddr_t)header, sizeof(*header), 0,
+	    UIO_SYSSPACE, IO_NODELOCKED, kerncred, &resid, p)) != 0) {
+		...
+	}
+	printf("M0.%u: leave header read resid %lld magic %x\n", ++redwood_seq, ...);
+```
+
+**Run 149 printed `M0.19: enter header read` and never printed its `leave`, and the counter had advanced 96
+places by the time the next line appeared.** So the call that does not return is **`vn_rdwr(UIO_READ, …, 512
+bytes, fileoff 0, IO_NODELOCKED)`** on the image being executed.
+
+**Why this one and not the others:**
+
+- it is the **first** read of every image activation, so it is reached by every spawn;
+- it is issued with **`IO_NODELOCKED`**, which means the vnode's data is read without the caller holding the
+  vnode lock — the read goes to the **UFS driver**, which in this port is `redwood_ufs.c` answering through
+  the loader's shared page (15.363);
+- **`ufs: first read` appears exactly twice in run 148** — the storage path is exercised twice in whole boots
+  that spawn 20+ images. **Every image the userland needs is already in the in-memory root** (the `root.apfs`
+  ramdisk XNU got in `mkpayload`), so a read that goes to UFS instead of the page cache is **a read of a file
+  that is not in the cache it thinks it is in**.
+
+**That is the shape of the defect, stated so the next step is checkable:** `vn_rdwr` on an `apfs` vnode of the
+ramdisk should be answered by `vnode_pager`'s page cache (`ubc`), not by the UFS driver. **`ufs: first read`
+twice in a boot with 20+ execs suggests the cache is being bypassed — or that the read that blocks is the one
+going to UFS.**
+
+**One measurement settles which:** count `ufs: first read` against `M0.*: enter header read` in the same run,
+and check whether `redwood_ufs.c`'s `ufs: no answer from the loader` message ever appears. `UFS_TIMEOUT_MS` is
+in that file; if the loader never answers, that message prints and marks storage dead (`ufs_dead = true`) —
+**and every later read then returns `EIO` rather than blocking, which is not what is observed.**
+
+**So the observed shape — blocking, not failing — means the read is waiting on something that is neither the
+loader's answer nor an error.** The next step is `vnode_pager`'s fault path for an `apfs` vnode on a ramdisk,
+not the UFS path.
