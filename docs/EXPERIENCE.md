@@ -7219,3 +7219,71 @@ freeze that had not happened before and would have been blamed on the display pa
 not free: it can break the system it is measuring, and then the next measurement is of the breakage.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.290 A read past the array in `redwood_keep`, and a bug that turned out not to exist
+
+**Real, fixed:** `redwood_keep` formats into `char line[200]` with
+
+```c
+	vsnprintf(line, sizeof(line), format, ap);   /* can fill all 200 bytes, no room for NUL */
+	printf("%s\n", line);
+	...
+	size_t keep_len = strlen(line);              /* reads past the array */
+```
+
+`vsnprintf` NUL-terminates only when the size passed leaves room. A message of exactly 200 bytes fills the
+array. Changed to `sizeof(line) - 1` plus an explicit `line[sizeof(line) - 1] = 0`, so `strlen` is always
+inside the buffer.
+
+**Not real, checked and left alone.** `ustack`'s line builder looked like the same class of bug:
+
+```c
+	used = (size_t)snprintf(line, sizeof(line), "ustack t%u ... %llx %llx", ...);
+	for (k = 0; k < 9 && fp != 0 && (fp & 7) == 0 && used < sizeof(line); k++) {
+		used += snprintf(line + used, sizeof(line) - used, " %llx", ...);
+```
+
+If `snprintf` truncated it returns the length it *wanted*, so `used` can exceed `sizeof(line)` and the next
+`sizeof(line) - used` would underflow. That was the theory. Tested it instead of assuming:
+
+```
+$ cat > snt.c <<'EOF'
+char b[20]; used = snprintf(b, sizeof b, "AAAAAAAAAAAAAAAAAAAA");   /* exactly 20 */
+
+### 15.290 A read past the array in `redwood_keep`, and a bug that turned out not to exist
+
+**Real, fixed:** `redwood_keep` formats into `char line[200]` with
+
+```c
+	vsnprintf(line, sizeof(line), format, ap);   /* can fill all 200 bytes, no room for NUL */
+	printf("%s\n", line);
+	...
+	size_t keep_len = strlen(line);              /* reads past the array */
+```
+
+`vsnprintf` NUL-terminates only when the size passed leaves room. A message of exactly 200 bytes fills the
+array. Changed to `sizeof(line) - 1` plus an explicit `line[sizeof(line) - 1] = 0`, so `strlen` is always
+inside the buffer.
+
+**Not real, checked and left alone.** `ustack`'s line builder looked like the same class of bug: it adds
+frames with `snprintf(line + used, sizeof(line) - used, ...)`, and `snprintf` returns the length it *wanted*
+rather than what it wrote, so `used` could exceed the array and the subtraction would underflow.
+
+Tested instead of assuming:
+
+```
+$ cat > snt.c <<'EOF'
+char b[20]; used = snprintf(b, sizeof b, "AAAAAAAAAAAAAAAAAAAA");   /* exactly 20 */
+EOF
+$ ./snt
+first: used=20 sizeof=20 guard_says_continue=0
+```
+
+`snprintf` returns **20**, not more, when the output exactly fits the size given. The loop guard
+`used < sizeof(line)` therefore stops the loop before any subtraction is computed, in both cases: if the
+first write truncates the guard fails immediately; if a later one truncates the guard fails on the next
+test. **The underflow cannot be reached.** Left unchanged.
+
+**Why this belongs in the record:** the change was described, justified and written — and it would have
+added a branch to the one function whose output matters most, to fix a bug that a ten-line test says is not
+there. Catching it cost one compile and one run.
