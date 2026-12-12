@@ -3619,3 +3619,52 @@ pass the variable through the exec parameters dyld prefers, or make `exec_inject
 `KernelArgs` looks.
 
 **The goal is not met.**
+
+### 15.135 The probe library loads in SpringBoard and its environ carries the variable
+
+Named `libredwood-probe.dylib` for **SpringBoard** as well as backboardd, and added `PROBE3`: the
+library reads its own live `environ` for `DYLD_INSERT_LIBRARIES=`. Read with `od`:
+
+```
+PROBE1:SpringBoard
+PROBE3yes:SpringBoard
+```
+
+So in SpringBoard the probe library's constructor runs **and** its `environ` contains the variable the
+kernel added. In backboardd neither `PROBE1` nor `PROBE3` appears.
+
+That is the cleanest statement of the problem this document has: **the same kernel code puts the same
+variable into two processes, one uses it and one does not.**
+
+### 15.136 It is not the environment array, and that leaves `Security`
+
+15.133 predicted that `Process::envp` would be empty for backboardd. The `PROBE3yes` result does not
+prove it either way for backboardd — the probe cannot run there to look. What it does prove is that the
+*mechanism* dyld uses works, and that the array is populated in the process where insertion succeeds.
+
+The loop in `PathOverrides`' constructor is unconditional (15.133), so with a non-empty array the
+variable reaches `addEnvVar`, which sets `[PathOverrides+140]`. The only remaining place a decision can
+be made is the `Security` struct (`ProcessConfig::Security`, `0x1760c`) — nine booleans, one of which the
+`addEnvVar` callers consult.
+
+`Security` is constructed from **`Process`**, i.e. from the exec parameters, and `posix_spawn` fills
+those differently from `execve`. That is now the single hypothesis consistent with every measurement:
+
+| measurement | consistent |
+|---|---|
+| kernel writes the right variable into both processes | 15.119 |
+| SpringBoard's library loads and sees it in `environ` | **15.135** |
+| backboardd's library never loads | 15.123 |
+| dyld's env loop has no gate | 15.133 |
+| `Security` comes from exec parameters, which differ for posix_spawn | code |
+
+### 15.137 What the next session should do
+
+Read `ProcessConfig::Security` (`0x1760c`) **fully** and name each of its nine booleans by the test that
+sets it, then find which one `addEnvVar`'s callers read. With that named, the comparison between
+backboardd and SpringBoard is a property of the exec, not a guess — and if it is `restricted` or a
+platform-signing bit, the kernel already has the hook to clear it (`redwood_inject_allows_dyld`, added in
+15.113, which clears `CS_RESTRICT`).
+
+**The goal is not met.** SpringBoard runs and is injectable; the display driver runs; backboardd is the
+one process that is never given its library, and the reason is now one field of one struct.
