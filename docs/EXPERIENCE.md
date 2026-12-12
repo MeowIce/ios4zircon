@@ -10440,3 +10440,56 @@ obvious candidates are the machine-dependent thread start path (`machine_thread_
 there is no other thread.** The lock's holder is either SpringBoard itself (a re-entrant acquisition that a
 plain `os_unfair_lock` does not allow) or a thread that has already exited with the lock held. **Both are what
 one thread with a lock must produce.**
+
+### 15.373 `bsdthread_create` succeeds and the thread is gone: the creation is not the failure
+
+Instrumented the shim that every `pthread_create` goes through (`bsd/pthread/pthread_shims.c:337`):
+
+```c
+	int r = pthread_functions->bsdthread_create(p, uap->func, uap->func_arg, uap->stack,
+	    uap->pthread, uap->flags, retval);
+	redwood_host_keep_add("THR: pid %d create -> %d\n", p->p_pid, r);
+	return r;
+```
+
+**Run 144:**
+
+```
+THR: pid 3 create -> 0
+THR: pid 7 create -> 0
+THR: pid 1 create -> 0
+THR: pid 26 create -> 0
+THR: pid 29 create -> 0
+```
+
+**Zero is success.** And in the same boot:
+
+```
+24 x "1 threads, the task suspended 0 time(s)"
+```
+
+**Not one process has two threads, and not one `bsdthread_create` failed.**
+
+**So thread creation is not being refused — the thread is created and is gone (or never visible) by the time
+`kern.redwood.ustack` looks.** That moves the question from "why is creation refused" to "where does the new
+thread go":
+
+1. it is created and **exits immediately** (its start routine returns or faults), or
+2. it is created but **never joins the task's thread queue** — `task_threads` would then not see it, and
+   `redwood_task_ustacks` iterates exactly that queue (`queue_iterate(&task->threads, ...)`,
+   `osfmk/kern/bsd_kern.c:1539`), or
+3. **it is created and blocked before it is counted**, and the dump's `total` is counting only the same one.
+
+**Which of the three is answerable from the kernel without a boot:** `thread_create` links the new thread into
+`task->threads` under `task_lock`, so (2) would be a port defect in `machine_thread_create`/`thread_start`.
+(1) would leave a `thread_terminate` behind. **`(3)` is testable right now**: the ustack dump prints
+`ustack: %u threads` from `total`, incremented per queue entry — **if `total` is 1 while the process has two
+live threads, the dump is wrong, not the kernel.**
+
+**Also worth noting from the same run:** one `create -> 2`. `2` is `EINVAL`... actually `bsdthread_create`
+returns `errno` values, and 2 is `ENOENT`. **One process's creation did fail**, and it is the only one that
+did — pid 12.
+
+**The next measurement is cheap and decisive:** after a successful `bsdthread_create`, read
+`task->threads` count immediately in the same call and print it. If it is 1, the thread never joined; if it is
+2, the thread joined and later left — and the two have different fixes.
