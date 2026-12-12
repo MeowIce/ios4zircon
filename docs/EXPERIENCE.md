@@ -10813,3 +10813,49 @@ injection code: `inject.conf` is unchanged and the same lines are in the console
 
 **So the remaining question is exactly one: which syscall.** 15.377 named the next step — read the commpage
 syscall table entry that `blr x8` lands on — and it has not been done yet.
+
+### 15.382 The counters cannot be trusted, and this section says so instead of drawing from them
+
+Run 148's marker counts:
+
+| marker | count |
+|---|---|
+| `M0:` (any) | 66 |
+| `namei` | 18 |
+| `authori` | 18 |
+| `open ok` | 15 |
+| `HDR:` (any) | 68 |
+| `HDR: size` | 47 |
+| `HDR: read` | 17 |
+| `read ok` | 16 |
+| `read err` | **0** |
+| `PASS:` | 181 |
+| `ACT2:` | 42 |
+| `SPAWN: activate` | 12 |
+| `SPAWN: activated` | 10 |
+
+**Every ratio here is impossible as a description of one code path:**
+
+- `HDR: 68` but `HDR: size` 47 and `HDR: read` 17 — **the same three lines should appear once each per spawn**,
+  and they appear 68, 47 and 17 times;
+- `read err` is **0** while `read: 17` and `read ok: 16` — one read neither succeeded nor failed, which cannot
+  happen in that code;
+- `ACT2: 42` against `SPAWN: activate 12` — the exit marker fires **3.5 times per entry**;
+- `PASS: 181` over 12 entries — plausible only with re-entry, which 15.370 established.
+
+**So pmsg is lossy in both directions: it drops characters (mangling) and, because `redwood_host_keep_add`
+truncates the ring, it keeps different subsets of the same line across runs.** A count from it is not a
+measurement of the kernel.
+
+**This is why 15.370 recorded "counting cannot isolate this" and why 15.373–15.374's conclusions had to be
+re-derived from a value printed in one line rather than counted.** The counts have been silently steering this
+session for six runs.
+
+**What *is* a measurement:** a value printed once in a line that either appears or does not (`create -> 0
+threads now 2`), and the stack (`sc`, frames). **Both have given consistent answers. Counts have not.**
+
+**Next step, and it does not depend on counts:** the `read err 0` line above is the useful one, and it is
+useful *because* it cannot be true. `HDR: read ok` prints `resid` and the magic — if a call reaches the read
+and neither the ok nor the err line follows, that call **blocked in `vn_rdwr`**, and it is the same
+`TH_WAIT|TH_UNINT` shape as everything else. **One line per call, keyed by a sequence number rather than a pid,
+and printed to the console (which is not truncated) rather than to `host_keep`, would settle it.**
