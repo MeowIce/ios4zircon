@@ -3370,3 +3370,53 @@ refuses this one library for a reason of its own".
 
 **The goal is not met.** SpringBoard runs; the display driver runs; the kernel hands backboardd exactly
 the right environment; the library is present and reachable; and dyld does not load it.
+
+### 15.123 The decisive experiment: neither library loads, so dyld refuses all insertions here
+
+Added a library whose **only** job is to say it loaded (`src/inject_probe.c`,
+`libredwood-probe.dylib`, 66,072 B in the image), and named it **alongside** the window-server library
+for the same process, as its own group:
+
+```
+/redwood/lib/libredwood-probe.dylib backboardd
+/redwood/lib/libredwood.dylib backboardd containermanagerd …
+```
+
+Booted. In the same run:
+
+| looked for | count |
+|---|---|
+| `PROBE1` (the probe library's constructor) | **0** |
+| `diag0` (the window-server library's constructor) | **0** |
+| `ADD0:backboardd` (kernel inserted the variable) | **present** |
+| `SpringBoard` | 16 |
+
+**Neither library loads.** So it is not "dyld refuses this one library" — dyld ignores the insertion for
+this process altogether, while the kernel demonstrably puts exactly the right variable in its
+environment.
+
+That is the answer, and it is now over-determined by two independent experiments (the real library and a
+trivial one) plus the whole kernel-side chain of 15.119.
+
+### 15.124 What the answer means, and the two ways forward
+
+`backboardd` is refused injection while `SpringBoard` accepts it. Both are launchd jobs; both get the
+variable from the same kernel code. The difference must be in **how each is started**, and the only
+structural difference known is that backboardd's plist carries `POSIXSpawnType_` and SpringBoard's does
+not — a `posix_spawn` versus an `execve`.
+
+That points at a real possibility this port has never checked: with `posix_spawn`, the kernel builds the
+environment **in the spawning task**, and dyld's own view of "was this variable given by the kernel or by
+the caller" may differ. Two ways forward, both small:
+
+1. **Remove `POSIXSpawnType_` from backboardd's plist** and let launchd use `execve` like SpringBoard.
+   If injection then works, the diagnosis is complete and the workaround is one key in one plist — and
+   it costs nothing to try.
+2. Instrument dyld itself, which means reading the cache-resident dyld's
+   `ProcessConfig`/`loadDyldCache` entry for the insertion path — more work, but it names the mechanism
+   rather than the symptom.
+
+Option 1 is a one-line experiment with a clear signal, and it is what the next boot should do.
+
+**The goal is not met.** SpringBoard runs, the display driver runs with three presenter threads at
+1220x2715 depth 32, and the library that would draw into it is refused by dyld for that one process.
