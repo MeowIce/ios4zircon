@@ -6106,3 +6106,31 @@ Read, in this order, before changing anything:
    (15.214).
 3. Prefer kernel-written markers (`check_np`, `ADD0`, `REDWOOD ABORT`, `ustack of`) and `host_keep` over
    anything launchd prints.
+
+### 15.246 `publishRefresh`'s own logic re-read, so nothing is left unexamined in it
+
+Last unexamined path in the change made at 15.225. Read its whole chain rather than assuming:
+
+- `setNumber(dict, key, value)` (`MiniIOMobileFramebuffer.cpp:438`) builds `OSNumber::withNumber(value, 32)`
+  and sets it only when the number was made; a failure leaves the key absent but cannot corrupt the
+  dictionary. Identical to the reference's helper.
+- `refreshHz()` (`:263`) returns `gRefreshHz` only in `[1, 240]`, else `kFBRefreshHz` (60), so `told >= 1`
+  and the division is safe.
+- `gRefreshHz` is a `TUNABLE` declared at `:217` with default `kFBRefreshHz`; `publishRefresh` is called
+  from `publishModes`, which is called from `start()`, which runs after the tunables are read. So the value
+  is the boot-arg's or 60 — never uninitialised.
+- `nanoseconds_to_absolutetime(NSEC_PER_SEC / told, &ticks)` with `told >= 1` — no division by zero there
+  either, and at 60 Hz it gives 16,666,667.
+
+**Nothing in `publishRefresh` is left unexamined.** It cannot divide by zero, cannot store a truncated
+number at the rates the panel can run, and cannot leave CoreAnimation without the property.
+
+### 15.247 No further change can be justified without a measurement
+
+Everything in the kernel, the loader and the image has now been checked against the working reference and
+against its own logic. The remaining question — where a running backboardd stops — is exactly what the
+instruments answer, and they are all built and verified in `.work/fb-boot_a.img`.
+
+Writing more code now would be guessing at an answer that one boot would give for free, which is the mistake
+this session made three times (15.214). The responsible thing is to stop changing code and wait for the
+phone.
