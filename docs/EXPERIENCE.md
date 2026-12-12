@@ -5811,3 +5811,50 @@ for: **what does a running backboardd do before it calls `IOServiceOpen`**, or, 
 move, what it does next.
 
 **The goal is not met**, and no further code can be written blind. The phone is off the USB bus.
+
+### 15.233 The swap ABI matches too, byte for byte
+
+Last comparison available without the phone — the swap record's layout, which is what a frame actually
+goes through:
+
+```
+#define SWAP_SIZE               0x46c
+#define SWAP_SURFACE(layer)     (0x54 + 4 * (layer))
+#define SWAP_ENABLED(layer)     (0xa4 + 4 * (layer))
+#define SWAP_DEST(layer)        (0xc4 + 16 * (layer))
+#define SWAP_LAYERS_SET         0x104
+#define SWAP_LAYERS_CLEARED     0x108
+```
+
+**identical in both**, plus `SWAP_SOURCE(layer)` at `0x64 + 16 * (layer)` and `SWAP_ID` at `0x50` in the
+reference. Every offset is the same, so a swap built by CoreAnimation is decoded the same way here as
+there.
+
+### 15.234 `ustacks` now watches backboardd, which is the process that has to explain itself
+
+The boot arguments had `ustacks=usermanagerd` from an earlier question. Switched to **`ustacks=backboardd`**
+with `ustacks_at=20`: from 20 seconds after boot, and periodically after that, the kernel prints **pc, lr
+and the return addresses up the stack for every thread of every process called backboardd**.
+
+Its own header says what that is for:
+
+> Shows what a daemon that "does nothing" waits for.
+
+That is exactly the open question (15.232). Verified in the built loader:
+`grep -o "ustacks=[a-z]* ustacks_at=[0-9]*" .work/fb/mtkloader.c` -> `ustacks=backboardd ustacks_at=20`.
+
+Note the timing constraint found in 15.182/15.206: runs end at iOS-time ~36 s because the system goes idle,
+so a sample at 20 s lands **inside** the window — which is why 20 was chosen over the 45 s used earlier
+(45 never fired).
+
+### 15.235 What one boot now answers, in four lines
+
+| line to look for | what it settles |
+|---|---|
+| `IOMFBDisplayRefresh: 60 Hz, interval ...` | the missing property is now published (15.225) |
+| `ustacks ... backboardd ... pc .../lr ...` | **where backboardd is blocked**, the thing no other instrument shows |
+| `FBDISPLAY: CreateDisplayList -> N` | the framework's own display count |
+| `kern.fb_client_tries` / `TRY:<proc>:<type>` | whether backboardd ever asked for the display |
+
+**The goal is not met.** Every comparison that can be made without the phone has now been made and is
+clean; the phone is off the USB bus and needs a power hold.
