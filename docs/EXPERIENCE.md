@@ -4211,3 +4211,41 @@ either (`diag` still shows only `ADD0:backboardd`).
 `SYSCTL_STRING` with a fixed 256-byte buffer is the likely reason a user-space write does not take
 (`sysctlbyname` set on a `SYSCTL_STRING` is not the same as `SYSCTL_STRING`'s own `sysctl_handle_string`
 path). A dedicated `SYSCTL_INT` per verdict would be more reliable than a shared scratch string.
+
+### 15.162 The missing piece was the device-tree node, and the framework now sees the display
+
+ios-sweet's `NOTES.md` (the Redmi Note 10 Pro port, SM7150 — the same problem on a different SoC) gave
+the answer in one line of its own history:
+
+> **Patch 0046**: ... mkadt: `/arm-io/disp0 {device_type display-subsystem, compatible sweet,display,
+> canvas-width 1080, canvas-height 2400}`.
+> ... **IOMFB display matching confirmed** ... Display count = `/arm-io` children whose `device_type`
+> starts with "display-subsystem" (count 0 -> `CreateDisplayList` returns NULL; more nodes than services
+> -> 30 s wait).
+
+**This port's loader built `/arm-io` with `gic` and `uart0` and no display node at all** (`device/zircon/
+mtkloader/mtkloader.c`, the `dt_begin(&w, "arm-io")` block). The kernel published one at runtime from
+`publishDisplayNode()`, but the framework counts the **device tree**, so the count was 0 and
+`CreateDisplayList` answered NULL — which is `opens 0` exactly, not a dyld problem at all.
+
+Three changes, each measured:
+
+1. **`disp0` added to the device tree the loader builds** — `device_type display-subsystem`,
+   `compatible redwood,framebuffer`, `canvas-width 1125`, `canvas-height 2436`. Loader went 75,520 ->
+   75,736 bytes. Boot after it: `=== init: process` went **2 -> 4**.
+2. **`external` = false and `canvas-width`/`canvas-height` on the service** (ios-sweet: `iomfb_match_callback`
+   reads only `dfr`/`AppleTV`/`external`, and a display is the internal main one only when all three are
+   absent or false; canvas is 4-byte data off the service).
+3. **`publishDisplayNode()` made idempotent** — with the DT node present it would have published a
+   second one, and the framework would then count 2 displays, wait 30 s for a second service and find
+   none. Measured: `MiniIOFB: disp0 already in the device tree`, once node, no stall.
+
+**And the framework now sees it:**
+
+```
+IOMobileFramebuffer: display 1125x2436 on a panel of 1220x2715 (4992 bytes per row)
+```
+
+That line never appeared before this turn. `opens 0` has not turned over yet, so the next link is between
+"the display is described" and "the user client is opened" — which is where backboardd stops, and the
+first thing to check is whether that message came from our driver or from Apple's framework.

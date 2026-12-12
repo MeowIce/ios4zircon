@@ -1051,6 +1051,20 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
 	dt_prop_u32(&w, "boot-console", 1);
 	dt_end(&w);
 
+	/*
+	 * The display node IOMobileFramebuffer.framework counts. It counts the /arm-io children
+	 * whose device_type is "display-subsystem" and waits for that many IOMobileFramebuffer
+	 * services; with no node the count is 0, CreateDisplayList answers NULL, and the window
+	 * server never opens the framebuffer at all (opens 0). ios-sweet's ADT carries exactly
+	 * these three properties (its NOTES.md, patch 0046).
+	 */
+	dt_begin(&w, "disp0");
+	dt_prop_str(&w, "device_type", "display-subsystem");
+	dt_prop_str(&w, "compatible", "redwood,framebuffer");
+	dt_prop_u32(&w, "canvas-width", 1125);
+	dt_prop_u32(&w, "canvas-height", 2436);
+	dt_end(&w);
+
 	dt_end(&w);
 	dt_end(&w);
 	return (uint32_t)(w.cur - w.base);
