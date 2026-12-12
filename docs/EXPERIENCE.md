@@ -4018,3 +4018,35 @@ removal — one directory at a time, booting each time — not by removing 63 MB
 
 **The goal is not met**, and this turn moved backwards: the device went from running SpringBoard to not
 reaching userland, because an image that did not fit its slot was written to it.
+
+### 15.151 The trims break the XNU boot, proven twice: never trim this volume
+
+Two independent, bisected attempts at making `system.apfs` fit the 5,054,513,152-byte slot, each
+removing **real content** and each booted and measured:
+
+| trims | image | fits | XNU reaches userland |
+|---|---|---|---|
+| none | 1,234,529 blocks | no (17 over) | — |
+| `System/DriverKit` | 1,234,016 blocks | no (4 over) | — |
+| `System/DriverKit` + `usr/share/langid` | **1,233,161 blocks** | **yes** | **no** |
+| `System/DriverKit` + `usr/share/tokenizer` (15.144) | 1,229,417 blocks | yes | **no** |
+
+The last two rows are the finding: an image that **fits and still does not boot XNU**. It reaches
+`Darwin Kernel Version` and then stops before `=== init: process`.
+
+So **removing content from the iOS root volume breaks the XNU boot**, and neither `System/DriverKit`
+(7.9 MB) nor `usr/share/langid` (8.8 MB) nor `usr/share/tokenizer` (55 MB) is safe to remove — the last
+being the most surprising, since nothing on the path to `init` should read a tokenizer dictionary.
+
+This leaves the port with a hard constraint that was not understood before this turn:
+
+> the iOS 16.7.16 root volume **needs all of its content** to reach `init`, and it is already within
+> 17 APFS blocks of the slot it has.
+
+**Both trims are reverted.** The tree is back to the full volume, which builds to 1,234,529 blocks and
+therefore **cannot be written to the device**. The device keeps the truncated image it has, which does
+not boot XNU but leaves Android healthy (`boot_completed` 1, three containers `NXSB`).
+
+**The goal is not met**, and the position is worse than at 15.138: the device no longer runs SpringBoard,
+and the only way back is an image that fits, which requires either a larger slot on `xnusys` or a
+different arrangement of the volumes — not another trim.
