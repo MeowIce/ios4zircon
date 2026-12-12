@@ -9891,3 +9891,37 @@ blocking `posix_spawn` record and backboardd's own.
 **Not changed yet, and the reason is in 15.339:** the port's runs are non-deterministic and a single boot
 proves little. But this one has a control — the same run carries `sc 0` (a thread blocked with **no** syscall)
 and `sc 410`, so the comparison is inside one boot.
+
+### 15.360 The injection test: removing `libredwood.dylib` changed the stack and did not fix the block
+
+Run 133 was built with backboardd's rule reduced to the probe only:
+
+```
+/redwood/lib/libredwood-probe.dylib backboardd SpringBoard
+/redwood/lib/libredwood.dylib containermanagerd containermanagerd_system com.apple.WebKit.GPU
+```
+
+**Result: `sc 244` is still there, ten times, and the frames changed.**
+
+| run | blocking frames |
+|---|---|
+| 132 (both libraries) | `1c2615528 1c2615f54 18dc57f38 100805b1c 100905324 **1a4624344**` |
+| 133 (probe only) | `1c2615538 1c2615f54 38dc57f38 100975b9c 100975…` and `100b1db9c 100b1…` |
+
+**`1a4624344` — the frame I identified as ours — is gone**, and new frames appear in its place. So the
+removal did take effect and it did change the call chain.
+
+**But `posix_spawn` still blocks.** So `libredwood.dylib`'s interposition is **one of the frames on the
+path, not the thing that blocks.** The block is deeper, and it moved rather than went away.
+
+**This is a clean negative result and it is worth recording as one:** the leading hypothesis of 15.359 is
+**refuted**. Our library is involved in the path (its frame was in the chain) but removing it does not
+release the block.
+
+**What the frames now say, and it is the useful part:** `1c2615528`/`1c2615538` and `1c2615f54` are
+**unchanged across both runs**. Those are the frames closest to the syscall and they are constant. So the
+block is at or just below `1c2615f54`, in subcache `.19` at `fileoff 0x5f6d528` / `0x5f6df54`, which is
+**not** our library — it is a system image.
+
+**So the suspect moves from our code to the system's `posix_spawn` implementation**, and the two frames to
+read are `0x1c2615528` and `0x1c2615f54` in `dyld_shared_cache_arm64.19`.
