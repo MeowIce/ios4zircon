@@ -7896,3 +7896,40 @@ than adding to it. What remains is the binary's own behaviour once running — w
 
 **One useful by-product:** `OS_ACTIVITY_DT_MODE=YES` is already in the environment, so os_log output from
 backboardd is not being filtered for being a daemon. If it says anything, it says it to the console.
+
+
+### 15.307 `host_keep` carried 32 bytes, and that is the correct number for what was writing
+
+`host_keep: 32 bytes into pmsg, 0 lines dropped` had been read as "the channel works". It does — but
+**32 bytes is exactly one line**, and that line is the kernel's own `ADD0:backboardd` injection marker.
+
+**The reason is a channel mix-up, not a failure:** the injected library never writes to `host_keep` at
+all. `redwood_diag()` (`inject.c:73`) writes to **`kern.fb_diag`**, a separate 256-byte kernel string:
+
+```c
+	if (sysctlbyname("kern.fb_diag", buf, &len, NULL, 0) != 0) {
+		return;
+	}
+	if (strlen(buf) + strlen(tag) + 2 < sizeof(buf)) {
+		strcat(buf, tag);
+		sysctlbyname("kern.fb_diag", NULL, NULL, buf, strlen(buf) + 1);
+	}
+```
+
+**And nothing ever sent `fb_diag` to the host.** So the library could have run perfectly in every run so
+far and left no trace anywhere, which is the same gap 15.282 found from the other end.
+
+**Two things fixed, both in the watcher that survives the handover:**
+
+1. `fb_diag` is now read and recorded as `FBDIAG: <string>`, so whatever the library managed to append
+   reaches `host_keep` and therefore the host.
+2. **It samples on every change, not once.** The first version only dumped at the 60 s mark, which can
+   miss the moment: the library appends as it goes (`diag0`, then the program name), and backboardd starts
+   *after* the handover the watcher outlives. Keyed on the string, like the counter watcher above is keyed
+   on the numbers.
+
+Built; `strings obj/init | grep -c FBDIAG` = 1; image rebuilt.
+
+**What this makes answerable:** `diag0;backboardd;` in the host log would prove the injected library runs
+inside the daemon. Its absence, with the channel now proven live in both directions (15.267), would be a
+real negative rather than an unmeasured one.
