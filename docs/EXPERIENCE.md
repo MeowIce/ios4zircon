@@ -3577,3 +3577,45 @@ locatable question about a struct field**, not a mystery:
 That is one more session of work on a well-defined target, not an open-ended search.
 
 **The goal is not met.**
+
+### 15.133 The env loop is unconditional — so the array dyld reads must be empty
+
+Read the `PathOverrides` constructor's loop, and it has no `DYLD_*` gate at all:
+
+```asm
+1877c  ldr  x8, [x23, #104]      ; Process's envp array
+18780  ldr  x4, [x8]            ; envp[0]
+18784  cbz  x4, 0x187b0         ; <-- EMPTY: skip the whole loop
+18788  add  x25, x8, #8
+1878c  ...
+187a4  bl   PathOverrides::addEnvVar(…)   ; once per string, unconditionally
+187a8  ldr  x4, [x25], #8
+187ac  cbnz x4, 0x1878c
+```
+
+So dyld does **not** filter anything before handling `DYLD_INSERT_LIBRARIES`. It walks `Process::envp`
+and hands every entry to `addEnvVar`. The only way for the variable to be ignored is for
+**`Process::envp` not to contain it** — and `Process` is filled from `KernelArgs`
+(`ProcessConfig::Process(const KernelArgs *)`, `0x16e28`).
+
+That reframes the question in a way the existing instrument can answer exactly: the kernel proves the
+string reaches `imgp`'s environment (15.119), and dyld proves it does not act on it, so **the array dyld
+reads and the array the kernel wrote are not the same** for a `posix_spawn`ed process.
+
+`KernelArgs` carries the exec parameters (`apple`/`exec` values) and dyld falls back to `envp` only when
+they are absent. SpringBoard, exec'd rather than posix_spawned, takes the other path and gets the
+environment as `envp`.
+
+### 15.134 The next check, named exactly
+
+Print, from a library loaded in **SpringBoard** (where insertion works), the value of
+`Process::envp` and whether it contains the variable — and the same for a `posix_spawn`ed daemon that
+*does* get its library, if one exists. `Process` is at `ProcessConfig+8` and its `envp` at offset 104
+(`ldr x8, [x23, #104]`), so this is a pointer read and a string scan from inside the library — no kernel
+change, one boot.
+
+If that confirms it, the fix is on the kernel side after all and is small: for a `posix_spawn`, also
+pass the variable through the exec parameters dyld prefers, or make `exec_inject_env` write it where
+`KernelArgs` looks.
+
+**The goal is not met.**
