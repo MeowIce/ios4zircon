@@ -8004,3 +8004,38 @@ names the C loop collects: ['backboardd', 'SpringBoard', 'backboardd', 'containe
 | **what the library then did** | **`FBDIAG:`, unmeasured until the next boot** |
 
 **Every step before the last is proven. The last one is the only one left, and it is one boot away.**
+
+
+### 15.310 IOSurface works; whether backboardd opened it is unmeasured, and that distinction matters
+
+`MiniIOSurface` is functional — `surf_test` proved it in run 113:
+
+```
+MiniIOSurface: surf_test[25] created surface 1: 64x48 'BGRA', 216 bytes per row, 0 planes, 16384 bytes
+surf_test: surface 1: 64x48, 256 bytes per row, 16384 bytes, base 0x10050c00
+```
+
+`IOCoreSurfaceRoot` is registered (`MiniIOSurface.cpp:858`), and backboardd imports 14 IOSurface symbols
+including `_IOSurfaceCreate`.
+
+**Grep run 113 for backboardd-related IOSurface activity: nothing.** The tempting conclusion is "backboardd
+never reached IOSurface either, so it stalls before the graphics stack entirely".
+
+**That conclusion is not justified, and is not recorded as one.** `MiniIOSurface` has **no instrumentation
+on open at all** — grep for `redwood_keep`/`printf` near `newUserClient` finds nothing. So an
+`IOServiceOpen` of `IOCoreSurfaceRoot` by backboardd would leave **no trace**, exactly as
+`kern.fb_diag`'s writes did before 15.307.
+
+**This is the fourth time this session that "absent from the log" was about to become "absent from the
+system"** (15.214, 15.282, 15.307, and here). The pattern is consistent enough to name: on this port, an
+absence means nothing until the thing that would have recorded it is shown to be capable of recording.
+
+**What would close it:** the same treatment `fb_client_tries` gives IOMobileFramebuffer — a counter in
+`IOSurfaceRootUserClient::initWithTask` recording the opener's name, readable as a sysctl and logged by
+the watcher. Not written this turn, because the run that would read it is the same run that reads
+`FBDIAG:` and `ustack`, and adding an unmeasured instrument now changes two variables at once.
+
+**Written down instead**, so that if `FBDIAG:` shows the library running and `ustack` shows backboardd
+inside the graphics startup, the next step is already specified rather than rediscovered.
+
+**Ruled out this turn:** that IOSurface itself is broken. It is not; it serves a full create/read cycle.
