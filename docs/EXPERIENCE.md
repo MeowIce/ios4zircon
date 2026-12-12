@@ -8765,3 +8765,39 @@ persona` on every user service in an earlier attempt.
 
 **Run 123's log should say whether a persona error appears for this job.** That is the next grep, not
 another boot.
+
+### 15.329 A marker I misread for eight sections: `check_np` does not mean "exec completed"
+
+`shared_region_check_np` is documented in `vm_unix.c:2037`:
+
+> "the shared region is already set up and ready to use ... **If the shared region is empty**, dyld will
+> then attempt to map the shared cache file"
+
+**It is called when a process has no shared region yet — not when it finishes exec.** A process that
+inherits or already has one never calls it. Which means:
+
+| claim made from `check_np` | actual meaning |
+|---|---|
+| "backboardd never started" (15.322-15.327) | only that no *fresh* shared region was set up under that name |
+| "SpringBoard completed its exec" (15.318) | it may not have called `check_np` at all |
+| "1 of 4 runs starts backboardd" (15.326) | a marker that fires on a code path, not on success |
+
+**And the contradiction that exposed it:** SpringBoard has **zero** `check_np [*(SpringBoard)]` lines in run
+123, yet `PROBE1:SpringBoard` proves its injected library's constructor ran — so it certainly exec'd. A
+marker that is absent for a process known to have run cannot be a completion signal.
+
+**What this invalidates:** every cross-run table in 15.322–15.327 that counted `check_np` occurrences. The
+"domain race" of 15.327 was built on those counts and is **not established**.
+
+**What survives, because it does not depend on `check_np`:**
+
+- `PROBE1:SpringBoard` and `PROBE3yes:SpringBoard` — SpringBoard's library loads;
+- `PROBE1:backboardd` absent in every run — backboardd's does not;
+- `FBDIAG: ENVV:...` in run 120 — the kernel built the variable for backboardd at least once;
+- `ustacks: no process called backboardd` in run 123 — no such process at 12 s **in that run**;
+- the `persona_find_by_type() ... No such process` warnings — real, and they name a failing call;
+- `usermanagerd` stuck at `service state: spawning` after `SOURCE_ATTACH` — real.
+
+**What to trust from here:** `PROBE1`/`PROBE3` (written by the library itself), `FBDIAG` (written by the
+kernel), `ustack` (written by the kernel about a named pid), and launchd's `service state` transitions.
+**Not** `check_np`.
