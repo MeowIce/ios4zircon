@@ -13989,3 +13989,38 @@ buffer being the comma-list.**
 **Not claimed: that this is why 15.465's `wq` reading differs.** Claimed: **the kernel sweep's name comparison is
 over-long, so a single-name `ustacks=` matches by accident at best, and the record's sweeps of `usermanagerd`,
 `backboardd` and `chronod` were never all three.**
+
+### 15.469 FIXED: `strlen`, and SpringBoard is swept repeatedly — 1.3% of a core confirmed at 190 s
+
+15.468 found `strncmp(..., sizeof(ustacks_name))` compares 32 bytes against a 17-byte field. **Changed to
+`strlen(ustacks_name)` and run 208 sweeps SpringBoard repeatedly:**
+
+```
+ustack of 12 (SpringBoard)   x2, ~200 s apart
+  cpu 33+9454   (= 42.454 s)
+  cpu 35+9874   (= 44.874 s)
+```
+
+**2.420 s of CPU across ~190 s of wall = 1.3% of one core** — **the same figure 15.452 measured over 108 s.** The
+number is now confirmed at two timescales, on an instrument that is finally known to work.
+
+**And the fix is verified as a fix, not as a coincidence:** before it, `ustacks=SpringBoard` swept **`init`**; after
+it, the same boot argument sweeps **SpringBoard**. One `sizeof` → `strlen`.
+
+**What that also repairs in the record:** 15.468 noted the old value `usermanagerd,backboardd,chronod` only ever swept
+the first name. **Every sweep in this document before 15.469 came from a comparison that matched by accident**, so the
+`ustack of N` lines for `backboardd` and `chronod` were **not** produced by the kernel `thread_call` — they came from
+`init.c`'s pid walk (2..47), which uses the sysctl directly and never had this bug.
+
+**So the two sweep paths are now distinguished in the record for the first time:**
+
+| path | mechanism | affected by the `strncmp` bug |
+|---|---|---|
+| `init.c` pid walk (2..47) at `i == 48/480/2400` | userspace sysctl | **no** |
+| kernel `thread_call` every `ustacks_ms` | `ustacks_fire` name match | **yes — fixed here** |
+
+**And `init.c`'s watcher dies after `i == 48` (15.467), so from now on the kernel path is the only one that runs past
+12 s.** That is the state the next measurement should be built on.
+
+**Not claimed: what SpringBoard waits on.** Claimed: **the sweep is fixed, SpringBoard is swept every 40 s, and 1.3% of
+a core is confirmed over 190 s.**
