@@ -11596,3 +11596,44 @@ this directly**, and that instrument is already in the kernel.
 
 **Not done.** Recorded because it turns "the main queue does not drain" into "SpringBoard has one thread", which
 is a fact about the process rather than about a queue.
+
+### 15.403 SpringBoard creates its threads (queue 3) and the dump later shows 1
+
+The instrument 15.402 asked for was already running. Run 164's pmsg:
+
+```
+THR: pid 12 create -> 0 threads now 3      <- the create succeeded and the queue grew
+...
+ustack of 12 (SpringBoard):
+ustack: 1 threads, the task suspended 0 time(s)
+```
+
+**pid 12 is SpringBoard** in this run (its `ustack of 12 (SpringBoard)` line appears immediately before the THR
+line in the same buffer). **So `bsdthread_create` succeeds, the task's thread queue reaches 3, and by the time
+the ustack dump runs there is one thread again.**
+
+**So the threads are created and then they go away.** That is a different failure from "cannot create", and it
+matches what a queue worker does when its work item returns immediately or faults: libdispatch creates the
+worker, the worker finds nothing to do, and exits.
+
+**And it is consistent with everything measured:**
+
+| measurement | reading |
+|---|---|
+| `create -> 0 threads now 3` | creation works, queue grows |
+| `1 threads` at dump time | the extra threads exited |
+| main queue never drains (15.400) | the worker that would drain it exited |
+| `sb hang` never printed (15.401) | the watcher thread exited the same way |
+| CPU accumulates (15.391) | the main thread keeps running |
+
+**So the shape is: worker threads are born, do not take the work, and exit.** On this port that is what a
+libdispatch worker does when **the queue it was made for never becomes runnable** — which folds back into "the
+main queue is not drained" *without* requiring the threads to be missing.
+
+**The next measurement is one counter, and it needs no new instrument:** print `create`'s result **and** the
+thread's exit, both already counted (`THR:` for entry, and `redwood_task_thread_count` for the queue). **A run
+that prints the queue length twice, a second apart, for pid 12 says whether the count falls from 3 to 1 and how
+fast.**
+
+**Stated plainly: this session has now measured that SpringBoard creates threads, has one at dump time, and never
+drains its main queue. It has not measured why the created threads exit, and that is the next question.**
