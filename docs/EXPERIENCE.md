@@ -4436,3 +4436,50 @@ that matters here:
 **Without one of these, every further change is a guess at what backboardd is unhappy about.** The
 cheapest of the three to build here is the `/dev/null` tee: it is a VOP_WRITE hook and a boot-arg, and it
 makes a daemon's `NSLog`/`fprintf(stderr)` visible.
+
+### 15.171 Corrected: backboardd execs and runs; it is SpringBoard that gives up
+
+15.169 said the ring "hides the rest". It does not — the ring is complete, `=== end of XNU log ===`
+comes right after `host_keep: 32 bytes into pmsg, 0 lines dropped`. The lines were there and were misread
+because the UART mangles them. Read by the `check_np` markers, which are unambiguous:
+
+```
+check_np [1(launchd.ios)]        check_np [12(usermanagerd)]
+check_np [7(`ackboard$)]         <- backboardd, mangled, but it is there
+check_np [8(containermanager)]   check_np [13(nullxpc)]
+check_np [16(fseventsd)]         check_np [17(logd)]
+check_np [21(xpcproxy)]          check_np [21(logd_helpe2)]
+check_np [22(cfprefsd)]          check_np [23(chronod)]   check_np [25(surB_test)]
+```
+
+and launchd's own verdict on the process it spawned:
+
+```
+(user/501/com.apple.backboardd [7]) <Notice>: service state: running
+```
+
+So: **backboardd execs, launchd reports it running, and it opens nothing.** `ADD0:backboardd` nine times
+means nine execs, so it is restarting; `SpringBoard [4] crashed 1 times` / `[24] crashed 2 times` /
+`exited with exit ...` means SpringBoard is the one that dies, and it dies with a code rather than a signal,
+which is a clean give-up inside SpringBoard rather than a fault in it.
+
+**This is the same picture ios-sweet had at its patch 0051**: backboardd alive, SpringBoard terminating with
+an `NSException` whose reason never reaches the console. They found it with the heap-text scan; this port
+still has no equivalent.
+
+### 15.172 The `check_np` marker is the reliable channel, and the UART is not
+
+The count `ADD0:backboardd` (9) and the marker `check_np [7(...)]` both come from the kernel and both
+survive. launchd's messages do not: `21(xpcproxy)` and `21(logd_helpe2)` are two different processes shown
+with the same pid, and `` `ackboard$ `` is `backboardd` with three characters replaced. **Count whole tokens
+and prefer kernel-written markers**; treat any log line assembled by eye from the UART as unproven.
+
+### 15.173 What to build next, narrowed to one thing
+
+Not the null tee and not the persistent log — those make *output* visible, and the output that matters
+(`NSException` reasons from CF) does not go to the console at all. The one tool that answers this is
+ios-sweet's **heap text on crash**: on SIGABRT/SIGTRAP of a named process, walk the heap and print text runs
+as `STR ...`, so the exception's reason string is readable even though it was never printed.
+
+Everything else is in place: the display service matches, opens with type 0 and answers 1125x2436
+(`fbprobe`, run 106), launchd no longer panics (runs 106/107), and backboardd execs and stays running.
