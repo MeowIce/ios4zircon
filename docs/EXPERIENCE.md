@@ -6361,3 +6361,52 @@ symbolication this port does not have.
 
 **The goal is not met; the phone is off the USB bus.** This section exists so the next session knows the
 linkage was verified and does not re-check it.
+
+### 15.258 A real blind spot found: `REDWOOD ABORT` only covers aborts, not ordinary exits
+
+`REDWOOD ABORT` (15.190) hooks `abort_with_payload_internal`. But a process that ends through plain
+`exit()` never reaches that function — and the two are separate paths in this kernel:
+
+```
+exit1(p, rv, retval)                                    <- ordinary exit
+  -> exit1_internal
+    -> exit_with_reason(p, rv, ..., OS_REASON_NULL)
+
+abort_with_payload / os_fault_with_payload              <- the abort path
+  -> abort_with_payload_internal
+```
+
+**So the instrument was silent for exactly the case that matters here.** A process whose `dyld` fails to
+initialise, or a daemon that returns from `main`, exits through `exit1` and produces no `REDWOOD ABORT`
+line. The whole reason backboardd appears to "do nothing" could be an ordinary early exit, and this port
+would not have seen it.
+
+Added `REDWOOD EXIT` in `exit_with_reason` (`kern_exit.c`), gated on boot-arg `redwood_exitname`
+(default **backboardd**):
+
+```
+REDWOOD EXIT: backboardd[7] rv 0 (ordinary exit, not an abort)
+```
+
+printed to the console **and** `redwood_host_keep_add`ed, so it lands in `kern.redwood.host_keep` where
+nothing can wrap over it. Verified compiled: `strings .. | grep -c "REDWOOD EXIT"` is **2**.
+
+**Why this may be the missing measurement.** The evidence so far is consistent with backboardd exiting
+cleanly before it ever reaches `main`: `service state: running` comes from launchd marking the spawn, not
+from the process doing anything; `diag0` never appears, so `libredwood`'s constructor never ran; and
+`opens` stays 0, so no IOMobileFramebuffer call was made. An ordinary exit with `rv 0` would explain every
+one of those at once, and until now nothing would have printed it.
+
+### 15.259 Three instruments now cover every way a process can end
+
+| how it ends | instrument | where the line goes |
+|---|---|---|
+| `abort()` / `os_crash()` | `REDWOOD ABORT` (15.190) | ring + `host_keep` |
+| ordinary `exit()` / return from `main` | **`REDWOOD EXIT`** (15.258) | ring + `host_keep` |
+| killed by a signal | `userabort:` and `SpringBoard: signal N` | ring |
+| still alive and doing nothing | `ustack of <pid>` via `psgrep -stack` | `host_keep` |
+
+**Between them there is no way for backboardd to leave or stay without saying so.** That was not true
+before this section, and it is the last real gap in the instrumentation.
+
+**The goal is not met; the phone is off the USB bus.**
