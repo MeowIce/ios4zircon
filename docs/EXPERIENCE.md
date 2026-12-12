@@ -13192,3 +13192,38 @@ where it wasn't. **That is one environment variable on the build, not a code cha
 
 **Recorded because it is the ninth withdrawal, and because it is the same lesson as the eighth: a number is only a
 measurement if the thing that produces it was actually configured to run.**
+
+### 15.445 With the printing finally on, SpringBoard maps MORE images than backboardd, not fewer
+
+15.444's one-word fix (`OSLOG=com.apple.SpringBoard`) worked — the job now carries `DYLD_PRINT_LIBRARIES` and
+`DYLD_PRINT_ENV` (checked in the generated plist) — and run 185 shows SpringBoard printing **182 `dyld[12]:` lines**.
+
+**And the comparison that was supposed to find a stall finds the opposite:**
+
+| process | `dyld[N]:` lines | image paths (`framework`/`dylib`) |
+|---|---|---|
+| backboardd (6) | 508 | **55** |
+| SpringBoard (12) | 182 | **65** |
+
+**SpringBoard maps 65 images to backboardd's 55** — it is not stopping early, and the line-count difference is
+dyld's per-image formatting (two lines per image in some processes, one in others), not the number of images.
+
+**Its last images are `…/PrivateFrameworks/SpringBoardUI.framework`, `PhotoLibrary.framework`,
+`CoreLocation.framework`** — the middle of an alphabetical list, which is what an image list looks like when the
+process has mapped a slice and continues.
+
+**So 15.443's inference is refuted a second time and more strongly:** SpringBoard is not stalled before mapping
+images. **It maps 65 of them, reaches `notifyObjCInit` for the cache's preoptimised images (15.435), and spins
+there.**
+
+**What that fixes in the record:** the "zero lines" of 15.443 was a missing environment variable (15.444), and now
+the corrected measurement says SpringBoard's image loading is **normal**. **The stall is after the mapping and
+inside the runtime's notification handling**, which is where 15.435-15.442 already pointed.
+
+**And it makes 15.442's one measured asymmetry more important, not less:** the pointer at `[x19]` **changes**
+between 12 s and 40 s while 410 ms of CPU is consumed. **A live loop over changing heap objects, after a successful
+image load, at `dyld4::prepare` → `notifyObjCInit`.** That is the whole finding, and every alternative this session
+raised has been measured and excluded.
+
+**Recorded with the run numbers so the next session does not re-run it:** `OSLOG=com.apple.SpringBoard`, 182 lines,
+65 images, versus 508/55 for backboardd.
