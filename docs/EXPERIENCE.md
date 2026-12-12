@@ -9309,3 +9309,39 @@ already survives.
 
 **The goal is not met**, but the status is now: **four daemons running, `runningboardd` active, and one
 line of the loader's own report missing from the capture.**
+
+### 15.345 The loader's return report never ran: `xnu_returned()` was not called
+
+15.344 said the return reason rotated out of the console ring. **It did not — it was never written.**
+
+`kern_exec`'s side is fine: the loader has `pmsg_xnu_return()` which writes a line
+
+```
+XNU-RET r=<reason> c=<code> e=<elr> f=<far>
+```
+
+straight into pmsg, where nothing rotates. **Run 127's whole pmsg is 578 bytes and contains no `XNU-RET`**
+— it holds only the kernel's `host_keep` lines (`FBDIAG:`, `WATCH:`, `CreateDisplayList`).
+
+**So `pmsg_xnu_return()` did not run, which means `xnu_returned()` was not called**, which means the
+loader's return path (`mtkloader.c:1665`, `=== XNU returned to mtkloader: reason ...`) was never taken.
+
+**Yet the console ends with the loader's own `=== end of XNU log ===`, `host_keep: 578 bytes` and
+`starting Android`.** Those are printed by the *watcher* core, not by `xnu_returned()`:
+
+```
+mtkloader.c:3108  dbg_puts("=== end of watcher snapshot ===\n");
+mtkloader.c:1665  out("\n=== XNU returned to mtkloader: reason ");   <- never ran
+```
+
+**So the run ends on the WATCHER's path, not the return path.** The watcher takes its snapshot, saves
+`host_keep`, prints `=== end of XNU log ===`, and resets — and `xnu_returned()` never fires because the
+kernel did not hand control back, it was simply cut off at `XNU_WATCH_SECONDS`.
+
+**That resolves 15.342 as well:** the run is bounded by the **watcher (430 s? no — measure it)** rather than
+by `loader_return_after`, and the reason there is no `XNU-RET` is that the kernel never returned.
+
+**One number to check, and it is in the image:** what `XNU_WATCH_SECONDS` this build carries. If it is 430,
+the run should last 430 s; it lasts 20 s. **So neither timer explains it and the reset is earlier than both**
+— which is the actual open question, and it is now stated as a question about a *number in the image* rather
+than a theory about the userland.
