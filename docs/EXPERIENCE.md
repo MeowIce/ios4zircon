@@ -13041,3 +13041,43 @@ means the owner is gone. **One more field in the existing dump — `x19`'s conte
 
 **Not claimed: which of the two.** Claimed: **the lock is on the heap, recursive, unowned by any live thread in
 SpringBoard, and the word's value says whether it was left set.**
+
+### 15.441 `[x19]` holds a POINTER, not a lock word — 15.417's reading is withdrawn
+
+Printed the value at `[x19]` (15.440's one-field change). Run 184:
+
+```
+ustack t0 state 0x9 sc 0 stops 0 cpu 28+9363 x19 20d86afa8/20d86bdc8 ms: 1800d9940 ...
+```
+
+**Address `0x20d86afa8`, value `0x20d86bdc8`.**
+
+| check | result |
+|---|---|
+| value is 0 (free) | no |
+| value's low byte is flags, high bits a thread id (an `os_unfair_lock`) | **no — `0x20d86bdc8` is a pointer-shaped value** |
+| distance from the lock to the value | `0xe20` = 3616 bytes, another heap object |
+
+**So `[x19]` is not a lock word. It holds a pointer to another object 3.6 KB away.** **15.417's
+`ldaxr/cbnz/stxr/cbnz` → "`os_unfair_lock` acquire" is withdrawn:** the same instruction sequence is also what a
+**`std::atomic` compare-exchange loop** and **`objc`'s side-table/weak-ref lock-free update** compile to, and a
+pointer value is what they exchange.
+
+**What that changes:** the thread is **not** waiting to acquire a lock on that word. It is **looping until the
+pointer at `[x19]` matches something** — a `cmp`-and-retry on a heap pointer, which is exactly the shape of
+**`objc`'s `SideTable`/`DisguisedPtr` retry loops** and of a **refcount or weak-table update**.
+
+**And it explains why every lock-based hypothesis failed:** 15.417's lock, 15.419's self-deadlock, 15.438's recursive
+lock, 15.439's allocator lock — **all assumed a lock, and the word is a pointer.** Four hypotheses built on a
+misread instruction, and the value settles it in one line.
+
+**What survives unchanged:** the stack (`dyld4::prepare` → `notifyObjCInit` → `libobjc +0x8d98`, 15.435), the
+process shape (one thread, 30 s CPU, `state 0x9`, 15.408/15.391), and every exclusion (15.420-15.436).
+
+**The next measurement is the same field on a shorter interval:** a pointer that changes between two samples means
+the loop is *making progress* (a live retry); a pointer that never changes means it is **stuck on one value** — and
+`kern.redwood.ustack` already samples twice per boot (15.405), so comparing `[x19]`'s value at 12 s and 40 s
+decides it with no new code.
+
+**Not claimed: what the pointer is.** Claimed: **it is a pointer, not a lock, and four hypotheses that said "lock"
+are withdrawn.**
