@@ -6134,3 +6134,32 @@ instruments answer, and they are all built and verified in `.work/fb-boot_a.img`
 Writing more code now would be guessing at an answer that one boot would give for free, which is the mistake
 this session made three times (15.214). The responsible thing is to stop changing code and wait for the
 phone.
+
+### 15.248 QEMU is not an alternative testing path for this port, and here is why
+
+Checked rather than assumed, because ios-sweet and HakiOS both validate in QEMU and it would be the
+obvious way to test without the phone.
+
+`qemu-system-aarch64` **is** installed in WSL (`1:10.2.1+ds-1ubuntu3.4`), so the tool exists. What does
+not exist is a platform this port's loader can run on. `device/zircon/mtkloader/platform.h` hard-codes
+MT6886 addresses:
+
+```
+PLAT_UART_BASE    0x11001000
+PLAT_GICD_BASE    0x0c400000
+PLAT_IO_BASE      0x0c000000
+PLAT_BOARD        "zircon"
+```
+
+QEMU's `virt` machine puts its UART at `0x09000000` and its GIC at `0x08000000`. The loader writes the
+device tree with the addresses above, and XNU's early console and interrupt setup then touch memory that
+is not what it described — so the boot fails before anything this port cares about can be observed.
+
+ios-sweet could use QEMU because it built a **second** ADT and a `qemu-sweet.py` for the emulated board
+(its notes name `research/q0046-hi.adt` and a QEMU twin ADT for each patch). This port has never had a
+QEMU platform, and adding one would mean a second `platform.h`, a second device tree and a second boot
+path — a project of its own, and one that would not test the display on MT6886 anyway, because the
+framebuffer, the panel and the display engine are real hardware.
+
+**Conclusion: QEMU cannot answer the question the phone would.** It is worth building one day to test the
+keybag and persona work, which is platform-independent; it is not worth building to test this.
