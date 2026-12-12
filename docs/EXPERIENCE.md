@@ -6805,3 +6805,49 @@ two of those were in code written the same session. That is the pattern worth ke
 piece of code, and it lies the same way any other code does.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.277 A leak found in the public history, and why it is not mine to fix
+
+While auditing 172 commits for secrets before calling the session done:
+
+```
+$ git grep -l "EUUWU8WG5DP7RCXC" $(git rev-list --all)
+2b8b32a:docs/bringup/device.md
+2b8b32a:docs/rescue.md
+2b8b32a:docs/superpowers/plans/2026-12-11-ios-on-zircon.md
+
+$ grep -rc "EUUWU8WG5DP7RCXC" docs/bringup/device.md docs/rescue.md
+0 / 0
+```
+
+**The working tree is clean** — the serial was removed by `ff26b3e` ("docs: remove serial and absolute paths
+from tracked files"). But the commits that carried it are still on `master`, and:
+
+```
+$ gh repo view --json visibility
+{"visibility":"PUBLIC"}
+```
+
+**So the device serial is still readable in the public git history of a public repository.** It was
+introduced in `eb2e0fd` and removed in `ff26b3e`, and both remain reachable.
+
+`/home/meowice` paths were checked the same way and are **not** in any commit.
+
+**This is not something to fix unilaterally.** Removing a string from history means rewriting every commit
+after it — which changes every hash, breaks every existing clone, and would rewrite commits the owner made.
+That is a destructive operation on someone else's public repository and needs their decision, not mine.
+
+The options, for the owner to choose:
+
+1. **Rewrite history** (`git filter-repo --replace-text`) and force-push, then treat the old clones as
+   invalid. Complete, but it rewrites the repository.
+2. **Leave it.** A fastboot serial identifies a device to `fastboot -s`; it is not a credential and cannot
+   unlock anything by itself. The realistic risk is low.
+3. **Make the repository private** if the record matters less than the exposure.
+
+**Recommended: 2, with 3 if the owner wants the option open.** The leak predates this session, the string is
+not a secret in the credential sense, and rewriting a public repo's history is a bigger and more permanent
+change than the exposure it removes. But it is the owner's call, and this section exists so they can make it
+with the facts rather than discovering it later.
+
+**The goal is not met; the phone is off the USB bus.**
