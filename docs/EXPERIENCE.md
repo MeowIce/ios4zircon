@@ -4785,3 +4785,34 @@ port and a working one is **not** in the framebuffer's properties at all; the mo
 **The next measurement is the one instrumented but not yet run**: `kern.fb_client_tries` (compiled in,
 never booted) distinguishes "backboardd never asked" from "asked and was refused", and the `TRY:<proc>:<type>`
 tag names the caller. That is the first thing to read when the phone is back.
+
+### 15.189 SpringBoard's abort, symbolicated as far as the cache allows
+
+Working the address-to-image map by hand with `.work/dscaddr.py` (finds the last 64-bit Mach-O header
+below an address inside a subcache and reads its `__TEXT` vmaddr and `LC_ID_DYLIB`):
+
+| address | subcache | image | offset |
+|---|---|---|---|
+| `0x1c261e8c0` (SpringBoard `pc`) | .19 | **libsystem_kernel.dylib** | `+0xe8c0` = `abort` |
+| `0x1c263fb48` | .19 | libsystem_kernel.dylib | `+0x2fb48` |
+| `0x1d1b032f4` | .25 | **libsystem_platform.dylib** | `+0x22f4` = `_os_crash`/`abort_with_reason` |
+| `0x1800e2d0c` | .01 | (first subcache) | |
+| `0x19b9ca764` | .09 | | |
+| `0x19211e8c4` | .05 | | |
+| `0x18db977a8` | .03 | | |
+
+**What that says:** SpringBoard does not die in UIKit. It calls **`os_crash()`** in libsystem_platform,
+which is Apple's own "this cannot continue" path — it prints a reason string with the payload before
+aborting. `abort` and `__pthread_kill` are only the machinery beneath it.
+
+That matches ios-sweet exactly: their `CRASH` lines for backboardd and SpringBoard were
+`abort_with_payload <- os_crash_fmt`, and **the reason text is the thing to read**. This port's
+`user_abort_trace()` prints the stack but not the reason, because `os_crash`'s payload lives on the
+heap and is written with a separate call.
+
+**So the next kernel tool is ios-sweet's 0051/0053 heap-text scan**: on SIGABRT/SIGTRAP of a named
+process, walk the heap and print runs of printable text as `STR ...`. That is where the sentence
+"Failed to ..." that ends this lives.
+
+The addresses above are in the shared cache with **slide 0**, so a future screenshot or log of the same
+crash can be compared directly against this table without symbolication.
