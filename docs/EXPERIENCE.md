@@ -10216,3 +10216,42 @@ pages** and the one the `cs_invalid_page` line in 15.363 already pointed at from
 case reads zero and looks like a block that is not there. It is the same shape of mistake as the two
 `redwood_act_note` filters in 15.365: **an instrument that cannot fire is indistinguishable from the absence
 of the event it watches.**
+
+### 15.368 The activator returns; a stalled spawn never reaches its loop exit
+
+Run 142, with markers on every exit of `exec_activate_image`:
+
+```
+PASS: pid 29 pass 3
+ACT2: pid 29 loop exit err 0 iters 1
+ACT2: pid 29 bad, freeing
+SPAWN: activated pid 29 err 0
+SPAWN: switch pid 29
+```
+
+**That is the whole successful path in four lines, and it is the control case.** 36 spawns entered the
+activator, 13 came out, and **`ACT2` fires only for those 13** — every spawn that prints `loop exit` goes on
+to `activated` and `switch` in the same run.
+
+**So the 23 that never finish never reach `exec_activate_image`'s loop exit either.** They stop *inside*
+`execsw[0].ex_imgact` — that is, inside `load_machfile`/`parse_machfile` — and not after it.
+
+**But the passes and segments all complete for the pids that do finish**, and run 141 showed 194 pass markers
+and 190 segment markers. So the picture is now:
+
+- a spawn that finishes: `PASS 0..3`, all `SEG64`, `loop exit`, `bad`, `activated`, `switch` — the whole path;
+- a spawn that stalls: `SPAWN: activate`, then `ACTP i 0`, then **nothing** — not even `loop exit`.
+
+**And `iters 1` is a useful fact in itself:** only `execsw[0]` was consulted. The activator is `mach0_imgact`
+(handler 0), it returns 0 on success rather than -1, and the loop therefore ends after one handler. That is
+correct for a Mach-O and means **no other handler is being tried, so nothing can be blamed on the execsw
+table's order.**
+
+**So the block is in a call inside `parse_machfile` that runs for some images and not others** — the passes
+and segments complete when they are reached, and the difference between a spawn that reaches `pass 0` and one
+that does not is the only thing left to find.
+
+**Next and last step of this bisection:** the same marker set keyed so that `PASS: pid N pass 0` can be
+compared against `SPAWN: activate pid N`. A stalled pid that has no `PASS` line at all stopped *before* the
+command scan; one that has `PASS 0..2` and no `pass 3` stopped in the segment load. The pids are mangled in
+pmsg (`pid 1` for many), so this comparison needs the console copy or a sequence number instead of the pid.
