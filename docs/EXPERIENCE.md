@@ -11893,3 +11893,35 @@ reported without knowing why.
 
 **And the finding for the objective is positive and new:** `cpus=2` is better. **Four daemons reach `running`
 where one did.** That is a real, measured improvement from a boot argument, and it is kept.
+
+### 15.412 WITHDRAWN: `cpus=2` did not improve anything. 15.411 compared two mangled lines
+
+15.411 reported `service state: running` of 1 for `cpus=1` and 4 for `cpus=2`, and kept the second core on that
+basis. **The full state distribution says otherwise:**
+
+```
+run 168 (cpus=1):  4 running | 3 spawn | 6 spawning | 3 xpcproxy-ish
+run 169 (cpus=2):  4 running | 5 spawn | 7 spawning | 3 xpcproxy-ish
+run 170 (cpus=4):  3 running | 4 spawn | 4 spawning | 4 xpcproxy-ish
+```
+
+**All three boots have essentially the same distribution.** `cpus=1` had **four** jobs running, not one — my
+15.411 figure came from a grep that matched the mangled `1 r` fragment instead of the word.
+
+**So `cpus=2` did not quadruple anything, and 15.411's "four daemons reach running where one did" is withdrawn.**
+The core count makes **no measurable difference** to how far the userland gets.
+
+**And it settles 15.410 too, in the other direction:** the heartbeat is starved at 1, 2 **and** 4 cores (2, 2, 3
+samples in eight-minute boots), so it is neither contention nor core count — **it is this port's `thread_call`
+scheduling, exactly as 15.411 said before its own comparison went wrong.**
+
+**What this leaves, stated without a story:** every boot reaches the same place — four-or-so daemons running,
+seven spawning, three or four stuck at `xpcproxy`, the panel unchanged — **on one core, two and four.** The
+failure is not a resource limit that more cores fix, and the fix is not a boot argument.
+
+**Boot argument kept at `cpus=4`:** it costs nothing and is the loader's default (`XNU_CORES` 4). **Not because
+it helped — because the measurement says it does not matter, and 4 is what the port was built for.**
+
+**This is the fourth withdrawal this session and the second caused by a grep on the lossy ring.** The rule that
+catches it is now written twice in this record and was still not followed: **never count a word in this console
+with a pattern that requires the word intact.**
