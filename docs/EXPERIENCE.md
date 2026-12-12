@@ -3457,3 +3457,36 @@ if the client's `start()` writes one including `current_proc()->p_comm`.
 
 **The goal is not met** — nothing is drawn — but the port has crossed a line it had never crossed: a
 user process opens the display driver.
+
+### 15.127 Correction: the "opens 2" did not reproduce; the plist change is unproven
+
+Section 15.125 claimed dropping `POSIXSpawnType` made processes open the display. **It did not
+reproduce.** A boot with the same image and the opener probe added gives:
+
+```
+opens 0 calls 0
+```
+
+with `SpringBoard` alive (21 lines) and `backboardd` alive (15 lines) in the same run.
+
+So the `opens 2 calls 4` of 15.125 was a **transient**, not an effect of the plist change. The most
+likely reading of that run is that the launchd job sampled the counters while a service was restarting,
+and two short-lived opens were counted before the process went away again. A counter that can be
+non-zero for one sample and zero at the end is exactly what a restarting daemon looks like.
+
+The claim in 15.125 is therefore withdrawn: **removing `POSIXSpawnType` is not shown to change anything**,
+and on the evidence available it probably changes nothing about whether the display is opened.
+
+### 15.128 What that means for the state of the work
+
+The position is the one 15.124 described, with one extra fact learned: `kern.fb_client_opens` **can**
+become non-zero, so the display driver's user-client path is functional and something in this system
+is capable of opening it. It is not backboardd, and it is not the injected library.
+
+That is worth keeping, because it converts "nothing can open the display" into "something can, and it is
+not the process that matters". The next question is then narrower than before: when the counter moves,
+**which process moved it** — and the `OPENBY:` tag added in this session answers that, but only on a run
+where it moves.
+
+**The goal is not met.** SpringBoard runs, the display driver runs, one boot in several shows a process
+transiently opening the display, and nothing is drawn.
