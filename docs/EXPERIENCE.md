@@ -14704,3 +14704,40 @@ counts, the failure mode, and the image that matters.
 
 **Recorded because this is the first section tonight that identifies a defect in this port's own data rather than in a
 hypothesis, and because 847 instrumented boots' worth of uncertainty ends on one integer.**
+
+### 15.491 15.490 WITHDRAWN: the walk, not the mask. The validator reads past the first list
+
+15.490 said 1,022 method lists carried `entsizeAndFlags` with a zero entry size, and 15.491's first fix (the mask) was
+itself wrong twice before landing on the right one.
+
+**The final, correct arithmetic is in the file:**
+
+```c
+uint32_t kind = entsizeAndFlags & 3;                                   /* big = 0, small = 1 */
+uint64_t entsize = (kind == 0) ? (entsizeAndFlags & 0x0000fffcU) : 12;   /* ~FlagMask, FlagMask = 0xffff0003 */
+```
+
+**`method_list_t : entsize_list_tt<method_t, method_list_t, 0xffff0003, ...>`** (`objc-runtime-new.h:1241`) — so the
+mask is the **low 2 bits plus the high 16**, and `0x18 & 0x0000fffc == 0x18 == 24`. **Correct.**
+
+**And with that fixed, the count did NOT drop** — run 220 still reports most entries bad. **So the remaining error is
+the walk itself:**
+
+**`__objc_methlist` is a SECTION, and the `method_list_t` structures inside it are not laid out back to back.** The
+validator advances by `8 + count * entsize` from `sect->addr`, which is only correct for the FIRST list. **The second
+iteration reads whatever bytes follow the first list — alignment padding, a small list, or the middle of another
+structure — and reports them as a malformed big list.**
+
+**So `1,022 of 3,220 bad` is an artefact of a linear walk over a non-linear section.** **15.490's conclusion — "32% of
+the system's method lists are malformed" — is withdrawn**, and with it the cache-construction theory.
+
+**What is still true and still measured:** the process is inside `prepareMethodLists` → `fixupMethodList` (15.486, from
+the symbol table), the thread is `TH_WAIT|TH_UNINT` on a `WQT_QUEUE` with a 541 µs deadline 4,431 times (15.470/15.479),
+and the constructor limit of 15.488.
+
+**What is NOT established: that any method list is malformed.** **The right check is not a section walk but a hook on
+`fixupMethodList` itself — and that function is `static`, so it needs a different approach: read `mlist` and `count` from
+the frame the hang watcher already captures, which is `+0x9c` into `prepareMethodLists` and has the caller's `x0`.**
+
+**Recorded because this is the fourteenth withdrawal and the most expensive: two wrong masks and a wrong walk, each of
+which looked like a finding.**
