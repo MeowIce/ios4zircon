@@ -12224,3 +12224,51 @@ needing its own class is the textbook case.**
 **So the next question is one line of diagnosis away:** which `+initialize` or `pthread_once` initialiser never
 returns. **That is a userspace question about this iOS tree on this kernel**, and it is where the objective
 actually is.
+
+### 15.421 THE REFERENCE HAS THIS EXACT FAILURE, AND ITS CAUSE IS A MACH SERVICE THAT IS NEVER ANSWERED
+
+Searched as `AGENTS.md`'s Researching section requires, and read `oosexgang/hakios-xnu-kernel`'s
+`Documentation/darwin26-boot.md` — **the base this port is built from** — end to end. Two passages describe
+tonight's symptom in its own words.
+
+**Item 9 of the Darwin 27 list:**
+
+> **EDR.** backboardd's job names `com.apple.libEDR.Notification`, served by CoreBrightness, which does not run
+> here; **CoreAnimation asked it at each display state change while holding the lock of its display thread and
+> waited out libEDR's timeout**: 2 frames reached the panel in 290 s. **root26-darwin.sh drops the name (lookups
+> fail at once): 3100 frames in the same run.**
+
+**And the QEMU section:**
+
+> Still open there: … **libEDR in backboardd retries its lookup of `com.apple.libEDR.Notification` without end**
+> (tens of thousands of lines with `OS_ACTIVITY_DT_MODE`).
+
+**That is this port's failure, described before I measured it:** a `bootstrap_look_up` for a Mach service with no
+server, made **while holding a lock**, retried **without end** — which produces exactly `os_unfair_lock` on a
+heap word, two state bits, 30 s of CPU and no progress (15.417/15.419).
+
+**And this port has neither half of the fix** — `grep -rn "libEDR\|CoreBrightness\|backlight"` over
+`userland/build.sh` and `userland/mkjobs.py` returns **nothing**. The reference's `root26-darwin.sh` has two
+things this port lacks:
+
+1. **`edr_server_start` in its injected library** — `libhakios.dylib` **starts libEDR's server inside backboardd**,
+   "as CoreBrightness does on an iPhone and cannot here (it has no display to run)". Its comment records that the
+   Mach port was taken *out of the job* before that server existed: "launchd kept the port, queued every request,
+   and CoreAnimation waited out libEDR's timeout (**about 40 s**) holding the lock its display thread needs";
+2. **removal of `com.apple.ScreenTimeAgent` and `com.apple.PerfPowerServices`** — the first "keeps a core busy all
+   the time", the second "is refused by the kernel" and its advertised Mach services make
+   "`PLClientLogger`'s synchronous permission request otherwise waits forever".
+
+**So the next steps are the reference's, in its own order, adapted to this port:**
+
+- **drop `com.apple.libEDR.Notification` from backboardd's job** — lookups then fail at once instead of waiting out
+  a ~40 s timeout under a lock. **This is `TRIM=` in this port's `mkjobs.py`, which already exists**;
+- **remove `com.apple.ScreenTimeAgent`** — `DROP_JOBS=` in `build.sh`, which also already exists;
+- the `edr_server_start` port would restore EDR rather than avoid it, and is the larger change.
+
+**Not claimed yet:** that this port's spin is libEDR. **The reference describes the same mechanism and the same
+lock, and this port has neither fix** — which makes it the first hypothesis tonight that comes with a written
+precedent and a named fix rather than a guess.
+
+**Recorded under `docs/EXPERIENCE.md` §15 and in `REFS.md`'s spirit: read the base's own notes before inventing a
+theory.** The passage had been there since the notes were written.
