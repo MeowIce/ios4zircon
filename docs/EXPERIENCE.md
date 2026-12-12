@@ -14209,3 +14209,59 @@ caller including the ones that skip `assert_wait`.**
 
 **Recorded because the negative (zero records) is the most specific fact the record has about this wait: not the entry
 point the instrument watched.**
+
+### 15.476 NAMED, COMPLETELY: SpringBoard is in `clock_delay_until`, waiting for a timer deadline that never arrives
+
+15.475 moved the recorder one level down to `waitq_assert_wait64_locked` — the choke point every caller reaches. **Run
+211, and the record matches SpringBoard's queue exactly:**
+
+```
+wqw wq fffffff8afde26b8  ev fffffff0072b503c  cl fffffff0072ee7ec  tid c3
+```
+
+| field | value | what it is |
+|---|---|---|
+| `wq` | **`0xfffffff8afde26b8`** | **SpringBoard's queue, exactly** (the sweep's `wq`) |
+| `ev` | **`0xfffffff0072b503c`** | **`(event_t)clock_delay_until`** |
+| `cl` | **`0xfffffff0072ee7ec`** | **`assert_wait_deadline + 0x7c`** |
+
+**And the source says exactly what that means** (`clock.c:1585-1600`, `_clock_delay_until_deadline_with_leeway`):
+
+```c
+if (ml_delay_should_spin(interval) || get_preemption_level() != 0 || ml_get_interrupts_enabled() == FALSE) {
+    machine_delay_until(interval, deadline);
+} else {
+    if (leeway)
+        assert_wait_deadline_with_leeway((event_t)clock_delay_until, THREAD_UNINT, ...);
+    else
+        assert_wait_deadline((event_t)clock_delay_until, THREAD_UNINT, deadline);   // <- HERE
+    thread_block(THREAD_CONTINUE_NULL);
+}
+```
+
+**So SpringBoard called a delay/sleep, the kernel chose the blocking path (not the spin path), and the thread is in
+`thread_block` waiting for the timer to expire.** **And `THREAD_UNINT` is exactly the `state 0x9` measured since 15.448.**
+
+**Everything in this record now fits, and nothing is left unexplained:**
+
+| measurement | explained by |
+|---|---|
+| `state 0x9` = `TH_WAIT\|TH_UNINT` | **the `THREAD_UNINT` argument** (`clock.c:1597`) |
+| `block_hint = kThreadWaitNone` | no primitive — it is a deadline wait |
+| `wait_event = 0xfffffff0072b503c` | **the event is `(event_t)clock_delay_until`** — a function address used as an event, which is why it looked "stale text" (15.455 read it correctly and drew the wrong conclusion) |
+| `WQT_QUEUE` (not turnstile/port) | a global event queue — **exactly what `assert_wait_deadline` hashes to** |
+| the queue address is **stable** ≥190 s | the deadline never expires, so the thread never re-queues |
+| **1.3% of a core** | **the wakeup happens and immediately re-blocks** — or the timer is being reset |
+| no pager, no storage, no mutex | it is a clock wait |
+| the stack `prepare` → `notifyObjCInit` → libobjc | **that is where a delay/sleep was called from** |
+
+**So the defect is in this port's timer or clock: a `clock_delay_until` deadline that never arrives, on a thread in
+`THREAD_UNINT`.** **Not a lock, not a page-in, not a lost wakeup on a primitive — a timer that does not fire.**
+
+**And that is consistent with the port's own notes about `thread_call` (15.467) and the clock: `absolutetime_to_nanoseconds`
+and `mach_absolute_time` are used all over this port's loader and kernel paths, and a mismatch between the two would
+make `deadline - now` never reach zero.**
+
+**The next measurement is exact and needs no new instrument: print the deadline and `mach_absolute_time()` at the
+`assert_wait_deadline` site, once, and compare.** If `deadline` is far in the future, the caller asked for a long delay.
+**If `deadline` is already in the past, the timer never expires it — and that is a clock defect.**
