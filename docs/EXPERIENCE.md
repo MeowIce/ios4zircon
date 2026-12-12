@@ -5210,3 +5210,48 @@ them crashing twice panics the kernel. `watchdogd` is now survivable; `container
 `usermanagerd`, `trustd`, `remoted`, `remotepairingdeviced` and `lockdownd` are the ones still able to
 take the kernel down, and of those only `containermanagerd`, `usermanagerd` and `remoted` are in this
 port's job list.
+
+### 15.206 Correction: no run in 110-117 panicked. The system returns cleanly.
+
+15.192 and later said the phone was "on the panic screen from run 117". Counted, that is wrong:
+
+```
+run110..run117:  grep -c "panic(cpu"  ->  0 in every file
+```
+
+and both run 113 and run 117 end the same way:
+
+```
+[... 1049612 bytes of the XNU log left out here ...]
+=== end of XNU log ===
+host_keep: 32 bytes into pmsg, 0 lines dropped
+starting Android
+```
+
+**`=== end of XNU log ===` followed by `starting Android` is the loader's normal return path**, not a
+panic: the kernel finished (or went idle), the loader copied its log into ramoops and handed the phone back
+to Android. Nothing in these runs crashed the kernel.
+
+So why the phone stopped answering is **not** a panic, and the honest answer is that it is not known. The
+candidates, none verified:
+
+- the loader's return path left the USB controller in a state Android did not re-initialise;
+- the flash of the run-117 boot image completed (`Finished. Total time: 1.836s`) and the reboot never
+  enumerated on the bus — `Get-PnpDevice` showed no phone enumerated at all, not a failed device;
+- the watchdog path returned while the panel was still being driven.
+
+**What this changes:** none of the `_PanicOnCrash` work explains any observed failure — including 15.204's
+premise. Those services can still panic the kernel *if* they crash twice, and the `IOWatchdog` stand-in
+makes that one safe, but no measurement in this session has a panic in it.
+
+### 15.207 What "the run ended" actually means, and the 36 s again
+
+The kernel stops producing console output at iOS-time ~36 s and the loader then returns. That was
+attributed in 15.184 to the system going idle. With no panic and no watchdog, the simplest consistent
+explanation is: **every job this port starts has finished or is blocked on something that will never
+arrive, so nothing schedules, and XNU falls into the idle loop.** The loader's return is triggered by the
+kernel being idle, not by a timer.
+
+That matters for the next session: a run that "ends" at 36 s is not a crash to diagnose — it is the system
+saying it has nothing left to do. What it is blocked on is exactly what `REDWOOD ABORT`, `fb_client_tries`
+and the persona/keybag work are there to expose.
