@@ -13845,3 +13845,41 @@ command rather than another boot.
 
 **Recorded because it is the first section tonight that removed an instrument AND refuted a hypothesis with the
 instrument's replacement.**
+
+### 15.465 CORRECTED: SpringBoard IS enqueued on a wait queue — `thread->waitq` names it
+
+15.455 read `wait_event` (stale text) and concluded "the thread is in no wait queue". **That was an over-read of a
+different field.** `waitq.c:569-570` sets **both** on every enqueue:
+
+```c
+thread->wait_event = event;
+thread->waitq     = wq;
+```
+
+**and `waitq` is never cleared** (only `wait_event` is reused). Run 204 prints it:
+
+```
+state 0x9 sc 0 bh 0 wq fffffffb103f66b8
+```
+
+**A real kernel heap pointer, and the sweeps are 14 — no perturbation** (this print is in the sysctl, not the hot path).
+
+**So the thread IS on a wait queue**, and `wait_event` being stale text only says the *event* value was a text-ish
+address, which is normal: `assert_wait(&symbol, ...)` passes a **data symbol's address** as the event, and
+`thread_wakeup(&symbol)` wakes it. **`_clock_delay_until` was a symbol I resolved to, not necessarily the event.**
+
+**What that fixes in the record:**
+
+- **15.455's "no waitq" is withdrawn** — the field that says so, `waitq`, was never read until now;
+- **15.454's `block_hint = None` stands** — a plain `assert_wait`/`thread_wakeup` pair sets no hint, which is exactly
+  what a custom event does;
+- **the remaining candidates collapse to: a plain `assert_wait` on a custom event whose `thread_wakeup` never came.**
+  **That is a lost wakeup** — and this time the object is named by a pointer (`0xfffffff b103f66b8`) rather than
+  inferred from a struct field's meaning.
+
+**The next measurement is a pointer, not a boot:** `wq` is `0xfffffff b103f66b8`; the waitq's own header
+(`waitq.h:305-307`) carries its `waitq_queue` of waiting threads and its interlock. **Resolving that address against
+the running kernel needs the debugger — but the record now has the address, which it has never had.**
+
+**Recorded as the eleventh withdrawal, and the first one caused by reading the wrong field of a correct struct rather
+than by misreading a struct.**
