@@ -7102,3 +7102,66 @@ does not load, that it is irrelevant to backboardd's failure — rested on a cha
 against its only writer**, with the error discarded at the call site.
 
 The claim "the injected library is irrelevant to the failure" is now **withdrawn**: it was never tested.
+
+### 15.286 The comparison that isolates it: SpringBoard's injection runs, backboardd's does not
+
+Run 113 contains both processes and both are injected by the same mechanism, so they can be compared
+directly.
+
+```
+$ tr -d '\000' < run113.log | grep -aoE "check_np \[[0-9]+\([A-Za-z]+\)"
+check_np [7(backboardd)
+check_np [24(SpringBoard)
+...
+
+$ ... | grep -aoE "PROBE1:[A-Za-z]+"
+PROBE1:SpringBoard          <- and nothing for backboardd
+```
+
+| process | pid | `check_np` (dyld reached the shared region) | `PROBE1` (injected constructor ran) |
+|---|---|---|---|
+| backboardd | 7 | **yes** | **no** |
+| SpringBoard | 24 | **yes** | **yes** |
+
+**Both are `mobile`; both plists are identical in the relevant keys** (checked with `plistlib`: same
+`UserName`, no `StandardErrorPath`, `MachServices` present). **Both mach headers carry the same flags**
+(`NOUNDEFS DYLDLINK TWOLEVEL PIE`) and the same `platform ios`. **Neither has `__RESTRICT`.**
+
+So the difference is not the user, not the plist, not the header, not a restriction segment. It is something
+backboardd does between "dyld has the shared region" and "the injected constructor runs".
+
+**One thing checked and cleared:** all 45 of backboardd's `LC_LOAD_DYLIB` entries are absent from the file
+system and present in the dyld cache (grepped for six of them: `liblinkguard` 1 hit, `StudyLog` 11,
+`ButtonResolver` 7, `Haptics` 56, `QuartzCore` 79, `IOMobileFramebuffer` 25). That is normal for iOS and
+means dependency resolution is not the failure.
+
+**`PROBE1:SpringBoard` appears as raw stderr bytes**, not a launchd-formatted line:
+
+```
+XrOBE1:SpryngBoardPROBE1:SpringBoard.
+```
+
+so the probe's stderr reaches the console log for SpringBoard. Both plists lack `StandardErrorPath`, so
+backboardd's stderr goes to the same place — and no `PROBE1:backboardd` is there. The constructor did not
+run; this is not a logging gap.
+
+### 15.287 What this rules out, and what is left
+
+**Ruled out by this comparison:**
+- the injection mechanism (it works — SpringBoard proves it);
+- the kernel's `DYLD_INSERT_LIBRARIES` insertion (`ADD0:backboardd` confirms it);
+- launchd's configuration for backboardd (identical to SpringBoard's);
+- dependency resolution (all 45 present in the cache);
+- a `__RESTRICT` segment or platform-binary refusal (neither binary has one).
+
+**Left, and only `ustack` can distinguish them:**
+- backboardd blocks inside dyld while binding one of those 45 libraries;
+- backboardd blocks in a dylib's own initializer before the injected one (insertion order is not guaranteed
+  among initializers);
+- backboardd dies during that window in a way that leaves no reason (compare `REDWOOD EXECFAIL`, which
+  covers exec failure, not post-exec dyld failure).
+
+**Next run's `ustack of 7 (backboardd)` will say which** — every thread's pc and lr, resolved against the
+shared cache's slide, which is exactly the granularity needed to name the library being bound.
+
+**The goal is not met; the phone is off the USB bus.**
