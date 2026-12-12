@@ -4860,3 +4860,34 @@ properties, one `disp0` published from the kernel, no loader duplicate.
 
 **The phone has been off adb and fastboot since run 117's panic** and needs a physical power cycle before
 any of it can be measured. Everything above is committed and the boot image is built.
+
+### 15.192 State at the end of this session: three instruments built, phone needs a power cycle
+
+**Where the phone is.** Off adb and fastboot since run 117's panic (the `disp0` attachment that was
+reverted). A long power hold (about 15 s, the HakiOS troubleshooting page says the same) restarts it into
+Android. Nothing on flash is at risk: the three containers verified `NXSB` before run 117, and the failed
+step was a boot-image flash, which cannot damage a partition.
+
+**What is built and committed, waiting for that:**
+
+| change | why |
+|---|---|
+| framebuffer aligned with the driver that reaches a Home Screen | no `external`, no canvas properties, one `disp0` from the kernel, no loader duplicate (15.187) |
+| `kern.fb_client_tries` + `TRY:<proc>:<type>` | tells "never asked" from "asked and refused" |
+| `REDWOOD ABORT: <proc> ns <n> code <c>: <text>` | prints `os_crash`'s reason sentence (15.190) |
+| watchdog 420 s, `applog=1 applog_name=...`, `ustacks=` | log legibility and stack sampling (15.180) |
+
+**What has been ruled out, with evidence, so the next session does not repeat it:**
+
+- **dyld refusing `DYLD_INSERT_LIBRARIES` / `LC_LOAD_DYLIB`** — not the blocker; the display path needs
+  no library at all, and `fbprobe` opens the service with nothing injected.
+- **launchd's non-platform-binary panic** — real, and fixed (pristine backboardd).
+- **The device-tree display node** — present and counted; publishing a second one panics.
+- **`external`, `canvas-width`, `canvas-height`** — the working driver sets none of them.
+- **The persona wall** — real (`persona_find_by_type(6)` = ESRCH, 14 services held `on-demand-only`) and
+  still unsolved; it is what keeps backboardd's job from starting in the normal course.
+
+**What the next run should decide.** With `REDWOOD ABORT` in the kernel, the first boot answers the
+question this session could not: **what sentence does SpringBoard (and backboardd) die with.** That
+sentence names the missing thing directly — it is Apple's own diagnostic, and the whole reason ios-sweet
+built a heap scan to recover it.
