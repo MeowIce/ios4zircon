@@ -7961,3 +7961,46 @@ far, a library that loaded and ran perfectly would have been invisible.
 answers it on the next boot, and the channel is now proven live in both directions (15.267).
 
 **Everything upstream of that is accounted for, and this section is the list of what "accounted for" means.**
+
+
+### 15.309 `CS_RESTRICT` is cleared for backboardd, checked by running the parser's logic
+
+The last thing that can make an injection a no-op is dyld refusing `DYLD_INSERT_LIBRARIES` for a
+restricted binary. `kern_exec.c:7905` handles it:
+
+```c
+	if (redwood_inject_allows_dyld(imgp)) {
+		imgp->ip_csflags &= ~(uint32_t)CS_RESTRICT;
+	}
+```
+
+and `redwood_inject_allows_dyld()` walks `kern.exec_inject`, skipping each library word and collecting the
+names after it. Its loop is subtle — it advances on spaces only, and stops a group at `;` — so it was not
+assumed to work. **The parser's logic was re-implemented and run against this port's real
+`etc/inject.conf`:**
+
+```
+/redwood/lib/libredwood-probe.dylib backboardd SpringBoard;
+/redwood/lib/libredwood.dylib backboardd containermanagerd;
+libredwood-sb.dylib SpringBoard
+```
+
+```
+names the C loop collects: ['backboardd', 'SpringBoard', 'backboardd', 'containermanagerd', 'SpringBoard']
+```
+
+**`backboardd` is the first name collected**, so `redwood_inject_allows_dyld()` returns true for it and its
+`CS_RESTRICT` is cleared.
+
+**This closes the injection path.** Every step now has evidence:
+
+| step | evidence |
+|---|---|
+| libraries on the boot volume | `root.apfs` sizes, 15.308 |
+| rule names backboardd | `etc/inject.conf`, and backboardd is in two groups |
+| `init` reads and sets it | `init.c:1495/1516`, success line in the log |
+| kernel inserts the variable | `ADD0:backboardd`, written only on success |
+| the insertion is honoured by dyld | `CS_RESTRICT` cleared, this section |
+| **what the library then did** | **`FBDIAG:`, unmeasured until the next boot** |
+
+**Every step before the last is proven. The last one is the only one left, and it is one boot away.**
