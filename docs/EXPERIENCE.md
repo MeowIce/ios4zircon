@@ -3870,3 +3870,47 @@ $ sh /data/local/tmp/cc.sh
 and dyld refuses the injected library for backboardd. The `LC_LOAD_DYLIB` idea is still good and still
 untested; it needs a home that fits — most likely **the root volume's own backboardd**, which is on the
 RAM disk and has room, rather than the 5 GB system container.
+
+### 15.145 The tree was not clean, and the source binary was damaged and recovered
+
+15.144 said the patch and the trims were reverted. **They were not**, and this section records what was
+actually true and how it was put right.
+
+Found on checking:
+
+- `ios167/rootfs/usr/libexec/backboardd` still carried `LC_LOAD_DYLIB /redwood/lib/libredwood.dylib`
+  (`ncmds` 64, `sizeofcmds` 7808 — Apple ships 63 / 7752);
+- `userland/system.apfs` was still 5,057,679,360 bytes, 773 blocks over its slot.
+
+Then, undoing it, the binary was damaged **twice more**:
+
+1. `rm_dylib.py` removed the 56-byte command instead of zeroing it, which shifted every section offset
+   by 56 and shortened the file;
+2. `pad_back.py` re-inserted 56 zeros at 7784 — the wrong place — pushing `__text`'s first instruction
+   (`fd7b42a9`) to `0x20c8` instead of `0x2090`;
+3. `undo_pad.py` brought `fd7b42a9` back to `0x2090`, and `rm_dylib2.py` zeroed the command in place
+   without changing the length.
+
+The DMG in `~/iosbuild/087-86593-047.dmg` was tried as a clean source but `7z` extracted only `usr/lib`
+(988 sub-item errors), not `usr/libexec`.
+
+**The recovery that worked: the device itself.** `system.apfs` on flash still holds the binary that has
+been booting, and it was read out with the APFS reader and written back into the tree:
+
+```
+$ python3 -c "...inode(v.lookup("usr/libexec/backboardd")).contents()..." 
+saved 1184848 bytes from system.apfs
+$ stat -c %s ios167/rootfs/usr/libexec/backboardd
+1184848
+```
+
+The tree now matches the device byte for byte. The device is healthy — all three containers verify
+`NXSB`, `sys.boot_completed` is 1.
+
+**The lesson, and it is the expensive one:** a binary being edited in place needs the original kept
+**before** the first edit (`cp backboardd backboardd.orig`), and a `cp` into `/tmp` does not survive
+between `wsl -e` invocations on this machine — which is why two "backups" were gone when they were
+needed. `userland/system.apfs` is the real backup, and it worked.
+
+**The goal is not met**, and the `LC_LOAD_DYLIB` experiment is where 15.144 left it: a good idea that
+does not fit the system container's slot.
