@@ -12809,3 +12809,41 @@ spin persisted — **with two still inserted.** The next run should remove **all
 
 **Not claimed: that the inserted libraries cause it.** Claimed: the stack is `prepare` → `notifyObjCInit` →
 libobjc's lock, and this port inserts three images into the process where it happens.
+
+### 15.436 All three inserted libraries removed, and the spin is unchanged: our images are not the trigger
+
+15.435 said the stack is `dyld4::prepare` → `RuntimeState::notifyObjCInit` → libobjc's lock, and that this port
+inserts **three** images into SpringBoard, so 15.420's partial removal proved nothing. **Run 183 removes all
+three** — `INJECT` with no line naming SpringBoard at all, verified: `inject.conf` has **0** SpringBoard lines and
+run 183's console has **0** mentions of `libredwood-sb`.
+
+**And SpringBoard still spins:**
+
+```
+ustack of 12 (SpringBoard):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 sc 0 ... x19 1e1d4fa40 ms: 1800c0d98 1800c8e2c 1800c8e2c 1800d9...
+```
+
+**Same five frames, same `sc 0`, same `x19` in the heap, one thread.** The CPU field is mangled (`2)+9724`), so this
+run does not state the figure — **but the frames and the lock address are the same, and that is the measurement
+that matters.**
+
+**So 15.435's last open question is answered: it is not this port's inserted libraries.** `dyld4::prepare` is
+calling `notifyObjCInit` for **Apple's own images** — 400-odd of them in SpringBoard — and libobjc's side of that
+notification is where it stops.
+
+**Which leaves exactly one candidate that this session has not touched: `libobjc` itself.** Its `+0x8d98` is where
+the thread sits, its `os_unfair_lock` is what it waits on, and **the runtime is the part of the stack that is not
+`dyld` and not this port's code.** 15.418 established that `libobjc.A.dylib` exists only inside the shared cache
+here — but **`objc4` is open source**, so its `+0x8d98` can be named the way `dyld`'s four offsets were named in
+15.435, **from the source, not from the phone.**
+
+**And there is a second, cheaper question that the same source answers:** `notifyObjCInit` calls
+`_objc_map_images` with a load count, and libobjc takes `loadMethodLock` around it. **If this port's shared cache
+or its load-command patching changes the number of images dyld reports, libobjc's per-image loop has a different
+size than the runtime expects** — which is exactly what a shared-cache rewrite does (the reference's `pacstrip`,
+15.x, rewrites every code page).
+
+**Not claimed yet.** Claimed: **our three libraries are cleared, and the remaining side is libobjc's handling of
+dyld's image notification.**
