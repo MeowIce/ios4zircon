@@ -12610,3 +12610,42 @@ which would make (3) wrong and the exit hook's coverage the next question.**
 
 **Not claimed: that this is SpringBoard's lock.** Claimed: **the daemon SpringBoard waits for synchronously is
 on-demand, nothing starts it, and one plist key decides whether it can run at all.**
+
+### 15.431 chronod starts on demand? No — it starts at load, so the demand path is the defect
+
+15.430 said one plist key decides it. **Run 181, `RunAtLoad = True`:**
+
+```
+com.apple.xpc.launchd (user/501/com.apple.chronod [13]) … spawned with pid 13
+```
+
+**chronod spawns and runs when launchd starts it directly.** Four lines in the console, a real pid, and **no
+`REDWOOD EXIT` for it** — it did not die through `exit_with_reason`.
+
+**So the binary is fine, the job is fine, and launchd can start it.** What never happens is **launchd starting it
+because a client asked for `com.apple.chronoservices`** — the Mach-service demand path.
+
+**That is the defect, and it is the first one tonight that is a *mechanism* rather than a symptom:**
+
+| link | state |
+|---|---|
+| chronod's binary and plist | **good** (runs with `RunAtLoad`) |
+| launchd starting it at load | **good** |
+| **launchd starting it on a Mach service request** | **never observed** |
+| `SBHIconManager init` asking for `com.apple.chronoservices` synchronously | reported by two references, not yet measured here |
+| SpringBoard waiting for the reply | **measured**: one thread, `os_unfair_lock`, 30 s CPU (15.417/15.419) |
+
+**So the question narrows to: does this port's launchd start an on-demand job when a Mach service it advertises is
+looked up?** That is a property of `launchd` (Apple's `/sbin/launchd` from the system image) and of the
+`bootstrap` port it registers services in — and this port replaces launchd's startup with `stage0`.
+
+**Kept for now: `RunAtLoad = True` for chronod.** It removes one dependency from the chain (chronod is running
+before anyone asks) and costs one daemon. **If SpringBoard's spin disappears with it, the demand path was the whole
+story; if it does not, SpringBoard's request is not reaching launchd at all and the next question is `stage0`'s
+bootstrap registration.**
+
+**And the run 181 measurement that matters for the objective: `running` is 2, and the spin persists.** So even with
+chronod up, SpringBoard does not draw — **the chain has another link this port has not measured.**
+
+**Not claimed: that chronod is the last link.** Claimed: with it running, the spin persists; so the next link is
+between SpringBoard's request and its reply, and it is not chronod's absence.
