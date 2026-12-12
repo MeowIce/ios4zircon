@@ -14265,3 +14265,39 @@ make `deadline - now` never reach zero.**
 **The next measurement is exact and needs no new instrument: print the deadline and `mach_absolute_time()` at the
 `assert_wait_deadline` site, once, and compare.** If `deadline` is far in the future, the caller asked for a long delay.
 **If `deadline` is already in the past, the timer never expires it — and that is a clock defect.**
+
+### 15.479 The deadline is NOT in the past — 12,996 ticks ahead, constant, called 4,431 times
+
+15.476 hypothesised "a timer deadline that never arrives". **Measured it: `deadline` against `mach_absolute_time()` at
+the exact call SpringBoard reaches (`assert_wait_deadline`, `0xfffffff0072ee7a8`, verified against the unstripped
+symbol table).**
+
+```
+dl count 4431  deadline 1cdc06a7  now 1cdbd3e3  ev fffffff0072b503c  tid c4  past 0
+dl count 4433  deadline 1cdd5283  now 1cdd1fbf  ev fffffff0072b503c  tid c4  past 0
+dl count 4435  deadline 1cdfc898  now 1cdf95d4  ev fffffff0072b503c  tid c4  past 0
+```
+
+**`deadline - now` = `0x32c4` = 12,996 ticks, EVERY time.** At the usual 24 MHz timebase that is **541 µs**.
+
+**So the deadline is always in the FUTURE, by a constant amount, and the call happens 4,431 times.** That is **not a
+timer that never fires** — it is **a short delay in a loop**, which is what a polling/retry loop looks like from the
+clock's side.
+
+**And it changes the reading of 15.476 without withdrawing it:**
+
+- **15.476 stands on WHAT the thread waits on** — `clock_delay_until` → `assert_wait_deadline`, `THREAD_UNINT`, event
+  `(event_t)clock_delay_until`, `WQT_QUEUE`. **All measured, all matched.**
+- **15.476's "a timer that never fires" is withdrawn.** The timer fires fine; the caller asks again, 4,431 times.
+- **15.452's 1.3% of a core is exactly this**: 541 µs of sleep per iteration, 4,431 iterations, plus the work between.
+
+**So the shape is a live retry loop with a 541 µs sleep, not a deadlock.** **Which is what 15.442 saw as "the frames
+move" and 15.447 as "not a spin" — the same fact measured three ways.**
+
+**What that leaves:** the thread **is** executing; it spins **on a condition**, with a 541 µs nap between attempts.
+**The condition is what `clock_delay_until`'s caller is polling for, and the caller of `clock_delay_until` in SpringBoard
+is the next thing to name** — `assert_wait_deadline`'s caller, which the choke-point record already captures as
+`cl` = the return address into `clock_delay_until`, and **one level up is the actual poller.**
+
+**Recorded because the record has now measured the same loop from four angles and every angle says "alive, waiting on
+a condition", never "deadlocked".**
