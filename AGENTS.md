@@ -41,9 +41,14 @@ it down.
   about it: `llvm-objdump --macho --private-headers`, `--dylibs-used`, `--bind`, `nm`, and the dyld
   shared cache itself. `strings` alone is not evidence about linkage; it finds names in data that is
   never loaded.
-- **Use the web search for every ambiguous bug, and use it early.** It is free and unlimited here.
-  Someone has usually hit the same failure on a different SoC, and their notes name the fix. Search the
-  exact error string before reasoning about it.
+- **Use the web search for every ambiguous bug, and use it early — as much as you want, as often as you
+  need.** It is free and unlimited here, and it is the cheapest way to find the answer: this repository
+  paid for skipping it. Nine hours were spent measuring a lock in `SpringBoard` (runs 162-174, §15.417-15.423)
+  before one search of the base project's `Documentation/darwin26-boot.md` named the mechanism, the fix and
+  the reason to doubt it. It carries key and valuable material that is in no local file: **updates,
+  issues, pull requests, documentation, wikis, blog posts, port notes and lab notebooks**, and it shows how
+  others brought up their own devices. Search the exact error string, the syscall, the Mach service name or
+  the symptom before reasoning about it, and search again for each new symptom a run produces.
 - **Consult the official HakiOS material:** `https://hakios-developers.com/#/port/`, its port entries,
   `https://github.com/oosexgang/hakios-xnu-kernel` (`Documentation/`, `kernel/patches/`, per-device
   packages), and the device repositories on the registry.
