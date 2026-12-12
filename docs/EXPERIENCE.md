@@ -11665,3 +11665,25 @@ dump prints it **later**. **A second `THR`-style print from `hv_wdt_pet` (which 
 pid would give the queue length at a known time every 10 s** — and if it reads 1 at 10 s while it read 3 at the
 create, the threads left inside ten seconds, which is the difference between "exited on their own" and "were
 never scheduled".
+
+### 15.405 The heartbeat thread-count print could not be built; the ustack sweep already gives it
+
+15.404 proposed printing SpringBoard's thread count from `hv_wdt_pet` to date the 3 → 1 drop. **Attempted and
+withdrawn:**
+
+- `redwood_task_thread_count_for_pid` needs `proc_find`/`proc_task`/`PROC_NULL`, which `osfmk/kern/bsd_kern.c`
+  does **not** have in scope (`proc_find` appears there only inside an `#if` for another purpose);
+- adding `#include <sys/proc_internal.h>` to that file **collides with the osfmk headers**
+  (`typedef redefinition with different types ('int32_t' vs 'unsigned int')`, `conflicting types for
+  'task_get_proc_raw'`) — the classic osfmk/bsd layering problem, not something to fight in a boot instrument.
+
+**Both additions reverted; the kernel builds clean again** (`07:56`-class build at 00:13, zero errors).
+
+**And the measurement is not lost, because it already exists:** `kern.redwood.ustack` prints
+`ustack: %u threads` for a named pid, and `init`'s watcher already sweeps pids 2–47 at 12 s and at 40 s
+(`ustacks_at=20 ustacks_ms=40000`). **So the thread count is already sampled twice per boot from a known
+point**, which is exactly the timestamp the heartbeat print was going to add — and it needs no new kernel code.
+
+**What that means for the next run:** read the two `ustack of 12 (SpringBoard)` blocks and their
+`ustack: N threads` lines. If the first sample already says 1, the threads were gone by 12 s; if it says 3 and
+the second says 1, the drop happened between them. **The instrument is already in the image.**
