@@ -5858,3 +5858,35 @@ so a sample at 20 s lands **inside** the window — which is why 20 was chosen o
 
 **The goal is not met.** Every comparison that can be made without the phone has now been made and is
 clean; the phone is off the USB bus and needs a power hold.
+
+### 15.236 The injection hypothesis, made testable: two boot images, one variable
+
+`/etc/inject.conf` in the image gives **backboardd** two libraries on every exec:
+
+```
+/redwood/lib/libredwood-probe.dylib backboardd SpringBoard
+/redwood/lib/libredwood.dylib backboardd containermanagerd containermanagerd_system com.apple.WebKit.GPU
+```
+
+So the kernel puts `DYLD_INSERT_LIBRARIES=...` into backboardd's environment at every exec
+(`exec_inject_env`, `bsd/kern/kern_exec.c:434`), and dyld then tries to load two libraries into it before
+`main`. That is the one thing in this port's startup path that differs from the reference's and that no
+measurement has isolated — `fbprobe` was never injected and works; backboardd is injected and never opens
+the display.
+
+**Both variants are built and on disk**, so the first boot after the phone returns can settle it:
+
+| image | `inject.conf` | what it tests |
+|---|---|---|
+| `.work/fb-boot_a.inject.img` | the default (backboardd gets two libraries) | the current behaviour |
+| `.work/fb-boot_a.noinject.img` | **SpringBoard only** | whether injection is what stops backboardd |
+
+Both are 67,108,864 bytes and were built from the same kernel and the same `root.apfs` code — the only
+difference is that one line of `inject.conf`.
+
+**Prediction, written down before the test:** if `noinject` makes `kern.fb_client_tries` move and
+`inject` does not, the injected library is the blocker. If neither moves, injection is innocent and the
+wall is inside backboardd's own startup, which `ustacks=backboardd` (15.234) will show.
+
+**The default build is restored** — `root.apfs` is back to the full `inject.conf` — so the repository is in
+its normal state and the experiment lives in the two boot images.
