@@ -6953,3 +6953,74 @@ that was already known to be fine. That is why reading the placement back was wo
 code.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.282 A core conclusion checked against the logs, and the measurement it rested on never ran
+
+The project has treated this as settled:
+
+> "The injected library is irrelevant to the failure. `diag0` never appears, so it never loads."
+
+Checking it against run 113 rather than against the note:
+
+```
+$ tr -d '\000' < run113.log | grep -aoE "ADD0:[a-z]+" | ...
+ADD0:backboardd      <- 2 occurrences, complete
+ADD0:backbiardd      <- UART tearing of the same line
+ADD0:babkboardd
+
+$ tr -d '\000' < run113.log | grep -aoE "TRY:[A-Za-z]+:[0-9]+"
+(nothing)
+```
+
+Two things follow.
+
+**First, `ADD0:` does not mean what the note assumed.** `kern_exec.c:405` says it plainly:
+
+```c
+ * watched name only. "ADD0:" means the kernel put it in, "ADDE<n>:" that it failed.
+```
+
+So `ADD0:backboardd` means **the kernel inserted `DYLD_INSERT_LIBRARIES` for backboardd**. It says nothing
+about whether dyld then loaded the library, and it is not evidence for or against the constructor running.
+
+**Second, and worse: `kern.fb_diag` has never been printed by anything.** Grepping every reader:
+
+```
+fbprobe.c:26      reads it only to append its own tag
+dlopen_test.c:24  reads it only to append its own tag
+inject.c:78       the library's own append
+svc_test.c:77     reads it for its own report
+```
+
+**No program ever printed the string.** So "`diag0` never appears" was not an observation — the string was
+never displayed. The conclusion was drawn from a measurement that never executed.
+
+Whether the library loads is therefore **unknown**, not settled. It may well not load; there is simply no
+evidence either way.
+
+Fixed: the watcher that already survives the handover records the whole of `kern.fb_diag` at the 60-second
+mark:
+
+```
+FBDIAG: <whatever the string holds>
+```
+
+so the next run answers the question instead of repeating the assumption. Verified compiled (`FBDIAG` in
+`obj/init`).
+
+### 15.283 The instrument audit, complete: five defects, three of them mine, none found by running
+
+| # | section | what was wrong | how it would have misled |
+|---|---|---|---|
+| 1 | 15.265 | fb counters read only before launchd | always 0, whatever happened later |
+| 2 | 15.273 | `WATCH` printed a failed read as `0` | "not opened" for "could not ask" |
+| 3 | 15.275 | `REDWOOD EXECFAIL` skipped unnamed processes | no line at the earliest failure |
+| 4 | 15.278 | `ustack` output wrapped and was dropped | the one that says *where* it is stuck |
+| 5 | 15.280 | `psgrep -stack` in `rc.jobs`, which handover never runs | never asked at all |
+| 6 | **15.282** | **`kern.fb_diag` never printed** | **a settled conclusion with no measurement** |
+
+**The sixth is the one that matters beyond this port**: it was not a broken instrument but a missing one,
+and the absence of its output had already been written down as a finding. That is how a project talks
+itself out of a lead.
+
+**The goal is not met; the phone is off the USB bus.**
