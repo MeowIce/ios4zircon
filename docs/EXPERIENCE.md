@@ -14791,3 +14791,36 @@ not**, because the ring's damage is proportional to length.
 
 **Recorded because it is the fifth instrument defect of this session and the first one I introduced by improving the
 instrument: adding fields to a line in a lossy ring makes the line worse, not better.**
+
+### 15.496 FOUND: the method list claims 27,388,694 entries — a corrupted `count`
+
+The short line survived the ring (15.495's fix) and carried the three numbers:
+
+```
+ML3 ef c000000f cnt 27388694 ml 1a01b1130
+```
+
+| field | value | meaning |
+|---|---|---|
+| `ef` | `0xc000000f` | `kind = 3` (`small direct`), `entsize = ef & ~0xffff0003 = 12` — **valid** |
+| **`cnt`** | **27,388,694** | **the count field** |
+| `ml` | `0x1a01b1130` | a shared-cache address (`0x1a4…` range) |
+
+**`fixupMethodList` iterates `mlist->count` entries.** At 12 bytes each, **27 million entries is 313 MB** — **larger than
+SpringBoard.framework's entire `__objc_methlist` section.**
+
+**So the list's `count` field is wrong, and `fixupMethodList`'s `for (auto& meth : *mlist)` would run 27 million times**,
+reading a selector name and registering it on each pass. **That is the unbounded loop, and it is now a number rather
+than a theory.**
+
+**The header is otherwise valid** (`ef` decodes to a legal small list), **so this is not a truncation of the flags word —
+it is the *count* that is corrupt.**
+
+**What that means:** the shared cache presents `method_list_t` with a count that does not match its data. **A cache
+builder that wrote the list without its count, or that copied a count from the wrong list, produces exactly this.**
+
+**And the arithmetic is checkable against the image:** `0x1a01b1130 + 8 + 27388694*12` must fall inside the
+`__objc_methlist` section for the list to be sound — **it cannot, because the section is a few hundred KB.**
+
+**Recorded because it is the first *number* that explains the stall rather than a hypothesis, and because the short
+line survived exactly as 15.495 predicted.**
