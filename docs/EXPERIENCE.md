@@ -8597,3 +8597,43 @@ data supports — and the watcher's own health is now the thing to check, not ba
 `WATCH:` lines: run 122 has `WATCH: opens 1 calls 1` and `opens 2 calls 2`, so the watcher **is** alive and
 sampling. It therefore reached the 60 s fork. Which means `psgrep` was forked and produced nothing, and the
 reason is inside `psgrep` or in what it found.
+
+### 15.325 ANSWERED: "ustacks: no process called backboardd"
+
+The `ustack` instrument fired for the first time (after 15.324's timing fix), and it answered the question
+it was built for:
+
+```
+psgrep: the shared cache's slide 0
+ustacks: no process called backboardd
+```
+
+**backboardd does not exist as a process at 12 s**, 11 seconds after launchd logged
+`internal event: SPAWNED, code = 0` (line 1023) and `service state: xpcproxy`.
+
+**This settles the contradiction of 15.324.** The two readings were "exec failed" and "exec succeeded but
+stuck"; the measurement says the first, and explains why the second looked true: launchd did not respawn
+the job despite `KeepAlive`, because it still considers the job to be in `xpcproxy` and therefore not
+exited. **The process is gone; launchd has not noticed.**
+
+So the chain is:
+
+1. launchd spawns `xpcproxy` for the job — logged, code 0;
+2. `xpcproxy` runs (pid 15, `check_np [15(xpcproxy)]`);
+3. the `exec` into `/usr/libexec/backboardd` fails or the process dies immediately after it;
+4. **no `check_np [15(backboardd)]`, no `dyld[15]`, no `ENVV`** — the real binary never ran;
+5. by 12 s `kern.proc.all` has no such process;
+6. launchd leaves the job at `service state: xpcproxy` and never respawns it.
+
+**The failure is in step 3, and the instrument that would name it is `REDWOOD EXECFAIL`** — which did not
+fire. That hook is at `kern_exec.c:4803`, on the path where `exec_failure_reason` is set. Its silence means
+the exec did not fail *there*: either `xpcproxy` refused before calling `execve`, or the exec succeeded and
+the process died before its first syscall was recorded.
+
+**Distinguishing those two needs one thing: `xpcproxy`'s exit status, read by its parent.** launchd reports
+`service state` transitions; a job left at `xpcproxy` means launchd has not reaped it. **The next run should
+set `OS_ACTIVITY_DT_MODE` (already set) and read `log show`-equivalent output for the job's exit, or simply
+check whether `prod` shows a zombie.**
+
+**What is now certain, and was not before this run:** backboardd does not get to run. Every theory about
+dyld, signatures, `CS_RESTRICT` or `POSIXSpawnType` was asking about a process that never existed.
