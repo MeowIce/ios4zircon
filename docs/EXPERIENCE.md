@@ -11525,3 +11525,41 @@ lock screen, no frame — and a process that is alive and has burned CPU.
 
 **That is where the search belongs now**, and it is the first time this session has pointed at a specific
 interval in a specific process rather than at a mechanism.
+
+### 15.401 The hang watcher is armed and produces nothing, and its own thread is the reason to check
+
+`watch_for_hangs()` (called unconditionally at `inject_sb.c:1692`) starts a thread and, after **20 quiet
+seconds**, suspends the main thread and dumps its frames as `sb hang #N <symbol>`:
+
+```c
+	sb_main_thread = mach_thread_self();
+	pthread_create(&thread, NULL, hang_watch, NULL);
+	pthread_detach(thread);
+	...
+		if (thread_suspend(sb_main_thread) != KERN_SUCCESS) {
+			break;
+		}
+		...
+			keep_line("%s hang: the main thread has not answered for %u s (heartbeat %u)", ...);
+```
+
+**`keep_line` writes to `kern.redwood.say`** — the channel proven working in 15.396 — so a dump would appear as
+`!sb hang #N`.
+
+**Run 164 lasts 8 minutes (`07:00:21` → `07:08:25`) and produced zero `sb hang` lines.**
+
+**So one of three things is true, and the third is the interesting one:**
+
+1. `watch_for_hangs()` returned early — only on `sb_hangwatch=0`, which is not in the boot arguments (checked:
+   they are `cpus=1 handover=1 redwood_no_initpanic=1 ignition_level=0 gl=1 touch_lat=1 injectwatch=backboardd …`);
+2. `pthread_create` failed — but **15.374 measured thread creation working** (`create -> 0`, queue went 2 then
+   3), so this is possible but not the default expectation;
+3. **the watcher thread runs and `thread_suspend(sb_main_thread)` never returns**, or the heartbeat never looks
+   quiet.
+
+**The distinguishing fact is cheap and this section does not claim it:** `hang_watch` sets its thread name
+(`pthread_setname_np("redwood hang watch")`) as its first act, and the kernel's own ustack dump prints thread
+names. **A run whose ustack dump for SpringBoard shows a thread called `redwood hang watch` proves the watcher
+started; one that shows only the main thread proves it did not.**
+
+**Recorded so the next run checks that name rather than re-reading the watcher's logic**, which is correct.
