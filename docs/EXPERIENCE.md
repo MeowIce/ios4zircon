@@ -7471,3 +7471,41 @@ from a run:
 
 **The goal is not met.** iOS does not reach a Lockscreen or a Homescreen. The next step is one flash and
 one boot, and that needs the owner.
+
+
+### 15.296 The display enumeration checked against the rule ios-sweet reverse-engineered
+
+`dipa-studio/ios-sweet` booted iOS 16.7 to a Home Screen on a Redmi Note 10 Pro. Its notes give the
+framework's own rule for finding displays:
+
+> Display count = `/arm-io` children whose `device_type` starts with `"display-subsystem"` (count 0 →
+> `CreateDisplayList` returns NULL; more nodes than services → 30 s wait).
+
+Checking this port against it, in the order the rule cares about:
+
+**1. Does the device tree have such a child?** Only after the kernel publishes it.
+`MiniIOMobileFramebuffer.cpp:1990` `publishDisplayNode()` creates `disp0` with
+`device_type = "display-subsystem"`, `compatible = "redwood,framebuffer"`, and attaches it to `/arm-io`.
+It is called at `:2206`, **only if `fb->start(provider)` succeeded** — and `fbprobe` proved it does
+(`FBP:open:0`, `FBP:size:0:1125:2436`).
+
+**2. Is it the only one?** The loader builds `/arm-io` with exactly two children — `gic` and `uart0`
+(`mtkloader.c:1032` opens `arm-io`, `:1040` `gic`, `:1048` `uart0`, `:1056` closes). Neither has
+`device_type = display-subsystem`. **Android's own DT has no `/arm-io` at all**
+(`ls /proc/device-tree/arm-io` → absent), so nothing is inherited from LK.
+
+**So the count is 1 node, and the kernel registers 1 `IOMobileFramebuffer` service.** Equal — the 30 s
+mismatch wait does not apply, and `CreateDisplayList` cannot return NULL for count 0.
+
+**3. What the framework does with the node.** dipa's RE: the match callback reads only `dfr`, `AppleTV`
+and `external` off the service, and the name `AppleCLCD` is not required — any `IOMobileFramebuffer`
+subclass matches. `canvas-width`/`canvas-height` are read as 4-byte `CFData` from the IOService-plane
+parent and are optional. This port sets none of those (`docs/EXPERIENCE.md` 15.19x: adding `external`
+or the canvas properties was tried and removed because the working reference sets none).
+
+**Verdict: the display enumeration path matches the rule on every point that can be checked statically.**
+If `FBDISPLAY: CreateDisplayList -> 1` on the next run, the framework found the display and everything
+downstream is backboardd. If it returns 0, one of the three facts above is wrong at runtime and the
+`fbdisplay` output will name which, because it prints the count and the first entry's properties.
+
+**Not verified:** the runtime value. Everything above is the code path and the tree, read statically.
