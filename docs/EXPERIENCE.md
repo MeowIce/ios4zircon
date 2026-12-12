@@ -9066,3 +9066,52 @@ declares a Mach service and does check in.
 
 **Already built and in the image: `xpcproxy_idversion=1`.** It is a keeper — it turned the `xpcproxy` path
 from universally failing into working for four jobs.
+
+### 15.336 The two gates, and the hypothesis confirmed by a control
+
+Run 126 was the first to test `xpcproxy_idversion=1`. Comparing our own jobs inside that single run gives
+the control the hypothesis needed:
+
+| job | MachServices | reached `running` |
+|---|---|---|
+| `com.redwood.demo` | **0** | **yes** |
+| `com.redwood.nullcomm` | 11 | no |
+| `com.redwood.varstore` | 0 | no (ran and exited 0 — a one-shot) |
+| `com.redwood.wifi` | 0 | no |
+| `com.apple.backboardd` | 18 | no |
+
+**`demo` is the only job with no Mach services that is meant to stay up, and it is the only one that
+reaches `running`.** `nullcomm`, with 11, stops exactly where backboardd does:
+
+```
+com.redwood.nullcomm [21] <Notice>: internal event: SPAWNED, code = 0
+com.redwood.nullcomm [21] <Notice>: internal event: SOURCE_ATTACH, code = 0
+(and nothing more)
+```
+
+**So the hypothesis of 15.335 is confirmed: a job that declares Mach services must check in with launchd,
+and the check-in is what fails.** A job with none is `running` as soon as it is spawned, which is why `demo`
+shows up.
+
+### 15.337 And the trade-off, which is now explicit
+
+The `xpcproxy_idversion` hunk exists for a reason its own comment gives (`kern_exec.c:7159`):
+
+> RunningBoard keeps the audit token of such a process from before the exec and never takes the newer one:
+> every entitlement check it made for it failed ... Safari's web processes got no assertions
+
+So **with** the exception (the default), the audit token stays valid — and `xpcproxy` jobs fail **before**
+exec. **Without** it (`xpcproxy_idversion=1`), jobs reach `running` — and any daemon holding an audit token
+from before the exec sees the old image.
+
+**Run 126 shows the first half working and the second half not yet reaching anything that cares**, because
+the jobs that would exercise RunningBoard's assertion path (`runningboardd`, `backboardd`, SpringBoard) do
+not get past the check-in.
+
+**So the two gates are ordered, not independent:**
+
+1. `xpcproxy` must survive to `exec` — `xpcproxy_idversion=1` achieves that (run 126);
+2. the resulting process must complete its Mach-services check-in — **still failing**, and it is where
+   `nullcomm` and backboardd both stop.
+
+**Neither is understood well enough to change safely, and the second is the current wall.**
