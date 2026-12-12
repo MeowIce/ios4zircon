@@ -10582,3 +10582,52 @@ this record has been resolving frames against (`0x1A25E4000->0x1A941FFFF`, `0x18
 
 **One line to fix, or one call to make answerable: `xpcproxy`'s `posix_spawn` must return.** Everything the user
 can see follows from it.
+
+### 15.376 The "userspace lock" frames are a syscall stub, not a lock — 15.371 corrected
+
+15.371 read `885f7e69 6b08013f 54ffff41` at `0x6b31c` as an `os_unfair_lock` spin. That code is real, but it is
+**not the function the blocked thread is in.** Walking back from the frames for the prologue
+(`stp x29,x30,[sp,#-N]!`) puts them here:
+
+**`0x1c2615528` is inside a 24-byte wrapper at `0x5f6d514`:**
+
+```
+a9bf7bfd  stp  x29, x30, [sp, #-16]!
+910003fd  mov  x29, sp
+97fff750  bl   0x5f6b25c          <- the only call it makes
+910003bf  mov  sp, x29
+a8c17bfd  ldp  x29, x30, [sp], #16
+d65f03c0  ret
+```
+
+**and that callee is a syscall stub:**
+
+```
+a9be4ff4  stp  x28, x29, ...
+910043fd  mov  x29, sp
+aa0003f3  mov  x19, x0
+f00fb908  adrp ...
+f9467d08  ldr  ...
+f9401508  ldr  x8, [x8]
+d63f0100  blr  x8               <- indirect call through a function pointer
+```
+
+**That is `_syscall` / `__syscall`'s shape: load the syscall's implementation from the commpage (or the
+`libsystem_kernel` table) and call it.** So the thread is **inside a system call**, entered indirectly.
+
+**So 15.371's conclusion — "a userspace lock in libSystem" — is withdrawn.** The `ldaxr/cmp/b.ne` I found at
+`0x6b31c` is in a *different* function in the same subcache, and a `sc 0` stack that goes through a syscall
+stub means the thread is **in the kernel** (its PC is in user space only because the kernel took no register
+snapshot it can report, or the thread is between the `svc` and its return).
+
+**What this restores:** the `sc 0` threads are the *same* class as `sc 244` ones — blocked in a syscall, just
+with the syscall number not recorded (`sc 0`) because the thread's `uthread.syscall_code` had not been written
+when the snapshot was taken.
+
+**Which makes the record consistent again:** every blocked thread in this port is blocked in a system call.
+**There is no userspace deadlock, and the panel is blank because `backboardd` is in the same syscall the
+xpcproxies are in — not because of a lock.**
+
+**This is the third withdrawal this session (15.368's "all in the segment load", 15.372's "the holder is another
+thread", and now this). All three came from reading a value without checking that it belonged to the thing
+being described.** The record keeps them so the mistake is visible.
