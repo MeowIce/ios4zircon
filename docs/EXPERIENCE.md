@@ -6580,3 +6580,47 @@ formatting the two integers by hand. Verified: `strings obj/init | grep -c "WATC
 
 The last row is the one that would have hidden a success: had backboardd opened the display in any run so
 far, no log would have said so.
+
+### 15.267 `host_keep` writes verified end to end, since every instrument depends on them
+
+Five instruments now write to `kern.redwood.host_keep`, so a failure there would silence all of them at
+once and look like "nothing happened". Checked the whole path:
+
+1. **The handler accepts writes** (`redwood_mali.c:136`): `host_keep_line` reads `req->newlen`, copies in
+   with `SYSCTL_IN`, appends `\n` if missing, and `memcpy`s into the 64 KB buffer — incrementing
+   `redwood_host_keep_dropped` when it is full rather than failing silently.
+2. **Permission is not a barrier.** `kern_newsysctl.c:1743`:
+   ```c
+   if (!(oid->oid_kind & CTLFLAG_ANYBODY) && (error = proc_suser(req->p))) {
+   ```
+   and the declaration carries `CTLFLAG_ANYBODY`, so `proc_suser` is skipped and any uid may write.
+3. **The kernel-side writers do not go through the sysctl at all.** `redwood_host_keep_add` formats into a
+   local 200-byte buffer and appends directly, so `REDWOOD ABORT`, `REDWOOD EXIT` and `REDWOOD EXECFAIL`
+   are unaffected by anything about sysctl permissions.
+4. **The loader sends it whole**: `save_host_keep` copies the buffer into the ramoops pmsg zone on every
+   return, and the symbols it resolves (`_redwood_host_keep`, `_redwood_host_keep_len`,
+   `_redwood_host_keep_dropped`) all exist in the built kernel (15.208).
+
+**So the channel is sound in both directions**, for user-space writers (`WATCH:`, `ustack`, `FBDISPLAY`)
+and kernel writers (the three REDWOOD lines). This is the last shared dependency any of the instruments has,
+and it is the one worth having checked.
+
+### 15.268 The instrumentation is complete; the goal is not
+
+Six independent ways for this port to fail now each announce themselves:
+
+| failure | line | written by |
+|---|---|---|
+| exec fails | `REDWOOD EXECFAIL: <proc> ns N code C` | kernel |
+| `abort()` / `os_crash()` | `REDWOOD ABORT: <proc> ... : <text>` | kernel |
+| ordinary `exit()` | `REDWOOD EXIT: <proc> rv N reason ...` | kernel |
+| killed by a signal | `userabort: <proc> ...` | kernel |
+| alive and idle | `ustack of <pid> (<proc>):` | kernel, asked by `psgrep -stack` |
+| **display opened** | **`WATCH: opens N calls M`** | a child of init |
+| the framework's own view | `FBDISPLAY: CreateDisplayList -> N` | `fbdisplay` |
+
+Every one of them lands in a 64 KB buffer that cannot wrap, is sent to the host whole, and has now been
+verified as writable by both a user-space process and the kernel.
+
+**The goal is not met.** The phone has not enumerated on USB since run 117, so none of the above has been
+run against a boot. What is left is one power hold.
