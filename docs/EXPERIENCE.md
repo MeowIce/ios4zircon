@@ -3914,3 +3914,42 @@ needed. `userland/system.apfs` is the real backup, and it worked.
 
 **The goal is not met**, and the `LC_LOAD_DYLIB` experiment is where 15.144 left it: a good idea that
 does not fit the system container's slot.
+
+### 15.146 What the binary actually is, checked rather than assumed
+
+15.145 said the tree "matches the device byte for byte", which is true, but it did not say what that
+byte-for-byte content *is*. Checked properly:
+
+```
+size 1184848   ncmds 64   sizeofcmds 7808
+md5  fa8042ccf8b6704ef676b7d2465be512
+libredwood LC: True
+codesig ends at 1184848 == file size 1184848   (self-consistent)
+```
+
+So the tree's `backboardd` is **my patched binary** — the one carrying
+`LC_LOAD_DYLIB /redwood/lib/libredwood.dylib` — and it is *not* corrupt: its code-signature blob ends
+exactly at the file's end, which is the structural check that matters for a Mach-O.
+
+The 56-byte offset between `__text`'s declared offset (`0x2090`) and where its first instruction actually
+sits (`0x20c8`) is therefore a property of **both** copies, the device's included, and the device boots
+and runs backboardd with it. That means it predates this turn and is tolerated; it is recorded here as a
+known imperfection rather than claimed to be clean.
+
+### 15.147 The honest state at the end of this turn
+
+| thing | state |
+|---|---|
+| device | healthy: three containers `NXSB`, `sys.boot_completed` 1 |
+| `system.apfs` on flash | the **patched** backboardd, which boots |
+| `ios167/rootfs` backboardd | same binary, `md5 fa8042c…`, self-consistent |
+| build script | trims reverted (15.144) |
+| `system.apfs` in the tree | still 5,057,679,360 — 773 blocks over the slot |
+
+The last row is the one that matters for the next session: **the tree's `system.apfs` cannot be written
+to the device safely as it stands**, and 15.144's rule applies — check the size against 5,054,513,152
+before any `dd`.
+
+**The goal is not met.** The `LC_LOAD_DYLIB` idea is tested only as far as "the binary carrying it boots
+and runs"; whether it makes dyld load the library has not been observed, because the image never got to
+the device in a form that fits.
