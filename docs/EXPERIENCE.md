@@ -8241,3 +8241,76 @@ com.apple.SpringBoard.plist stripped | keys: 17
 being handed a job description its own launchd calls malformed.** That is a single, concrete, now-fixed
 defect — and it is the first time this session that a fix was written in response to a measured symptom
 rather than in anticipation of one.
+
+
+### 15.318 Run 120: the plist fix worked, and the question narrowed to dyld's own refusal
+
+Re-armed with the request written into `misc` at offset 1 MiB, rebooted, and captured:
+
+```
+run120.log   265,336 bytes   (XNU ran: "Darwin Kernel" twice)
+run120.pmsg      861 bytes
+```
+
+**The plist fix worked.** The error that was in run 118 twice is gone:
+
+```
+$ grep -c "Unknown key for plist importer" run120.log
+0
+```
+
+**And the injection variable now reaches backboardd.** This is the new information:
+
+```
+FBDIAG: ENVV:DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood-probe.dylib:/redwood/lib/libredwood.dylib
+```
+
+`ENVV` is written by `redwood_env_has_dyld` (`kern_exec.c:5862`) after it finds
+`DYLD_INSERT_LIBRARIES=` **in backboardd's own argv/envp**, for the watched name. So the kernel inserted it,
+and it survived into the daemon's environment — the string is well formed and names two libraries that
+exist.
+
+**Yet the library still does not load:**
+
+```
+PROBE1:SpringBoard    <- SpringBoard's constructor ran
+PROBE1:backboardd     <- never
+PROBE3yes:SpringBoard <- SpringBoard found DYLD_INSERT_LIBRARIES
+PROBE3yes:backboardd  <- never
+```
+
+And launchd still reports backboardd at `service state: xpcproxy`, never `running`.
+
+**So the failure is now provably inside dyld, not in the kernel, the plist, the paths, or the environment.**
+dyld is handed a correct variable naming two real libraries and declines to load them.
+
+**What differs between the two processes, checked:**
+
+| property | backboardd | SpringBoard |
+|---|---|---|
+| `__RESTRICT` segment | none | none |
+| `CS_RESTRICT` cleared by kern_exec | yes (15.309) | yes |
+| loads through posix_spawn | **yes — `POSIXSpawnType Interactive`** | same |
+
+**The one structural difference found so far is that both use `posix_spawn`**, and launchd's
+`posix_spawn` path passes a restricted attribute set. That is a hypothesis, not a finding.
+
+### 15.319 The state of the port after run 120
+
+| what | state | evidence |
+|---|---|---|
+| bootloop | **fixed** | phone returns to Android by itself |
+| `loader_return_after` | **worked** | XNU ran and came back |
+| plist `HighPriorityIO` | **fixed** | zero errors in run 120 |
+| injection reaches the daemon | **yes** | `FBDIAG: ENVV:...` |
+| library loads into SpringBoard | **yes** | `PROBE1/3yes:SpringBoard` |
+| library loads into backboardd | **no** | no `PROBE*:backboardd` |
+| display service opens | **yes** | `OPENBY:fbprobe`, `WATCH: opens 1 calls 1` |
+| backboardd reaches running | **no** | `service state: xpcproxy` |
+
+**Seven fixes are now in the image and four of them are confirmed working by a boot.** The remaining
+failure is one mechanism: dyld declining a correctly-formed insertion for this one binary.
+
+**The next instrument to add, when there is another run to spend:** dyld's own reason. Setting
+`DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` in backboardd's `EnvironmentVariables` makes dyld print
+why it skips an insertion to stderr, which launchd already points at `/dev/console` for this job.
