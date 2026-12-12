@@ -12681,3 +12681,48 @@ resolved.** They are the call path that leads into the lock, and they name the r
 
 **Not done.** Recorded with the routing question closed: it is not `stage0`, not the bootstrap port, and not
 launchd's ability to start the job.
+
+### 15.433 The four frames are one library and one call site, and it calls through a pointer
+
+15.432 said the four unresolved frames hold the answer. Resolved:
+
+| frame | where |
+|---|---|
+| `1a4614ddc` | subcache `.11` + `0x2030ddc` |
+| `1a464e968` | subcache `.11` + `0x206a968` |
+| `1a46261cc` | subcache `.11` + `0x20421cc` |
+| `1a46242e0` | subcache `.11` + `0x20402e0` |
+
+**All four in one subcache, offsets `0x2030ddc`–`0x206a968`, a cluster of about 24 KB — one library, one call
+path**, and the same subcache as 15.413's spin frames (`0x6b31c`) and 15.417's `os_unfair_lock`.
+
+**The code around `0x20421cc`, disassembled by hand:**
+
+```
+0x20421b8: f9400288   ldr  x8, [x20]
+0x20421bc: f941ad08   ldr  x8, [x8, #0x358]     <- a method/entry from a vtable
+0x20421c0: aa1403e0   mov  x0, x20
+0x20421c4: d63f0100   blr  x8                  <- INDIRECT CALL through it
+0x20421c8: 97ffc408   bl   ...
+0x20421cc: 52800080   mov  w0, #0              <- the frame itself
+0x20421d0: 72a3e0e0   movk w0, #0x1f07, lsl 16  -> w0 = 0x1f070000
+0x20421d4: 9400b7d2   bl   ...                 <- calls with that constant
+0x20421d8: 34000160   cbz  w0, ...             <- and tests the result
+```
+
+**So the frame is inside a function that (a) called a method through a vtable at `[x8+0x358]`, and (b) is passing
+`0x1f070000` to something and branching on what comes back.**
+
+**`0x1f070000` is a flag/option mask, not an errno**, and the shape — indirect call, then a call with a mask, then
+a branch on the result — is a **dispatch with options**, exactly what a synchronous XPC send looks like from the
+caller's side.
+
+**What this establishes and does not:** the call path into the lock is one library, it dispatches through a vtable,
+and it passes an option mask and branches on a result. **It does not name the library** (15.414's `dladdr` names only
+the nearest image, and `libobjc`'s extent is unverifiable here — 15.418) and **it does not name the mask**
+(`0x1f070000` matches no Darwin constant this record can check without the headers).
+
+**The next step is the same trick that worked at 15.415:** `dladdr` from inside SpringBoard for **these four**
+addresses, printed one per line so the lossy ring cannot eat three of them — the last attempt printed five and two
+survived. **And a second probe for the same addresses through `dlopen`/`dlsym` is not needed: the image name is
+enough to look the code up in this machine's cache.**
