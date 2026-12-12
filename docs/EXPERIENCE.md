@@ -9543,3 +9543,44 @@ second sample with the *kernel* stack would settle it. That is a smaller change 
 
 **Recorded with the offsets so the next attempt starts here** rather than re-deriving the split-cache layout:
 subcache `.11`, mapping `0x1a25e4000-0x1a9420000`, pc at `fileoff 0x207c8b0`, call target at `0x202fe44`.
+
+### 15.351 The syscall instrument is built and safe, but run 129 was one second long
+
+`kern.redwood.ustack` now prints the syscall a thread is in:
+
+```
+ustack t0 state %#x sc %u stops %d cpu %u+%u ms: %pc %lr ...
+```
+
+built with `grep -c "sc %u"` = 2 in the kernel, and the accessor is:
+
+```c
+uint32_t
+redwood_thread_syscall(thread_t th)
+{
+	struct uthread *ut = get_bsdthread_info(th);
+	return (ut != NULL) ? (uint32_t) ut->syscall_code : 0;
+}
+```
+
+`get_bsdthread_info` is `(struct uthread *)((uintptr_t)th + sizeof(struct thread))` — pure pointer
+arithmetic on a thread the caller already holds a reference to, so the accessor cannot fault.
+
+**And it was never called: run 129's console spans `07:00:24` to `07:00:24` — one second.** No job reached
+`running`, and pmsg holds 422 bytes with no `ustack` line at all.
+
+**What run 129 did do:** the framebuffer opened twice (`OPENBY:fbprobe`, `WATCH: opens 1 calls 1` then
+`2 calls 2`), `CreateDisplayList` returned non-zero with a NULL array, and the loader's summary is normal —
+`** Stackshot Succeeded **`, `=== end of XNU log ===`, `host_keep: 422 bytes`, `starting Android`. No panic
+string.
+
+**So this is the non-determinism of 15.341 again**, in its most extreme form: a boot that reached the
+display and then ended inside a second. It is not a regression from the syscall change — that code had not
+run.
+
+**The instrument is ready and one run that lasts long enough will use it.** Recorded so the next attempt
+does not rebuild it.
+
+**How to make such a run more likely, from what the session has measured:** every long run (120, 123, 126,
+127, 128) had a working `ustack` or `host_keep` capture; the short ones (125, 129) did not. The difference
+has not been isolated, and this section does not claim one.
