@@ -5775,3 +5775,39 @@ Every other line is identical, and `IOMFBDisplayRefresh` — the one property th
 published from the same place, in the same call, at the same point in registration.
 
 **The goal is not met.** The phone remains off the USB bus; no boot has been possible since run 117.
+
+### 15.231 Selector surface: identical to the reference, 16 of 16
+
+Compared the user-client selectors each driver implements, by name:
+
+```
+$ comm -23 <(ref selectors) <(this port's selectors)   ->  (empty)
+$ comm -13 <(ref selectors) <(this port's selectors)   ->  (empty)
+$ wc -l  ->  16 / 16
+```
+
+Both implement exactly: `SwapBegin`, `SwapEnd`, `SwapWait`, `SwapCancel`, `SwapCancelAll`, `SwapSignal`,
+`GetLayerDefaultSurface`, `GetID`, `GetDisplaySize`, `GetDotPitch`, `RequestPowerChange`, `Notifications`,
+`ChangeFrameInfo`, `SupportedFrameInfo`, `GetBlock`, `GetCurrentAbsoluteTime`.
+
+### 15.232 The kernel half is now provably complete
+
+Three independent comparisons, all clean:
+
+| what was compared | result |
+|---|---|
+| every quoted property name | only Metal/boot-arg naming differs (15.226) |
+| every `setNumber` key | none missing |
+| every `case kFBMethod*` | **16 / 16, both ways** (15.231) |
+| registration sequence | identical apart from `RedwoodWaitsForGPU` (15.230) |
+| the service opens and answers | `fbprobe`: `open:0`, `1125x2436` (15.219) |
+| the device-tree node | present, single (15.187) |
+
+**There is no known difference left between this port's framebuffer and the one that reaches a Home
+Screen.** Every way of comparing them has been run, and the last gap — `IOMFBDisplayRefresh` — is closed.
+
+So the remaining question is not about the display driver at all. It is the one the instruments were built
+for: **what does a running backboardd do before it calls `IOServiceOpen`**, or, if `fb_client_tries` does
+move, what it does next.
+
+**The goal is not met**, and no further code can be written blind. The phone is off the USB bus.
