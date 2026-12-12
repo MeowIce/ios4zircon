@@ -4969,3 +4969,34 @@ and fastboot from run 117's panic and needs a long power hold.
 | `on-demand-only mode: com.apple.backboardd` absent | the user domain activated |
 | `kern.fb_client_tries` > 0 with `TRY:backboardd:0` | backboardd asked for the display |
 | `REDWOOD ABORT: <proc> ...: <text>` | whatever still dies, and Apple's own sentence for why |
+
+### 15.197 The keybag chain verified from both ends, in the binaries themselves
+
+Not assumed — read out of the files that will run:
+
+| side | evidence |
+|---|---|
+| `aks_restore` writes | `#define DIR "/private/var/keybags"`, `#define BAG DIR "/systembag.kb"` (`src/aks_restore.c:23-24`) |
+| `keybagd` reads | strings: `/private/var/keybags`, `keybags`, `systembag` |
+| `usermanagerd` uses | strings: `/private/var//keybags/usersession.kb`, `/private/var//keybags/usersyncbag.kb` |
+| the kernel gates it on | `aks_keys` (`MiniAppleKeyStore.cpp:255`), now in the loader: `grep -o "aks_keys=1" .work/fb/mtkloader.c` -> matches |
+| it is built | `obj/aks_restore`, 67,480 bytes, its message intact |
+| it is in the image | `root.apfs`: `bin/aks_restore` 67,480 bytes |
+| init runs it | `obj/init` contains `/redwood/bin/aks_restore` and `aks_restore: status %#x` |
+
+The double slash in usermanagerd's paths (`/private/var//keybags`) is the same path — no mismatch.
+
+**Every link is a file that exists or a line that compiled**, so the next boot either makes the bag or
+prints why not. That is the difference between this and the previous several theories, which were all
+about properties that turned out to be unnecessary.
+
+### 15.198 What remains, and it needs the phone
+
+Three things left, all of them measurements rather than code:
+
+1. **boot with the aligned framebuffer** — does anything change in the display enumeration;
+2. **read `kern.fb_client_tries`** and the `TRY:<proc>:<type>` tag — did backboardd ask at all;
+3. **a frame on the panel** — the goal.
+
+All three need `adb`/`fastboot`, and the phone has been silent since run 117's panic. The one action that
+brings it back is a long power hold, which cannot be done over USB.
