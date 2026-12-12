@@ -7349,3 +7349,42 @@ Three confident claims this session that the evidence refuted:
 
 **Each was asserted before being checked.** The checks that refuted them took one command each. The lesson
 is not "be careful" but "run the one command before the paragraph".
+
+
+### 15.293 Android's own cmdline as ground truth, and three theories it settles
+
+With the phone back on slot B, its own kernel parameters can be read directly instead of inferred.
+`/proc/cmdline` on Android says:
+
+```
+ramoops.mem_address=0x48090000 ramoops.mem_size=0xe0000
+ramoops.pmsg_size=0x10000 ramoops.console_size=0x40000
+```
+
+and `platform.h` has:
+
+```c
+#define PLAT_RAMOOPS_CONSOLE      0x48090000ULL
+#define PLAT_RAMOOPS_CONSOLE_SIZE 0x40000u
+#define PLAT_RAMOOPS_PMSG         0x480d0000ULL
+#define PLAT_RAMOOPS_PMSG_SIZE    0x10000u
+```
+
+`0x48090000 + 0x40000 = 0x480d0000`, and `+0x10000 = 0x480e0000`, which is `0x48090000 + 0xe0000`.
+**The loader's split matches Android's exactly.** No defect.
+
+`/sys/class/drm/card0-DSI-1/modes` says `1220x2712`, and `platform.h` agrees (`PANEL_W 1220u`,
+`PANEL_H 2712u`). The driver's `kFBDefaultWidth 1125` / `kFBDefaultHeight 2436` is **not** a mismatch: it
+is a deliberate choice to render at iPhone size and scale bilinearly to this panel, documented at
+`MiniIOMobileFramebuffer.cpp:209` with `fb_filter` as the tunable. Cleared.
+
+Three checks, one command each, no defect in any of them. Recorded because these are the known-good
+numbers to compare against when something does look wrong:
+
+| what | Android | the port |
+|---|---|---|
+| console ramoops | `0x48090000 + 0x40000` | same |
+| pmsg ramoops | `0x480d0000 + 0x10000` | same |
+| panel mode | `1220x2712` | same (`PANEL_W/H`) |
+| iOS render size | n/a | `1125x2436`, scaled by design |
+| panel driver | `panel-n16u-42-02-0a-dsc-vdo` | same panel, `mtktouch`/DSI set by the loader |
