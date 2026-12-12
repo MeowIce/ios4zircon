@@ -5000,3 +5000,44 @@ Three things left, all of them measurements rather than code:
 
 All three need `adb`/`fastboot`, and the phone has been silent since run 117's panic. The one action that
 brings it back is a long power hold, which cannot be done over USB.
+
+### 15.199 `aks_restore` also needed its entitlement, and it was unsigned
+
+Building `aks_restore` and running it is not enough. The kernel checks **two** gates before it will make a
+bag, in this order (`MiniAppleKeyStore.cpp:785`, then `:420`):
+
+```c
+	if (gAKSKeys) {                       /* boot-arg aks_keys (line 785) */
+		IOReturn ret = keysMethod(selector, args);
+		...
+	fDevice = hasEntitlement(owningTask, "com.apple.keystore.device");   /* line 420 */
+```
+
+`src/aks_restore.entitlements` carries exactly that key and says so in the source header, and the build was
+not signing with it — `aks_restore` was being produced unsigned, so `keysMethod` would have answered
+`BadPerm` and the bag would not have been made *even with the binary present and `aks_keys=1`*.
+
+Fixed with the same pattern the build already uses for `bt_test`/`record_test`/`battery_test`:
+
+```sh
+{ ${LDID:-ldid} -Ssrc/aks_restore.entitlements obj/aks_restore 2>/dev/null ||
+  echo "build.sh: no ldid: aks_restore is unsigned and cannot make the system bag"; }
+```
+
+Verified, in the binary and in the image:
+
+```
+$ ldid -e obj/aks_restore          -> <key>com.apple.keystore.device</key><true/>
+root.apfs bin/aks_restore           -> 68816 bytes (67480 + the signature blob), ent present
+```
+
+**So the keybag link needed five things, each of which was absent and each now verified present:**
+
+1. the binary built (`obj/aks_restore`);
+2. **signed with `com.apple.keystore.device`** (this section);
+3. shipped in `root.apfs` (68,816 bytes);
+4. run by `init` before the handover;
+5. `aks_keys=1` in the boot arguments.
+
+Any one of the five missing would have left the chain broken with the same symptom, which is why it read as
+one mystery for so long.
