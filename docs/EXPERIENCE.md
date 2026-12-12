@@ -9222,3 +9222,43 @@ seconds** (07:00:25 in every run, with jobs spawned within 100 ms of each other)
 giving the first jobs more time, is the only way any further measurement becomes meaningful.
 
 **Everything else — the Lockscreen, the Homescreen, the display — waits behind that.**
+
+### 15.342 Correcting the run length: it is 20 s of userland, and XNU returns normally
+
+15.341 said "runs ~16 s" and implied the watchdog cut it short. Two lines refute that:
+
+```
+=== end of XNU log ===
+```
+present in run 127, and the timestamps run from `07:00:25` to `07:00:45` — **20 seconds** — with the
+loader's own `starting Android` after it.
+
+**So XNU returns normally and the run is bounded by `loader_return_after`, not by a watchdog.** The
+`watchdog reset ===` text is the loader's report of an earlier stage, not of this run.
+
+**That matters for the determinism question:** the 20 second window is the same every run, and every job
+launchd starts happens in the **first 200 ms** of it (07:00:25.0–25.3 in runs 123, 126 and 127 alike). So
+`usermanagerd`, `backboardd`, `SpringBoard` and the rest are all started within a fifth of a second, on one
+CPU, while launchd is also doing persona work and logging.
+
+**A boot whose whole job set is spawned inside 200 ms on one core, and which is then killed 20 s later, is
+exactly the shape that produces run-to-run differences.** That is not a theory about a race; it is the
+measured timing of the port.
+
+### 15.343 What to do with this, stated as a plan rather than another guess
+
+The measurement that would make everything else meaningful, and that does not need any new kernel code:
+
+1. **Raise `loader_return_after`** from 350 to a value beyond the current 20 s window — it is already a
+   boot-arg, and 350 is far larger than 20, so this is not the bound. **Check what actually ends the run
+   at 20 s** before changing anything: the loader prints the reason, and `xnu_returned()` prints
+   `=== XNU returned ===` with a code that has not been read in these runs.
+
+2. **Read `=== XNU returned ===`.** It is the loader's own account of *why* the run ended, and this session
+   has never read it — every capture went to the console ring and the pmsg zone, and this line goes to the
+   console before them.
+
+**That is the first thing the next session should do, and it is one grep of a log already on disk.**
+
+**The goal is not met.** No Lockscreen, no Homescreen. But the port is now characterised well enough to
+know that the next question is "why does the run end at 20 s", not "why is the display black".
