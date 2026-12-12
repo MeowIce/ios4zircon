@@ -4483,3 +4483,32 @@ as `STR ...`, so the exception's reason string is readable even though it was ne
 
 Everything else is in place: the display service matches, opens with type 0 and answers 1125x2436
 (`fbprobe`, run 106), launchd no longer panics (runs 106/107), and backboardd execs and stays running.
+
+### 15.174 Correction: `ADD0` x9 was one exec, printed nine times by a poller
+
+15.169 and 15.171 read `ADD0:backboardd` nine times as nine execs. **It is not.** Every one of the nine is
+a `svc_test fb diag:` line — `svc_test` is a poller that prints `kern.fb_diag` on a timer, and the string
+did not change between prints:
+
+```
+svc_test fb diag: ADD0:backboardd     line 1515
+svc_test fb diag: ADD0:backboardd     line 1600
+svc_test fb diag: ADD0:backboardd     line 1601
+...
+```
+
+`svc_test fb diag` appears 5 times as that exact prefix and 9 times counting UART-mangled variants, and every
+`ADD0` is inside one of them. **`kern.fb_diag` is a single 256-byte string, not a log** — it holds the last
+thing written, and this port reads it through a poller, so repeats of it mean nothing.
+
+What survives this correction:
+
+- **backboardd execs once and launchd reports it `running`** (`check_np [7(...)]`, `service state: running`).
+  Whether it later restarts is not measurable from this log.
+- **SpringBoard is what dies**, with a code rather than a signal (`crashed 1 times` at pid 4, `crashed 2
+  times` at pid 24, `exited with exit ...`).
+- **Nobody opens the display**: `opens 0` in all 27 samples.
+
+The lesson this port keeps paying for: **a scratch register sampled by a poller is not a log.** Any count
+taken from `kern.fb_diag` needs the line that printed it checked, because the same value prints again and
+again.
