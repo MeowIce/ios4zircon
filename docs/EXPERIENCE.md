@@ -5454,3 +5454,55 @@ inside backboardd — which is what `fb_client_tries` and `REDWOOD ABORT` are fo
 
 Both probes are also in `rc.jobs`, so they run a second time once launchd does start, and the two answers
 can be compared.
+
+### 15.217 `fbdisplay`'s target symbol verified against the SDK, not assumed
+
+`IOMobileFramebufferCreateDisplayList` is what `fbdisplay`(15.216) looks up with `dlsym`. Checked against
+the SDK's own export list rather than trusting the name from a reverse-engineering note:
+
+```
+$ grep -oE "_IOMobileFramebuffer[A-Za-z]+" \
+    theos/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer.tbd
+_IOMobileFramebufferCreateDisplayList
+_IOMobileFramebufferOpen
+_IOMobileFramebufferOpenByName
+_IOMobileFramebufferGetDisplaySize
+_IOMobileFramebufferGetDotPitch
+_IOMobileFramebufferGetFrameworkInfo
+...
+```
+
+So it is a **public export of the framework**, the `dlsym` will resolve, and so will `IOMobileFramebufferOpen`
+if a later probe wants the open path without going through IOService.
+
+`obj/fbdisplay` verified after the build:
+
+- contains `IOMobileFramebufferCreateDisplayList`, `FBDISPLAY: CreateDisplayList -> %d, array %s`,
+  `FBDISPLAY: CFArray has %ld entries` (so the failure paths are distinguishable in `host_keep`);
+- links only `CoreFoundation`, `libSystem`, `dyld` — no private framework is linked at build time, which is
+  what lets it load on a runtime whose cache layout differs.
+
+### 15.218 The work that can be done without the phone is done
+
+Everything below is committed, built into `.work/fb-boot_a.img`, and verified present in the artefact
+rather than assumed:
+
+| what | where it is verified | state |
+|---|---|---|
+| keybag chain, 7 links | `root.apfs` + `llvm-nm` + `ldid -e` | complete |
+| `IOWatchdog` stand-in | `strings` count 1 | registered |
+| framebuffer aligned to the working reference | no `external`, no loader `disp0` | matches |
+| `kern.fb_client_tries` + `TRY:<proc>:<type>` | 7 references in the kernel | compiled |
+| `REDWOOD ABORT` -> ring **and** `host_keep` | string appears twice | compiled |
+| `fbdisplay` / `fbprobe` from `init` before handover | `obj/init` contains the path | wired |
+| `tolog` / `psgrep` in every image | `root.apfs` 66,768 / 67,144 | shipped |
+| watchdog 420 s, `applog=1`, `ustacks=` | in `.work/fb/mtkloader.c` | set |
+
+**What is left is one boot.** The phone has not answered `adb` or `fastboot` since run 117 and is not
+enumerated on the USB bus at all (`Get-PnpDevice` shows no Android device), so the one action that unblocks
+this — a long power hold — cannot be done over USB.
+
+**Where the next session starts:** flash `.work/fb-boot_a.img`, boot, and read three things in this order —
+`ask /redwood/bin/fbdisplay: status 0x..` and the `FBDISPLAY:` lines in `kern.redwood.host_keep`
+(the display question, answered without launchd), then `kern.fb_client_tries` and the `TRY:` tag (did
+backboardd ask), then any `REDWOOD ABORT` line (why it died, in Apple's own words).
