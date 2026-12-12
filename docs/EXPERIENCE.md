@@ -14741,3 +14741,30 @@ the frame the hang watcher already captures, which is `+0x9c` into `prepareMetho
 
 **Recorded because this is the fourteenth withdrawal and the most expensive: two wrong masks and a wrong walk, each of
 which looked like a finding.**
+
+### 15.494 The format string is correct, and the console ring carries text from EARLIER boots
+
+Two things settled, one of which explains a dozen contradictions.
+
+**1. The format is right.** The binary carries
+`ustack t%u state %#x sc %u bh %u cpu %u+%u x0 %llx x1 %llx x2 %llx ml %llx ef %llx cnt %llx ms: %llx %llx` — **16
+specifiers, 16 arguments.** 15.493's "field misalignment" was `cpu %u+%u` dropped from the format while its two
+arguments stayed; **restored, and verified in the built kernel, not inferred from output.**
+
+**2. The console ring contains text from previous boots.** Run 223's log has **`starting Android`** — the loader's
+message for the *other* boot path — **beside `apfs: container 0 … magic NXSB` and `ipc_kernel_map`, which are XNU's
+own.** Both in one file.
+
+**That single fact explains a great deal of this session:** every `grep -c` on `console-ramoops-0` counts *old boots'
+damage as well as this one's*, and several of the "contradictions" chased tonight (15.443's "SpringBoard prints no dyld
+lines", the `hands over`/`starting Android` pair, the "boot drifted" episodes) are the ring mixing two boots.
+
+**What 15.407 said about the ring being lossy is therefore incomplete: it is lossy AND it is not per-boot.** The
+pmsg buffer (`pmsg-ramoops-0`) is the per-boot one; `console-ramoops-0` is not.
+
+**The rule for the rest of the record, and it is a rule rather than a preference:** a claim made from
+`console-ramoops-0` must be checked against `pmsg-ramoops-0` before it is believed, **and a line that contradicts the
+boot's own messages is from an earlier boot until proven otherwise.**
+
+**Recorded because it is a property of the instrument that invalidated several conclusions, and because it was found by
+noticing that two messages in one file cannot both be true for one boot.**
