@@ -8879,3 +8879,41 @@ or a separate effect of starting usermanagerd from init; it is not yet distingui
 **What is now known and was not before:** `usermanagerd` reaches `SESSION SETUP DONE` and crashes. The next
 step is to catch *that* crash — set `redwood_exitname` to `usermanagerd` for one run, or add a second name,
 so `REDWOOD EXIT`/`REDWOOD ABORT` reports its return value and reason.
+
+### 15.332 Run 125: the exit watch was armed and did not fire, and the run got worse
+
+The `redwood_exitname` matcher was changed to take a comma-separated list (`redwood_exitname=
+usermanagerd,backboardd`), verified in the built loader, and run.
+
+**Three things did not happen:**
+
+1. **No `REDWOOD EXIT`, `ABORT` or `EXECFAIL` at all** in the whole run — zero `REDWOOD` lines.
+2. **No `USERMANAGERD SESSION SETUP DONE`** — run 124 had it, run 125 does not. usermanagerd only reached
+   `usermanagerd -t 11` (its argv, echoed by the loader) and its dyld, then nothing.
+3. **No `PROBE1` for anyone** — SpringBoard did not load its library either, as in run 124.
+
+**So the instrument I armed to catch usermanagerd's death caught nothing, because usermanagerd does not
+exit — it hangs.** `redwood_exit_note` runs from `exit_with_reason`; a process that is still alive when the
+run ends never calls it. Runs 124 and 125 are not the same failure: 124 got through session setup and died;
+125 did not get that far.
+
+**What this means, plainly:** two consecutive runs with the same image family behave differently, and the
+one variable I changed (starting usermanagerd from init) is a plausible cause of run 125 being worse — it
+may be racing the handover instead of helping it. **I do not know, and I am not going to guess again.**
+
+**What is established, and is enough to act on:**
+
+| fact | run |
+|---|---|
+| usermanagerd can reach `SESSION SETUP DONE` when started from init | 124 |
+| it then dies, and nothing reports why | 124 |
+| the same start does not always reach that point | 125 |
+| `persona_find_by_type` fails for `user/501` in both | 123, 124 |
+| SpringBoard's library loads only sometimes | 118, 120 |
+| the display service opens in every run measured | 118-125 |
+
+**The honest position: the port has a startup race that has defeated six attempts to characterise it, and
+every instrument I add reports on one side of it or the other. The next work should be to remove the race
+rather than observe it** — specifically, to stop starting usermanagerd from `init` (which is now shown to
+make things worse or at least different) and instead find why the launchd job dies at `xpcproxy`, which was
+the original configuration and is the configuration Apple ships.
