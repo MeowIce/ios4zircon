@@ -11824,3 +11824,41 @@ short.** The next run with an 8-minute boot will give the real total.
 
 **And the record keeps the wrong reading next to the right one, because the wrong one is what a non-atomic
 counter looks like and this session has now paid for that three times.**
+
+### 15.410 The heartbeat itself is starved, which is why the window looked short
+
+15.409 said the counter was correct and the window short. **The window was 8.5 minutes — `07:00:01` →
+`07:08:35`, ended by `loader: XNU ran until the watchdog res…`. It was not short.**
+
+**And the hook fired only twice in it:**
+
+```
+MSG2: 204
+MSG2: 459
+```
+
+**`hv_wdt_pet` is a `thread_call` scheduled every `HV_WDT_PET_SECONDS` = 10 s.** In 8.5 minutes it should have
+run about **51 times**. **It ran twice**, and between them **255 Mach messages** were handled (`204 → 459`).
+
+**So the heartbeat thread is being starved, not fired slowly.** Something holds a processor or a lock long
+enough that a 10-second timer thread gets two slots in eight and a half minutes.
+
+**And that is consistent with the one process this record keeps finding:**
+
+| measurement | reading |
+|---|---|
+| SpringBoard `cpu 29+9427 ms` (15.391) | it burns CPU continuously |
+| `1 threads` for SpringBoard (15.408) | nothing else in it can run |
+| main queue never drained (15.400) | the one thread never returns to the loop |
+| **heartbeat 2 of ~51 expected (this section)** | **a real-time thread is starved the same way** |
+
+**So the starvation is system-wide, not SpringBoard's alone.** A process holding a CPU at high priority on a
+`cpus=1` boot starves *every* timer thread — including the kernel's own heartbeat.
+
+**That is a new and important reading of `cpus=1`:** with one processor, one busy process starves the timer
+infrastructure, and every instrument that relies on a periodic kernel thread under-reports. **This is the same
+family as 15.389's "the hook must run", one level down: the hook runs, but only twice.**
+
+**The measurable consequence for the objective:** on one processor there is no way for SpringBoard to draw and
+for the kernel to keep its timers, if SpringBoard never yields. **Which makes "SpringBoard's one thread never
+returns to its run loop" both the symptom and the cause of the timers' starvation.**
