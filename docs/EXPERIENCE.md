@@ -14855,3 +14855,41 @@ seen[count].cnt = hdr[1];    /* count */
 
 **Recorded as the sixteenth withdrawal and the sixth instrument defect, and the second one in a row caused by reading a
 struct at the wrong width — the same class of error as 15.491's mask and 15.495's line length.**
+
+### 15.498 The list is HEALTHY: `cnt 11`. 15.496 is fully withdrawn and nothing is corrupt.
+
+With the read width fixed (15.497), run 225 gives:
+
+```
+ML3 ef c000000f cnt 11 ml 1a01c2b40
+```
+
+| field | value | meaning |
+|---|---|---|
+| `ef` | `0xc000000f` | `kind = 3` (small), `entsize = 12` |
+| **`cnt`** | **11** | **eleven methods — an ordinary small class** |
+| `ml` | `0x1a01c2b40` | a shared-cache address |
+
+**The list is valid.** 15.496's "27,388,694" was the first two `method_t` entries read as a 64-bit word, and **there is no
+corrupted count and no malformed list.**
+
+**So the last four sections (15.493-15.497) produced no defect at all.** What they produced is **a correct instrument**:
+
+- the frame arguments `x0/x1/x2` are read and aligned (15.492-15.494),
+- the first list's header is read at the right width (15.497),
+- the values print on a line short enough to survive the ring (15.496),
+- and `addedCount = 2` (15.492) is the one number that has not changed.
+
+**That is worth stating as the session's instrument result: a working reader for `prepareMethodLists`' own arguments,
+verified against a list that decodes to a legal 11-entry small method list.**
+
+**And the honest conclusion: the stall is NOT a malformed method list.** The chain
+`dyld4::prepare → notifyObjCInit → prepareMethodLists → fixupMethodList` is named and every frame is evidenced, **but
+the data `fixupMethodList` is handed is well-formed.**
+
+**Which reopens the one observation that has never been explained: the thread is `TH_WAIT|TH_UNINT` on a `WQT_QUEUE`
+with a 541 µs deadline, 4,431 times — a *wait*, not a long computation.** A well-formed 11-entry list cannot produce
+that.
+
+**Recorded because the instrument is now trustworthy and the finding is negative, which is the useful shape: the next
+question is why a healthy list leads to a kernel wait, not whether the list is corrupt.**
