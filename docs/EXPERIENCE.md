@@ -3783,3 +3783,47 @@ The experiment itself is still untested: `system.apfs` has to be rebuilt to fit 
 3 MB, likely a rounding change from the modified binary), and only then written and booted.
 
 **The goal is not met.**
+
+### 15.141 The image had to shrink to fit, and how it was done
+
+`system.apfs` grew past its slot twice while trying to carry the `LC_LOAD_DYLIB` backboardd:
+
+| build | blocks | bytes | fits 5,054,513,152 |
+|---|---|---|---|
+| with the patch, as before | 1,234,785 | 5,057,679,360 | **no** (by 3,166,208) |
+| minus `System/DriverKit` | 1,234,272 | 5,055,578,112 | no (by 1,065,088) |
+| minus `usr/share/tokenizer` | **1,229,417** | **5,035,692,032** | **yes** |
+
+Two things go, both with reasons in the build:
+
+- **`System/DriverKit`** (8.3 MB) — a separate dyld namespace for driver processes; this port has none.
+- **`usr/share/tokenizer`** (55 MB) — keyboard segmentation and language identification dictionaries;
+  nothing on the path to a first lockscreen reads them.
+
+That is the kind of trim that has to be recorded rather than discovered later, which is why both
+`rm -rf` lines carry a comment naming the 5054513152-byte slot and the section of this document.
+
+### 15.142 The write, done safely this time
+
+```sh
+dd if=/data/local/tmp/system.apfs of=/dev/block/sdc94 bs=1M conv=fsync     # 4.6 G
+$ sh /data/local/tmp/cc.sh
+0: NXSB
+5054513152: NXSB
+6179188736: NXSB
+```
+
+All three containers verify, with the image now smaller than the slot, so the cryptex at 5,054,513,152
+is untouched by construction and not by luck.
+
+### 15.143 The boot after the patch, and what it showed
+
+XNU started (`Darwin Kernel Version` present, `=== init: process` reached) but the captured log is only
+30 KB, so the pstore ring kept very little of the run, and `diag0` and the client counters were not in
+what remained. The `opens` line reads 1 at one sample.
+
+So this boot is **inconclusive, not negative**: the patched backboardd and the trimmed volume are on the
+device and boot, and the question the patch asks — does a binary that names the library in its own header
+get it loaded — is not yet answered by a measurement.
+
+**The goal is not met.**
