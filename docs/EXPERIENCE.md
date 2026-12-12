@@ -4307,3 +4307,55 @@ it was not a way to make the display work.
 
 The port's display driver, its `disp0` device-tree node, its `external=false`, its canvas properties and
 its user client are all correct and all exercised — by `fbprobe` if by nobody else.
+
+### 15.166 ROOT CAUSE, from launchd itself: "unexpected exec of non-platform binary"
+
+The one line that explains every failed run of this port:
+
+```
+panic(cpu 0 caller 0xfffffff007a6ed1c): userspace panic:
+unexpected exec of non-platform binary: /usr/libexec/backboardd: com.apple.backboardd [7]
+```
+
+**The string is launchd's, not the kernel's.** `strings ios167/rootfs/sbin/launchd` gives the format three
+times:
+
+```
+unexpected exec of non-platform binary: %s: %s [%d]
+com.apple.private.amfi.can-allow-non-platform
+```
+
+It is not anywhere in this kernel's sources or its built binary — which is why searching for it in
+`bsd/kern` found nothing. **launchd calls `panic()`** when a binary it launches is not a platform binary,
+unless launchd itself holds `com.apple.private.amfi.can-allow-non-platform`.
+
+So: **backboardd was killed at exec, by launchd, before dyld ever ran.** Every measurement of the last
+several turns follows from that one fact:
+
+| observation | why |
+|---|---|
+| dyld logs pids 1, 11-23 and never 7 | pid 7 died at exec, before dyld |
+| `opens 0`, no selector trace | the process never started |
+| `PROBE1`/`LC_LOAD_DYLIB` both "failed" | there was nothing for either to fail in |
+| `ENV1:backboardd` / `ADD0:backboardd` worked | the kernel did append the variable — to an exec that then panicked |
+
+**And the patch is what made backboardd non-platform:** adding an `LC_LOAD_DYLIB` changes the Mach-O, and
+launchd validates the platform binary bit. The tree's `usr/libexec/backboardd` was un-patched again
+(`ncmds` 63, size 1,184,848, no `libredwood.dylib`) and `system.apfs` rebuilt to fit exactly
+(1,234,529 blocks, 5,056,630,784).
+
+**The device stopped answering** while the rebuild was being pushed (no adb, no fastboot, six polls over
+two minutes). The previous boot ended in that panic, so it is on the panic screen or powered down; it needs
+the owner's hands.
+
+### 15.167 What to do next, in order
+
+1. **Get the phone back to Android** (owner: power + volume, or a normal power cycle). Nothing on flash is
+   at risk: the three containers were verified `NXSB` after the last write, and the failed step was a
+   `push` to `/data/local/tmp`, which cannot damage a partition.
+2. **Boot with the pristine backboardd** — the image is built and fits; it only needs pushing and writing
+   with the slot guard.
+3. **Expect `opens > 0` from backboardd itself**, not merely from `fbprobe`. That is the prediction this
+   root cause makes, and it is the first thing to check.
+4. Only then think about libraries again — and only in a way that leaves the platform binary bit intact,
+   which an `LC_LOAD_DYLIB` does not.
