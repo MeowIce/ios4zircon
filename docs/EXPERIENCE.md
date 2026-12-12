@@ -4050,3 +4050,49 @@ not boot XNU but leaves Android healthy (`boot_completed` 1, three containers `N
 **The goal is not met**, and the position is worse than at 15.138: the device no longer runs SpringBoard,
 and the only way back is an image that fits, which requires either a larger slot on `xnusys` or a
 different arrangement of the volumes — not another trim.
+
+### 15.152 The fix was the layout, not a trim: container 1 moved up 2 MB
+
+15.151 concluded the volume needs all its content and the slot was 17 blocks too small. The right answer
+was to **move the slot**, not shrink the volume: `xnusys` is 8,589,934,592 bytes and only 6,162,698,240
+were used, so container 1 had 2.4 GB of room to give away.
+
+The APFS driver finds containers by **index** (`,c=N` in `apfs_vfsops.c:1255`), not by offset, so moving
+them is transparent to `init`'s `mount_cryptex("OS", ",c=1", …)`:
+
+| container | old offset | **new offset** |
+|---|---|---|
+| 0 — iOS root | 0 | 0 |
+| 1 — OS cryptex | 5,054,513,152 | **5,056,630,784** |
+| 2 — App cryptex | 6,179,188,736 | **6,160,117,760** |
+
+with the full, untrimmed `system.apfs` at 5,056,630,784 bytes — every byte of the volume intact.
+
+Verified on the device:
+
+```
+0: NXSB
+5056630784: NXSB
+6160117760: NXSB
+```
+
+and the boot:
+
+```
+=== init: process            2
+SpringBoard                 30
+MiniIOFB: started            1
+opens 0 calls 0
+```
+
+**So the XNU boot is restored with the complete iOS volume**, which it had not been since 15.149. The
+`lc_load_dylib` question is again what it was: the display driver starts, the kernel injects for
+backboardd, and dyld does not load the library.
+
+### 15.153 What the owner saw, and what it was
+
+The owner reported "it's just flashed-bang at me then rebooted back to android". That matches the log
+exactly: XNU boots, the kernel's watchdog (`-DXNU_WDT_SECONDS=90 -DXNU_WATCH_SECONDS=95`) returns the
+phone to Android after the run, and nothing is drawn in between because `opens 0` — the display is never
+opened. The flash is the panel being kicked once by the loader; the freeze follows because
+`presenterMain` has no frames.
