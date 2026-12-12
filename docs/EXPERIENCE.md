@@ -8417,3 +8417,95 @@ prints, and the constructor never runs.
 **Stated as the leading hypothesis, not a finding.** It is testable in one run: put a variable in the job
 that is not `DYLD_*` (say `REDWOOD_PROBE_MARK=1`) and have `inject_probe`'s constructor read and report it.
 If that arrives and `DYLD_INSERT_LIBRARIES` does not, `xpcproxy` is proven to be stripping it.
+
+
+### 15.323 Run 122 corrected: backboardd's `exec` never reaches the injection code at all
+
+15.322 quoted `ENVV` as if it were run 122's. **It was run 120's.** Run 122 has neither:
+
+```
+$ tr -d '\000' < run122.log | grep -ac ENVV
+0
+$ strings < run122.pmsg | grep -F FBDIAG
+FBDIAG: OPENBY:fbprobe  FBP:open: ...
+FBDIAG: PROBE3yes:SpringBoard
+```
+
+**So `redwood_env_has_dyld` did not run for backboardd in this run**, and the earlier statement that "the
+variable reaches backboardd" belongs to run 120 only.
+
+**What run 122 establishes, all of it from its own lines:**
+
+| observation | line |
+|---|---|
+| launchd spawns the job | `internal event: SPAWNED, code = 0` |
+| it becomes xpcproxy | `service state: xpcproxy` |
+| **pid 15 is xpcproxy** | `check_np [15(xpcproxy)]` |
+| pid 15 never becomes backboardd | **no `check_np [15(backboardd)]`** |
+| SpringBoard's does become SpringBoard | `check_np [12(SpringBoard)]` |
+| dyld never runs for the real binary | no `dyld[15]` despite `DYLD_PRINT_LIBRARIES=1` |
+| the kernel's injection code never matched it | no `ENVV`/`ENV0` for backboardd |
+
+**The sequence is therefore: launchd spawns xpcproxy → xpcproxy runs (its own dyld, pid 15) → the `exec` of
+`/usr/libexec/backboardd` does not happen.** Everything the injection code does — matching the name,
+building `DYLD_INSERT_LIBRARIES`, clearing `CS_RESTRICT`, writing `ENVV` — sits *after* that exec's image
+activation, so none of it ran.
+
+**This is why `DYLD_PRINT_LIBRARIES=1` produced nothing**: it is set for the job, but the job's real binary
+is never started, so nothing ever reads it.
+
+**What fails is therefore the exec from xpcproxy into backboardd, and the failure is silent.** Candidates,
+none yet distinguished: `xpcproxy`'s sandbox join for this job, the persona, the container, or a `posix_spawn`
+attribute launchd sets for `POSIXSpawnType Interactive`. `REDWOOD EXECFAIL` did **not** fire, which matters:
+that hook is at `kern_exec.c:4803` for a failing `execve`, so **the exec never reached the kernel's failure
+paths either** — it was refused inside xpcproxy before the syscall, or it succeeded and the process died
+before its first syscall was recorded.
+
+**Next measurement, and it is cheap:** `posix_spawn` failures are logged by launchd itself. Run 122's
+launchd output for the job, read in order, is the place to look — and it has not been read line by line yet.
+
+
+### 15.323 Run 122 corrected: backboardd's `exec` never reaches the injection code at all
+
+15.322 quoted `ENVV` as if it were run 122's. **It was run 120's.** Run 122 has neither:
+
+```
+$ tr -d '\000' < run122.log | grep -ac ENVV
+0
+$ strings < run122.pmsg | grep -F FBDIAG
+FBDIAG: OPENBY:fbprobe  FBP:open: ...
+FBDIAG: PROBE3yes:SpringBoard
+```
+
+**So `redwood_env_has_dyld` did not run for backboardd in this run**, and the earlier statement that "the
+variable reaches backboardd" belongs to run 120 only.
+
+**What run 122 establishes, all of it from its own lines:**
+
+| observation | line |
+|---|---|
+| launchd spawns the job | `internal event: SPAWNED, code = 0` |
+| it becomes xpcproxy | `service state: xpcproxy` |
+| **pid 15 is xpcproxy** | `check_np [15(xpcproxy)]` |
+| pid 15 never becomes backboardd | **no `check_np [15(backboardd)]`** |
+| SpringBoard's does become SpringBoard | `check_np [12(SpringBoard)]` |
+| dyld never runs for the real binary | no `dyld[15]` despite `DYLD_PRINT_LIBRARIES=1` |
+| the kernel's injection code never matched it | no `ENVV`/`ENV0` for backboardd |
+
+**The sequence is therefore: launchd spawns xpcproxy → xpcproxy runs (its own dyld, pid 15) → the `exec` of
+`/usr/libexec/backboardd` does not happen.** Everything the injection code does — matching the name,
+building `DYLD_INSERT_LIBRARIES`, clearing `CS_RESTRICT`, writing `ENVV` — sits *after* that exec's image
+activation, so none of it ran.
+
+**This is why `DYLD_PRINT_LIBRARIES=1` produced nothing**: it is set for the job, but the job's real binary
+is never started, so nothing ever reads it.
+
+**What fails is therefore the exec from xpcproxy into backboardd, and the failure is silent.** Candidates,
+none yet distinguished: `xpcproxy`'s sandbox join for this job, the persona, the container, or a `posix_spawn`
+attribute launchd sets for `POSIXSpawnType Interactive`. `REDWOOD EXECFAIL` did **not** fire, which matters:
+that hook is at `kern_exec.c:4803` for a failing `execve`, so **the exec never reached the kernel's failure
+paths either** — it was refused inside xpcproxy before the syscall, or it succeeded and the process died
+before its first syscall was recorded.
+
+**Next measurement, and it is cheap:** `posix_spawn` failures are logged by launchd itself. Run 122's
+launchd output for the job, read in order, is the place to look — and it has not been read line by line yet.
