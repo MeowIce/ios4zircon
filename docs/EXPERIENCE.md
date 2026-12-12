@@ -5380,3 +5380,44 @@ Measured and settled (not theory):
 | why do runs end at ~36 s? | the system goes idle | `=== end of XNU log ===` then `starting Android` |
 
 Still open, and all of it needs one boot: **what a running backboardd is waiting for.**
+
+### 15.214 The job-state lines are unusable; `check_np` is the only trustworthy process evidence
+
+15.206 said "only 1 service reaches running". Counted properly, the job-state lines come out like this:
+
+```
+1  SeRvice state: sPawninG
+1  servIce statE: jot
+1  service stata: running
+1  service state: exited
+2  service state: not
+1  service state: runnHng
+```
+
+**Every one is mangled differently.** `service state` is 12 characters of lowercase ASCII in the middle of
+a long line with a path in it — exactly what this UART destroys — so `grep "service state: running"`
+finds one of six, and the count says nothing about how many services ran.
+
+**The evidence that does hold is `check_np`**, because the kernel writes it and the string is short:
+`check_np [7(backboardd)] start_address=... region=N`. Run 113 has `7(backboardd)`, `24(SpringBoard)`,
+`22(cfprefsd)`, `6(powerd)` and more — so several services ran, and 15.206's "only 1" was an artefact of
+the filter.
+
+**This is the rule for this port, written down once:** any claim about *which process did what* must come
+from a kernel-written marker (`check_np`, `ADD0:`, `REDWOOD ABORT` in `host_keep`) or from a program of
+ours writing to `host_keep`. launchd's own log lines cannot carry that weight, and three conclusions in
+this session were drawn from them and were wrong.
+
+### 15.215 Where the work stands, honestly
+
+Everything that could be established without the phone has been:
+
+- the display service is correct and openable (`fbprobe`, and the working reference's property set);
+- backboardd execs once and reaches running (kernel markers);
+- no run panicked (counted);
+- the persona/keybag chain has seven links, each now present and verified;
+- the instruments to answer the last question are built: `kern.fb_client_tries`, `TRY:<proc>:<type>`,
+  `REDWOOD ABORT` in both the ring and `host_keep`, and `tolog`/`psgrep` now shipped in every image.
+
+The one thing left is a boot, and the phone has not answered `adb` or `fastboot` since run 117 — not
+because of a panic (there was none), but because it needs a power hold that cannot be done over USB.
