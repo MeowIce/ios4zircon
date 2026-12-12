@@ -8362,3 +8362,58 @@ signature check before `main`.
 **Not claimed as the cause.** It is the next thing to measure, and the way to measure it is dyld's own
 voice: `DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` in backboardd's `EnvironmentVariables`, with
 `StandardErrorPath` already at `/dev/console`.
+
+
+### 15.322 Run 122: backboardd never reaches dyld at all, so the dyld theory is dead too
+
+`DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` were added to backboardd's environment, the image rebuilt,
+the request re-armed in `misc`, and the run captured:
+
+```
+run122.log   265,365 bytes   XNU ran (Darwin Kernel x2)
+run122.pmsg      611 bytes
+```
+
+**dyld printed 943 lines, and not one of them is for backboardd:**
+
+```
+$ tr -d '\000' < run122.log | grep -aoE "dyld\[[0-9]+\]" | sort -u
+dyld[07] dyld[08] dyld[1] dyld[20] dyld[21] dyld[23] dyld[25] dyld[26] dyld[27] dyld[28] dyld[29] dyld[2]
+```
+
+`dyld[15]` — backboardd's pid — **absent**. With `DYLD_PRINT_LIBRARIES=1` set for that job, dyld would
+print its library loading unconditionally. It printed for every other process in the boot.
+
+**So backboardd does not reach dyld.** And launchd's own account says where it stops:
+
+```
+(user/501/com.apple.backboardd) <Notice>: internal event: SPAWNED, code = 0
+(user/501/com.apple.backboardd) <Notice>: service state: xpcproxy
+```
+
+**`xpcproxy` is the process launchd spawns to set up a sandboxed job and then `exec` the real binary.** A
+job stuck at `service state: xpcproxy` that never produces a `dyld[<pid>]` line died inside `xpcproxy`,
+before the exec that would have started dyld.
+
+**Which reorders everything.** Three theories are now dead in sequence:
+
+| theory | how it died |
+|---|---|
+| backboardd is refused by dyld | no `dyld[15]` output at all — dyld never runs |
+| `CS_RESTRICT` blocks the insertion | irrelevant: the process never reaches the loader |
+| `POSIXSpawnType` restricts the spawn | refuted in 15.320 |
+
+**What `xpcproxy` does before exec, and what can fail there:** it joins the job's sandbox, adopts its
+persona, sets its bootstrap port and applies the job's `EnvironmentVariables` — and if any of that fails it
+exits before `execve`. That is the layer the failure is in.
+
+**The most likely-looking input, and it is measurable:** `xpcproxy` applies the environment the kernel
+attached, and `DYLD_INSERT_LIBRARIES` is exactly the sort of variable `xpcproxy` is built to **strip** —
+Apple's own `posix_spawn` path removes `DYLD_*` from a job's environment unless the job is allowed to keep
+it. That would explain every observation at once: the kernel inserts it (`ADD0:`), the variable is present
+in what the kernel built (`ENVV:`), and `xpcproxy` removes it before exec — so dyld never sees it and never
+prints, and the constructor never runs.
+
+**Stated as the leading hypothesis, not a finding.** It is testable in one run: put a variable in the job
+that is not `DYLD_*` (say `REDWOOD_PROBE_MARK=1`) and have `inject_probe`'s constructor read and report it.
+If that arrives and `DYLD_INSERT_LIBRARIES` does not, `xpcproxy` is proven to be stripping it.
