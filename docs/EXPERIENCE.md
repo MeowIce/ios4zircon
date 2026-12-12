@@ -10052,3 +10052,48 @@ CODE SIGNING: cs_invalid_page(0x100830000): p=29[logd_helper] final status 0x220
 `allowing (remove VALID)` — the kernel is **de-validating** a page of a spawned process's own text rather
 than rejecting it. Two occurrences (`p=2[aks_restore]`, `p=29[logd_helper]`). **Not fatal by itself, but it
 is the first line in any run that touches the spawned process's pages at all**, and it is worth reading next.
+
+### 15.364 posix_spawn blocks inside exec_activate_image, named by three stage markers
+
+Instrumented the two stages that can hold a thread uninterruptibly (`kern_exec.c`), through the
+`redwood_host_keep_add` channel that already reaches ramoops:
+
+```c
+	redwood_host_keep_add("SPAWN: activate pid %d %s\n", current_proc()->p_pid, ...);
+	error = exec_activate_image(imgp);
+	redwood_host_keep_add("SPAWN: activated pid %d err %d\n", current_proc()->p_pid, error);
+	...
+		redwood_host_keep_add("SPAWN: switch pid %d\n", current_proc()->p_pid);
+		p = proc_exec_switch_task(...);
+```
+
+**Run 135's sequence, in order (pmsg, tidied of the mangling):**
+
+```
+SPAWN: activate pid 25 ?
+SPAWN: activate pid 26 ?
+SPAWN: activate pid 18 ?
+SPAWN: activate pid 15 ?
+SPAWN: activate pid 2
+SPAWN: activated pid 21 err 0        <- 21 finishes
+SPAWN: switch pid 21
+```
+
+**pids 15, 18, 25 and 26 enter `exec_activate_image()` and never print `activated`.** And those are
+exactly the pids the ustack sweep called `xpcproxy` with `sc 244` (15, 18, 19, 20 in run 132; 15, 18, 25, 26
+here).
+
+**So the block is inside `exec_activate_image()` — image activation — and not in
+`proc_exec_switch_task()`.** That function is what reads the program and its dylibs off storage
+(`exec_extract_strings`, the Mach-O header read, `ubc_getsize`, the dyld cache).
+
+**This narrows a nine-hour search to one function and matches the other measurement:** the loader served only
+three requests in run 133. `exec_activate_image` is the one thing in `posix_spawn` that *must* read storage
+to proceed, and it is where the first process that needs a page-in stops.
+
+**Why pid 21 works and the xpcproxies do not, is now the question** — and it is the useful one, because 21
+completes the identical code path. The difference is what each one reads.
+
+**Beware the console copy of these markers:** they land in pmsg (31 lines, mangled) and *not* in the console
+ring (grep finds 42 `SPAWN` lines there, but they are dyld's own `SPAWNED, code = 0`, not ours). Use
+`pmsg-ramoops-0` for these.
