@@ -7653,3 +7653,51 @@ it is sitting in, and `REDWOOD EXECFAIL`/`REDWOOD EXIT` catch it dying. Every on
 buffer that cannot wrap and is sent over USB whole.
 
 **No further host-side work changes this.** The next fact comes from a boot.
+
+
+### 15.301 A `[FAIL]` that was not a failure, found by reading the symlink off the volume
+
+Run 113 has always contained:
+
+```
+[ ok ] the OS cryptex (/dev/ufs_xnusys,c=1) on /private/preboot/Cryptexes/OS
+[FAIL] the OS cryptex's dyld cache at /private/preboot/System
+```
+
+A `[FAIL]` on the dyld shared cache is exactly the thing that would explain a daemon unable to start, so
+it was read as a real failure. It is not. The symlink, read out of `system.apfs` through the APFS reader:
+
+```
+System/Library/Caches/com.apple.dyld  mode 0120777  symlink
+  -> /private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
+```
+
+**And `mount_cryptex("OS", ...)` at `init.c:266` already mounts the OS cryptex at exactly
+`/private/preboot/Cryptexes/OS`.** So the symlink resolves, dyld finds its cache, and the mount above it
+is reported `[ ok ]`.
+
+The `[FAIL]` came from a *redundant* block at `init.c:279` which mounted the same container a second time
+and then looked for the cache under it:
+
+```c
+	strcpy(at, "/private/preboot/System");
+	ok = stat(join(at, "/com.apple.dyld/dyld_shared_cache_arm64", ""), &st) == 0;
+```
+
+**Wrong mount point** (`/private/preboot/System` is not where the symlink points) **and wrong subpath**
+(`com.apple.dyld/` with `System/Library/Caches/` missing). It could not succeed, so it always printed
+`[FAIL]` — for a path nothing uses and a cache that is in fact reachable.
+
+Fixed to check the path dyld actually uses:
+
+```c
+	strcpy(at, "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
+	ok = stat(join(at, "/dyld_shared_cache_arm64", ""), &st) == 0;
+```
+
+**This is a reporting defect, not a boot defect** — dyld was never blocked by it. It matters because it is
+the single most alarming line in the log, and it was pointing the search at the shared cache for hours.
+Removed, and the redundant second mount with it.
+
+**Lesson recorded with the rest:** a `[FAIL]` printed by a check that cannot pass is worse than no check,
+because it manufactures a symptom.
