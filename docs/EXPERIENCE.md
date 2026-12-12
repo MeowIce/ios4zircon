@@ -12447,3 +12447,49 @@ ustack of 5, 9, 11, 12 (SpringBoard), 13, 15, 16, 17, 18, 19, 20, 21, 23, 24
 (exec 60/60, IPC 659, UFS 1216/1216, threads created), **the injected code is cleared, and the one thing that
 never changes is that `xpcproxy` processes do not become their daemons.** Four references describe their own
 trees; none of their fixes applies here, and the common symptom across all of them is the one this port has.
+
+### 15.427 AN OFFICIAL AUDIT OF THIS KERNEL NAMES THE `xpcproxy` PATCH AS A CONFIRMED DEFECT
+
+Searched for a 16.5 `xpcproxy` symptom as 15.426 said to. Two independent results name the same thing, and one is
+**an upstream security review of the exact patch this port runs**.
+
+**The patch, at `kern_exec.c:7179`:**
+
+```c
+	 static TUNABLE(uint32_t, xpcproxy_idversion, "xpcproxy_idversion", 0);
+
+	 if (xpcproxy_idversion || strncmp(p->p_comm, "xpcproxy", sizeof(p->p_comm)) != 0) {
+		 proc_setpidversion(p, OSIncrementAtomic(&nextpidversion));
+	 }
+```
+
+**The audit's finding (hackios-web `docs/driver-review/policy-glue`):**
+
+> "`exec_handle_sugid()` skips bumping the PID version whenever the process name is `xpcproxy`. … **Without the
+> bump, a daemon relying on a previously held token could miss an exec and resolve the token to the new image**,
+> creating an exec-race risk. … The review suggests **tying the exception to a verified launchd spawn rather than
+> the process name alone**."
+
+**And the upstream fix exists and is already a boot argument elsewhere:** `oosexgang/hakios-xnu-kernel`'s
+`CHANGELOG.md` says the behaviour was **tightened** — "previously, any program named `xpcproxy` could preserve its
+audit-token version across `exec`. Now that behavior is limited to a genuine `xpcproxy` launched by `launchd` from
+the read-only system volume" (`kernel/patches/0006-bsd-process.patch`); `xiongnemo/hakios-alioth` ships it as
+**`xpcproxy_strict=1`**, "announced itself during phone test boots and nothing broke".
+
+**This port's setting makes the defect worse, not better:** `xpcproxy_idversion=1` is in the boot args, and it makes
+the condition **always true** — every exec bumps the version, so the elision never happens and **RunningBoard's
+held audit tokens go stale for every process, not just `xpcproxy`.** 15.x introduced it because "jobs stopped at
+`service state: xpcproxy`" without it; **the audit says that trade is the wrong one and the upstream answer is the
+strict check.**
+
+**So the next experiment is a boot-argument change plus the strict check, in that order:**
+
+1. **drop `xpcproxy_idversion=1`** — one word — and see whether the audit-token path recovers or the jobs stop at
+   `xpcproxy` again (which is what the record already measured);
+2. **if they stop, implement the upstream strict check**: bump the version unless the process is `xpcproxy` **and**
+   it was spawned by `launchd` **and** its image is on the read-only system volume — `p->p_pptr`'s comm and
+   `vp->v_mount`'s `MNT_RDONLY`, both available in `exec_handle_sugid`'s context.
+
+**Not claimed:** that this is SpringBoard's lock. **Claimed:** this is the first defect in this port's own kernel
+patch that an independent audit names, and it sits exactly on the path every `xpcproxy` job takes — which is the
+one symptom that survived every exclusion (15.426).
