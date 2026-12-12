@@ -11862,3 +11862,34 @@ family as 15.389's "the hook must run", one level down: the hook runs, but only 
 **The measurable consequence for the objective:** on one processor there is no way for SpringBoard to draw and
 for the kernel to keep its timers, if SpringBoard never yields. **Which makes "SpringBoard's one thread never
 returns to its run loop" both the symptom and the cause of the timers' starvation.**
+
+### 15.411 Two cores: more jobs run, the heartbeat is still starved — so it is not core count
+
+15.410 said one busy process on `cpus=1` starves every timer thread. **Tested by changing one boot argument:
+`cpus=1` → `cpus=2`.** The loader was rebuilt (it carries the args) and flashed.
+
+**Result, run 169:**
+
+| | run 168 (`cpus=1`) | run 169 (`cpus=2`) |
+|---|---|---|
+| boot completes | yes | **yes** |
+| `service state: running` | 1 | **4** |
+| heartbeat samples | 2 | **2** |
+
+**So a second processor makes the userland healthier — four jobs reach `running` instead of one — and does
+nothing for the heartbeat.**
+
+**Which refutes 15.410's explanation.** The `hv_wdt_pet` thread call is not starved by a single busy process
+on one core; it is starved on **two** cores as well, so the cause is the timer call itself, not contention.
+
+**What is now true and measured:** `cpus=2` boots, is *better* for the userland, and is kept. **The heartbeat's
+2-of-51 behaviour is a separate defect in this port's `thread_call` scheduling** — the same class as the
+`loader_live.heartbeat` value that reads `8589934595` and never advances (15.355), which the record has treated
+as a stale-cache problem and fixed once without changing the value.
+
+**So the honest position on the instruments:** every counter read from `hv_wdt_pet` is sampled **twice a boot**,
+not every 10 s. **That is enough to see a change and not enough to date one**, which is exactly what 15.409
+reported without knowing why.
+
+**And the finding for the objective is positive and new:** `cpus=2` is better. **Four daemons reach `running`
+where one did.** That is a real, measured improvement from a boot argument, and it is kept.
