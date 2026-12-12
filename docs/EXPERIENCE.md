@@ -6898,3 +6898,58 @@ report the absence of a failure when there was one?"
 **That question is now the check applied to all seven**, and the answer is recorded in 15.276 and 15.278.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.280 Why no `ustack of <pid>` has ever appeared: it was scheduled to run before the process existed
+
+`rc.jobs` ends with the line that would produce it:
+
+```
+/redwood/bin/psgrep -stack backboardd SpringBoard
+```
+
+Two independent reasons it has never run:
+
+1. **`rc.jobs` is executed by `run_rc()`, and the handover path does not call `run_rc()`.** `init.c:1550`
+   calls it; the `handover=1` branch at `init.c:1589` runs `aks_restore`, `fbdisplay` and `fbprobe` and then
+   `execve()`s into launchd. `run_rc` is on the other path entirely.
+2. **Even if it ran, backboardd does not exist yet.** `rc.jobs` runs before the handover; backboardd is
+   started by launchd afterwards (run 113: `check_np [7(backboardd)]` at 07:00:42). `psgrep` would find no
+   such process and say so.
+
+So the instrument that answers "where is backboardd stuck" was scheduled for a moment that never arrives —
+which is why 6 of the 7 instruments have reported and this one has not.
+
+Fixed inside the watcher that already outlives the handover (15.265): after **60 seconds** with no change in
+the counters, it forks once and execs the same `psgrep -stack`, then keeps sampling. If the display opens
+later, `WATCH` records it; if it does not, the `ustack` dump is already in `host_keep` instead of waiting for
+the ten-minute loop to end and the console ring to drop it.
+
+```
+if (i == 120) {                       /* 60 s at 0.5 s */
+	pid_t u = fork();
+	if (u == 0) {
+		char *const av[] = { "/redwood/bin/psgrep", "-stack", "backboardd", "SpringBoard", NULL };
+		execve(av[0], av, environ);
+		_exit(127);
+	}
+}
+```
+
+Reuses `psgrep` rather than adding a second process walker and a second name matcher to `init.c`. Verified
+compiled.
+
+### 15.281 The timing was the bug, not the instrument
+
+Every instrument in this port was correct and in the wrong place at least once:
+
+| instrument | was scheduled | should have been |
+|---|---|---|
+| fb counters | before launchd | after it (15.265) |
+| `psgrep -stack` | in `rc.jobs`, which handover never runs | in the child that outlives the handover (15.280) |
+| `WATCH` | — | correct, but printed failure as `0` (15.273) |
+
+**None of these was a logic error in the instrument.** Each was placed where it could only observe the state
+that was already known to be fine. That is why reading the placement back was worth more than reading the
+code.
+
+**The goal is not met; the phone is off the USB bus.**
