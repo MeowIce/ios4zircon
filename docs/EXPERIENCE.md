@@ -10538,3 +10538,47 @@ path (`loop exit`, `bad`, `activated`, `switch`).
 **The next question is therefore not about threads at all:** what do the 10 that complete do next, and what do
 the 13 that do not complete do differently? **`THR` gives one handle on it:** if a completed spawn creates no
 thread, the process is running but idle; if it creates several, it is progressing.
+
+### 15.375 What the daemons actually say: three reach `running`, and every `xpcproxy` job does not
+
+Read the console rather than the markers, which is what 15.374 said to do. Run 145, `launchd`'s own words:
+
+```
+com.apple.xpc.launchd (system/com.apple.logd [25]) <Notice>: xpcproxy spawned with pid 25
+com.apple.xpc.launchd (system/com.apple.logd [25]) <Notice>: internal event: SPAWNED, code = 0
+com.apple.xpc.launchd (system/com.apple.logd [25]) <Notice>: service state: xpcproxy
+com.apple.xpc.launchd (system/com.apple.logd [25]) <Notice>: internal event: SOURCE_ATTACH, code = 0
+```
+
+**So `xpcproxy` is spawned, `SPAWNED` succeeds, `SOURCE_ATTACH` succeeds — and the state stays `xpcproxy`.**
+
+**And the same run's tally of `service state:`:**
+
+| state | count |
+|---|---|
+| `running` | **3** |
+| `spawning` | 7 |
+| `spawn` | 5 |
+| `xpcproxy` | 4 |
+| `exited` | 1 |
+
+**Three jobs reach `running`, and they are the ones `launchd` starts in-process: `fseventsd`, `logd`,
+`notifyd`.** Every job that goes through `xpcproxy` stops at `xpcproxy`.
+
+**And dyld is working:** 723 lines from `dyld[6]`, `dyld[27]` — the shared cache mapped with the same ranges
+this record has been resolving frames against (`0x1A25E4000->0x1A941FFFF`, `0x180000000->0x18005BFFF`).
+**The image loader is loading images.** That is not where it fails.
+
+**So the failure is exactly one thing: a process spawned through `xpcproxy` never transitions out of
+`xpcproxy`.** `xpcproxy`'s job is to `posix_spawn` the real binary; the real binary then never starts.
+
+**Which agrees with everything measured today and finally makes the pieces one story:**
+
+- `SPAWN: activated` for only 10 of 23 (15.368) — those 10 are the in-process jobs plus a few;
+- `bsdthread_create` only 5 times a boot (15.374) — the real binaries that would create threads never run;
+- `sc 244` in `xpcproxy` (15.364) — xpcproxy is stuck in `posix_spawn`, which is 15.369's `vnode_authorize`
+  / `VNOP_OPEN` region, before any image is read;
+- the panel never changes (15.361) — `backboardd` is one of the jobs behind `xpcproxy`.
+
+**One line to fix, or one call to make answerable: `xpcproxy`'s `posix_spawn` must return.** Everything the user
+can see follows from it.
