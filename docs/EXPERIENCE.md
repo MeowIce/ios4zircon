@@ -8679,3 +8679,47 @@ explanations of 15.322–15.325.
 **The next run needs to distinguish them, and it can:** if `check_np [*(backboardd)]` is present, read
 `ENVV` and `PROBE1`; if absent, read nothing further about dyld. A single run only ever reports on one of
 the two faults.
+
+### 15.327 The race is the job loading into TWO domains, and which one wins decides everything
+
+Compared the two runs that differ, by the domain launchd mentions the job in:
+
+| run | `(com.apple.backboardd` (system) | `(user/501/com.apple.backboardd` | backboardd started |
+|---|---|---|---|
+| **120** | **2** | 8 | **yes** |
+| 123 | **0** | 3 | no |
+
+**Run 120's system-domain line is the decisive one:**
+
+```
+(com.apple.backboardd) <Notice>: on-demand-only mode: com.apple.backboardd
+```
+
+So in run 120 launchd loaded the job into the **system** domain as `on-demand-only`, and then the
+**user/501** domain also has it. In run 123 only the user domain mentions it.
+
+**backboardd is a system daemon.** Its plist lives in `/System/Library/LaunchDaemons`, which launchd loads
+into the system domain; the `user/501/` prefix in the log for the *same* label means the job is also being
+resolved per-user, because the plist carries `UserName mobile` and `MachServices` that the user domain
+re-registers.
+
+**Which domain wins is a race**, and it decides everything:
+
+- **system domain wins (run 120):** the binary starts, `check_np [15(backboardd)]` appears, the kernel's
+  injection code runs and writes `ENVV` — then the library still fails to load;
+- **user domain wins (run 123):** the process goes away by 12 s, `ustacks` reports
+  `no process called backboardd`, and launchd leaves the job at `xpcproxy`.
+
+**This explains the intermittency and it explains every contradictory reading of the last six sections.**
+Two different faults, and which one a run hits depends on a domain race that is settled in the first
+1.4 seconds of launchd.
+
+**And it points at a concrete question that has not been asked:** should this job be in the user domain at
+all? Apple's device has both because the real system has a full per-user launchd with personas. On this port
+`UserName mobile` plus 18 `MachServices` makes launchd re-register it per user, and if the per-user
+registration is the one that fails (no persona/adoption, which 15.125 already hit), the job dies there.
+
+**Not changed.** Dropping `UserName` would move it to root in the system domain only — which 15.125-15.127
+already showed breaks persona adoption, and backboardd does need `mobile`. The next measurement is which
+domain's registration fails, and `launchd`'s own lines for the job answered that in run 123 and have not
+been read for it.
