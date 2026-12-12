@@ -10744,3 +10744,36 @@ SpringBoard's widgets and the lock screen's clock ask for.
 **hypothesis** until measured here. iDroid's `persona.kb` finding was a real defect (34 → 6 failures); its
 `disabled.plist` finding is real for iDroid's job set and a regression for this one. **Both came from the same
 file and only measurement separated them.**
+
+### 15.380 The revert is on the device, and the run-to-run spread is what it always was
+
+Rebuilt with `chronod` and `analyticsd` back and the persona manifest kept (1271 blocks, `var.skel` has one
+`persona` entry), flashed and run:
+
+| run | config | persona failures | `THR` | `SPAWN: activated` | `ufs: first read` |
+|---|---|---|---|---|---|
+| 146 | persona manifest, both daemons | 6 | 7 | 11 | 2 |
+| 148 | same, rebuilt and reflashed | 6 | 7 | 10 | 2 |
+
+**The persona count reproduces exactly (6, twice), and the mechanical signals — thread creations, completed
+activations, storage reads — are the same within one.** So the persona manifest fix **reproduces**, and the
+`running` count (`3`, `4`, `3`, `1` across four runs) is the noisy one: it depends on where the run happens to
+end, which is 20 s to 500 s depending on the boot.
+
+**This is the same conclusion 15.339 reached and it has held all night: the run length varies, so a single
+boot's `service state` tally proves little. The counts that reproduce are the mechanical ones — persona
+failures, `THR`, `SPAWN: activated`, `ufs: first read` — and they reproduce.**
+
+**State of the tree:** 274 commits, clean. `userland/var/keybags/persona.kb` is the one data file added this
+session; no `chronod`/`analyticsd` drop remains.
+
+**State of the objective:** not met. The Lockscreen and the Homescreen are not up, and the panel shows the
+loader's message (15.361). What changed tonight, all measured:
+
+| change | measured |
+|---|---|
+| loader cache invalidate (15.356) | run 20 s → 47 s, persona failures 34 → 4 at the time |
+| UFS request flush (15.363) | run 63 s → 200 s, `ufs: first read` first appeared |
+| NULL dereference removed (15.365) | run → 500 s |
+| persona manifest (15.378) | persona failures 34 → 6, reproduces |
+| `chronod`/`analyticsd` drop (15.379) | **regression, reverted** |
