@@ -14768,3 +14768,26 @@ boot's own messages is from an earlier boot until proven otherwise.**
 
 **Recorded because it is a property of the instrument that invalidated several conclusions, and because it was found by
 noticing that two messages in one file cannot both be true for one boot.**
+
+### 15.495 The pmsg read is also corrupted for the one line that matters
+
+15.494's rule was: check `pmsg-ramoops-0` before believing a console line. **Applied to run 223, and the result is
+worse than the console:**
+
+```
+ustack of 12 (SpringBoard):           <- present, once
+ustack t1 state 0x9 sc 0 bh  cpu 2599797920+1862166792 y0 1 x1 39af5c4a0 z2 0c000000b ml 1b179300f56
+```
+
+**`cpu 2599797920+1862166792` is not a number a boot can produce**, and `y0`, `z2`, `ml 1b179300f56` are mangled field
+names. **The ring corrupts the LONGEST line preferentially, and after 15.492-15.493 the ustack line grew by three
+`%llx` fields — so the line that carries the answer is now the line most likely to be destroyed.**
+
+**That is a direct consequence of my own change: I made the diagnostic longer, and the ring punishes length.**
+
+**The fix is not another instrument; it is a shorter line.** The three numbers that matter are `ml`, `ef` and `cnt`.
+**A second, separate `say()` of exactly those three — 40 characters — would survive where the 170-character line does
+not**, because the ring's damage is proportional to length.
+
+**Recorded because it is the fifth instrument defect of this session and the first one I introduced by improving the
+instrument: adding fields to a line in a lossy ring makes the line worse, not better.**
