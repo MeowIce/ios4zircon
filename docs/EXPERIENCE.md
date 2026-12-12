@@ -3490,3 +3490,42 @@ where it moves.
 
 **The goal is not met.** SpringBoard runs, the display driver runs, one boot in several shows a process
 transiently opening the display, and nothing is drawn.
+
+### 15.129 Dropping POSIXSpawnType cost personas and gained nothing: reverted
+
+The plist experiment of 15.125 is reverted, and the reason is a cost with no benefit:
+
+| measured | `POSIXSpawnType` kept | dropped |
+|---|---|---|
+| `Unable to find persona` | 0 (15.108, 15.119) | **7** |
+| `opens` (display clients) | 0 | 0 (and the 2 of 15.125 did not reproduce) |
+| SpringBoard alive | yes | yes |
+
+Launchd passes a job's persona through `posix_spawn`, so a job without `POSIXSpawnType` is exec'd
+rather than posix_spawned and loses that. `mkjobs.py` now keeps the key, with a comment recording the
+experiment so it is not repeated by accident.
+
+After the revert the persona errors fall from 7 to 4 but are not back to 0, and `opens` is 0. That is
+not fully explained and is recorded as such rather than smoothed over; the counts at the point of
+measurement were taken 75 s after the boot and may be sampling a different part of the start-up than
+the earlier runs did.
+
+### 15.130 The state of the port at the end of this session
+
+| stage | state | evidence |
+|---|---|---|
+| XNU boots, root and cryptexes mount | works | every run |
+| dyld maps the shared cache | works | 61 `Using mapping in dyld cache` |
+| launchd as pid 1 | works | libignition completes |
+| personas | works, with occasional misses | 0 in the best runs |
+| `runningboardd`, `backboardd`, SpringBoard | works | `service state: running`, 21 log lines |
+| display driver | works | 3 presenter threads, 1220x2715 d=32, `disp0` |
+| the injected window-server library | refused by dyld for backboardd | `PROBE1` and `diag0` both 0 while `ADD0` fires |
+| a frame on the panel | no | follows |
+
+Two independent experiments show dyld ignores **every** `DYLD_INSERT_LIBRARIES` in backboardd while the
+kernel puts exactly the right one there — the window-server library and a do-nothing probe library
+alike. That is the boundary this session established, and it is not on the kernel side.
+
+**The goal is not met.** SpringBoard runs, the display driver runs, and the library that would draw into
+it is refused for the one process that owns the display.
