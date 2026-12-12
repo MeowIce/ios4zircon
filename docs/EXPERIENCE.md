@@ -10631,3 +10631,45 @@ xpcproxies are in — not because of a lock.**
 **This is the third withdrawal this session (15.368's "all in the segment load", 15.372's "the holder is another
 thread", and now this). All three came from reading a value without checking that it belonged to the thing
 being described.** The record keeps them so the mistake is visible.
+
+### 15.377 What this session changed, and the one thing left
+
+**Three real defects found and fixed, each measured on hardware:**
+
+1. **The loader read the kernel's heartbeat through a stale cache line** (15.356). `lb_heartbeat()` now
+   invalidates before reading. Run length went **20 s → 47 s**, jobs reaching `running` went **0 → 4**, persona
+   failures **34 → 4**.
+2. **The kernel raised UFS requests with `dmb sy` and no write-back** (15.363). The loader runs MMU-off and reads
+   the same physical page through a direct map, so a dirty line that never reached DRAM was read as the previous
+   contents. Fixed with `FlushPoC_DcacheRegion` before raising the request, verified in the disassembly (three
+   `bl _FlushPoC_DcacheRegion` in `ufs_request`, was two). Run length went **63 s → 200 s**, and
+   `ufs: first read` appeared for the first time.
+3. **A NULL dereference in the exec path** (15.365). `redwood_act_note` called `strlen(redwood_inject_want)`
+   when `injectwatch` had not parsed, and returned early for every program that was not the watched one. Removing
+   it took the run to **500 s** and let every spawn name its imgact handler.
+
+**Three claims withdrawn, all from reading a value without checking it belonged to what was being described:**
+15.368 ("all stalled in the segment load" — true of one pid), 15.372 ("the lock's holder is another thread" —
+there is no other thread), 15.371 ("a userspace lock" — it is a syscall stub).
+
+**Where it actually stands, from `launchd`'s own console (15.375):**
+
+```
+(system/com.apple.logd [25]) xpcproxy spawned with pid 25
+(system/com.apple.logd [25]) internal event: SPAWNED, code = 0
+(system/com.apple.logd [25]) service state: xpcproxy
+(system/com.apple.logd [25]) internal event: SOURCE_ATTACH, code = 0
+```
+
+**Spawned, SPAWNED, SOURCE_ATTACH all succeed; the state never leaves `xpcproxy`.** Three jobs reach `running`
+and all three are the ones `launchd` starts in-process. **Every job behind `xpcproxy` stops there.**
+
+**The one thing left, stated as narrowly as the evidence allows:** `xpcproxy`'s `posix_spawn` must return. Its
+thread is `sc 244`, `state 0x9`, with frames in subcache `.19` at `0x1c2615f54` inside a 24-byte wrapper that
+makes a single `bl` to a stub which dispatches with `blr x8` through the commpage. **The next run should read the
+commpage's syscall table entry that `blr x8` lands on**, because that one pointer names the call — and
+`osfmk/arm/commpage/commpage.c:236` (`commpage_text_populate`) is where the table is filled.
+
+**Not claimed:** that any of the three fixes makes the Lockscreen appear. **It has not.** The user has seen the
+loader's message and nothing else (15.361), and that is still true after all three fixes. **The fixes made the
+boot last longer and the userland reach further; they did not make a frame reach the panel.**
