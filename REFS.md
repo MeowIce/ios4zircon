@@ -40,6 +40,12 @@ Every port, driver and record this project starts from. Commits verified with `g
 | [akshaynexus/iOSPlus10](https://github.com/akshaynexus/iOSPlus10) | `main` | `146e889430bab755329dde7104cc0fa002f44bfb` | negroni bootlog/panic/USB pattern; `op10tool` |
 | [akshaynexus/OneiOS](https://github.com/akshaynexus/OneiOS) | `main` | `1a84268f562c876a5c15e8d258a6b3441c472553` | hosted adb log path; `oneios-tool` crates |
 
+## Working userland (read for what the daemons need; no code copied)
+
+| Repo | Branch | Commit | Why |
+|---|---|---|---|
+| [tiann/iDroid](https://github.com/tiann/iDroid) | `main` | `bb5e85dde574eee6d9bfb25d044f6c4ae754efa7` | **unmodified iOS to the Home Screen on an arm64 Android phone, no root, no hypervisor**: `ikernel` answers every BSD/Mach/IOKit call, so it is the one reference that has a person looking at a Lockscreen and a Homescreen. Its `docs/architecture.md` names the userland's real requirements (personas, IOKit registry from the device tree, `SBDontLockEver`, panel link, backboardd owning the framebuffer). MIT. |
+
 ## UEFI (not a base; evidence of what MT6886 exposes)
 
 | Repo | Branch | Commit | Why |
