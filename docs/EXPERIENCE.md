@@ -12272,3 +12272,39 @@ precedent and a named fix rather than a guess.
 
 **Recorded under `docs/EXPERIENCE.md` §15 and in `REFS.md`'s spirit: read the base's own notes before inventing a
 theory.** The passage had been there since the notes were written.
+
+### 15.422 The reference's mechanism, verbatim, and this port has neither half of the fix
+
+The search `AGENTS.md` asks for produced the working port's own source, `UniXNU/UniXNU-sheng`'s
+`package/AppleARMBacklight.cpp`, whose header states the causal chain in one sentence:
+
+> "… does CoreBrightness start the libEDR server (`com.apple.libEDR.Notification`) that **QuartzCore's IOMFBServer
+> sends to synchronously** once `backlight-control` makes `CADeviceHasBacklight` true."
+
+**So the chain is:** a service with `backlight-control = true` in the IOKit registry → `CADeviceHasBacklight` →
+**QuartzCore sends a message to `com.apple.libEDR.Notification` synchronously** → if no server bound that port,
+**the send waits** — and `darwin26-boot.md` says it waits **while holding the lock of its display thread**.
+
+**That is this port's `os_unfair_lock` spin** (15.417/15.419): a synchronous Mach send under a lock, with two state
+bits, 30 s of CPU and no progress.
+
+**And this port has neither half of either countermeasure:**
+
+| measure | in the reference | in this port |
+|---|---|---|
+| drop `com.apple.libEDR.Notification` from backboardd's job | `root26-darwin.sh` | **applied now** (`TRIM=`, 17 services kept, verified in the build output) |
+| start libEDR's server inside backboardd (`edr_server_start`) | `libhakios.dylib` | absent |
+| remove `com.apple.ScreenTimeAgent`, `com.apple.PerfPowerServices` | `root26-darwin.sh` | absent |
+| a `backlight-control` service | `ShengBacklight` | **absent** (`grep` over the kernel and the loader: no match) |
+
+**The last row matters and is the honest caveat:** with no `backlight-control` service, `CADeviceHasBacklight` should
+be **false**, and the synchronous EDR send should not happen at all. **So either the flag is true by another route,
+or SpringBoard's lock is something else that looks the same.** The trim is still correct — it costs nothing and the
+lookup then fails at once instead of waiting — **but it is a hypothesis, not a diagnosis, and this section says so.**
+
+**The experiment is now a single boot:** with `libEDR` gone from the job, if SpringBoard's `cpu`/`x19` spin
+disappears, the chain above was it. **If it does not, the next place to look is what else sends synchronously from
+SpringBoard's main thread before the run loop** — and the search result's own wording gives the next query: the
+`IOFBServer` side, not the EDR side.
+
+**Recorded with the reference's own numbers:** 2 frames in 290 s without the fix, 3100 frames with it.
