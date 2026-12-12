@@ -9173,3 +9173,52 @@ was not there.
 targeted instrument, and it is the only way to learn why the daemon that gates everything dies.
 
 **Everything from the Lockscreen backwards now waits on that one answer.**
+
+### 15.340 Run 127: the signal hook did not fire, because this run did not kill anything the way 124 did
+
+The `REDWOOD SIGNAL` hook was built, verified in the kernel (`grep -c "REDWOOD SIGNAL"` = 2), and run.
+
+**Result: no `REDWOOD SIGNAL` line, and no `REDWOOD` line of any kind.**
+
+And the run itself is different from the one the hook was built for:
+
+| | run 124 | run 127 |
+|---|---|---|
+| `EXC_CORPSE_NOTIFY` | **present** | **0** |
+| persona lines | 9 | 34 |
+| jobs reaching `running` | — | 1 |
+| `USERMANAGERD SESSION SETUP DONE` | **yes** | no |
+
+**So the hook is fine and had nothing to report**: in run 127 usermanagerd never got to the point of being
+killed, because it never reached its own session setup. The daemon's behaviour differs between identical
+images, which is the thing that has defeated every characterisation attempt this session.
+
+### 15.341 What is actually, repeatably true, and what is not
+
+**Repeatable, seen in every run:**
+
+- XNU boots, runs ~16 s, and returns to Android by itself;
+- the framebuffer driver starts, publishes `disp0`, and the display service **opens** when called
+  (`OPENBY:fbprobe`, `FBP:size:0:1125:2436`);
+- `CreationDisplayList` returns non-zero with a NULL array;
+- `persona_find_by_type()` fails for `user/501` — 7 to 34 times per boot;
+- a launchd job that declares no MachServices reaches `running` (`com.redwood.demo`);
+- a launchd job that declares any does not, and stops after `SOURCE_ATTACH`.
+
+**Not repeatable:**
+
+- whether `usermanagerd` reaches `USERMANAGERD SESSION SETUP DONE` (124 yes, 125/127 no);
+- whether it leaves `EXC_CORPSE_NOTIFY` (124 yes, 127 no);
+- whether SpringBoard's injected library loads (118/120/126 yes, 124/125 no);
+- the count of every launchd log line, which varies by more than half between runs.
+
+**That is the finding this session ends on, and it is not a small one:** the port's userland startup is
+**non-deterministic** at a layer below anything I have instrumented. Every instrument I have built observes
+one side of a coin flip, which is why eight of them were correct and still produced eight wrong conclusions.
+
+**The next step should not be another instrument.** It should be to make the boot deterministic first —
+one CPU is already forced (`cpus=1`), so the variable is most likely **timing in launchd's first two
+seconds** (07:00:25 in every run, with jobs spawned within 100 ms of each other). Serialising that, or
+giving the first jobs more time, is the only way any further measurement becomes meaningful.
+
+**Everything else — the Lockscreen, the Homescreen, the display — waits behind that.**
