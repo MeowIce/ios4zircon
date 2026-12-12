@@ -11210,3 +11210,39 @@ service.**
 
 **Not done.** Recorded because it is the first statement about SpringBoard that rests on measured numbers
 rather than on a stack alone.
+
+### 15.392 `mach_msg2` works (659 calls); the "missing service" theory is refuted too
+
+Instrumented the *right* trap this time. `syscall_sw.c` has two:
+
+```
+/* 31 */ MACH_TRAP(mach_msg_trap, ...)
+/* 32 */ MACH_TRAP(mach_msg_overwrite_trap, ...)
+/* 47 */ MACH_TRAP(mach_msg2_trap, ...)
+```
+
+**and `mach_msg.c:629` says which one iOS 16 uses: `if (task_get_platform_binary(task)) { /* Platform binaries
+must use mach_msg2_trap() */ }`.** So the first two counters read **0 not because IPC is absent but because
+nothing uses the old traps** — and `MSG: all 0` was a correct count of a trap nobody calls.
+
+**With 47 instrumented (`MSG2:`), run 157 reports 659.**
+
+**So Mach IPC works, at a plausible rate for a boot that spawns 20+ processes.** That refutes 15.391's
+"SpringBoard is looping on a missing Mach service": a client looping on `bootstrap_look_up` would show here, and
+659 over a boot is **normal traffic, not a hot loop.**
+
+**And `PARSE: entered 60 finished 60` reproduces a third time** (50, 50, 60, 60). **The exec path is sound, and
+that is now measured three times with the instrument that survives truncation.**
+
+**What this leaves, stated against the evidence and nothing else:**
+- image activation: **sound** (60/60, three runs);
+- Mach IPC: **working** (659 calls);
+- UFS: **every request answered** (1216 = 1216);
+- threads: **created and joined correctly** when asked (queue 2 then 3);
+- **SpringBoard: runs, accumulates CPU, does not draw** (15.391);
+- **the panel: never changes** (15.361).
+
+**So every mechanism this session could measure is working, and the two things that are not — SpringBoard
+drawing and the panel changing — are the two this session has never had an instrument inside.** That is the
+honest state, and it is a narrow one: the next instrument belongs **inside SpringBoard's own draw path**, not
+in the kernel.
