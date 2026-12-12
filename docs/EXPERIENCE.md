@@ -12142,3 +12142,47 @@ run 170's sweep, the processes with a thread in the wait state and no progress a
 in `posix_spawn`. **If the lock is one `xpcproxy` holds across the spawn, SpringBoard's spin is a consequence,
 not a cause.** That is a hypothesis with a test: **the lock word's address, printed once, compared with the
 address space of a process that is stuck.**
+
+### 15.419 THE LOCK'S ADDRESS: `x19 = 0x1e0379e00`, in SpringBoard's own heap
+
+Added `x19` to the ustack dump (the first capture of a register beyond pc/lr/fp) and read it in the frame that
+spins:
+
+```
+ustack t0 state 0x9 sc 0 stops 0 cpu 29+9323 x19 1e0379e00 ms:
+    1800d9940 1800d98f8 1800c8a88 1800c731c 1a4614ddc 1a464e968 1a46261cc 1a46242e0 0
+```
+
+**`x19 = 0x1e0379e00`.** That is the `[x19]` the `ldaxr`/`cbnz`/`stxr`/`cbnz` loop reads and writes — **the
+`os_unfair_lock`'s own word.**
+
+**And the address is `0x1e...`, which is userspace heap, not the shared cache** (the cache is at `0x18...` and
+`0x1a...`). **So the lock is one SpringBoard allocated for itself** — a lock in its own data, not a kernel
+object and not a shared-cache structure.
+
+**That kills 15.418's hypothesis.** A lock at `0x1e0379e00` is **SpringBoard's own memory**, so **no other
+process can hold it** — a `pthread_mutex` or `os_unfair_lock` inside SpringBoard is held by a thread *in
+SpringBoard*, and 15.408 established SpringBoard has **one thread**.
+
+**So the state is:** one thread, spinning to acquire a lock that only that same thread could release. **That is a
+self-deadlock: the thread took the lock earlier (or the word was left nonzero) and is now waiting for itself.**
+
+**And that explains the rest without any external cause:**
+
+| fact | reading |
+|---|---|
+| `x19` in `0x1e...` heap | SpringBoard's own lock |
+| `1 threads` | no other thread can hold it |
+| 30 s CPU, no progress | it retries forever |
+| main queue never drained | the main thread never gets past this |
+| nothing in the kernel is wrong | the spin is entirely userspace |
+
+**What produced a self-held lock is the remaining question**, and it is a question about SpringBoard's start-up
+order on this port, not about XNU. **A `+load` or constructor that takes a lock and then calls something that
+re-enters it** is the classic shape, and this port inserts three libraries into SpringBoard
+(`libredwood-probe`, `libredwood-sb`, and the tweak loader) whose constructors run in an order the kernel does
+not control.
+
+**That is testable and cheap:** the injected libraries' constructors are the only code this port adds to
+SpringBoard. **Removing `libredwood-sb.dylib` from SpringBoard's rule** — keeping only the probe, as run 133 did
+for backboardd — **and re-running says whether the self-deadlock is ours.**
