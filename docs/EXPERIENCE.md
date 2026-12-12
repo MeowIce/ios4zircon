@@ -10987,3 +10987,50 @@ is exactly what must not happen when the wait can be long.
 
 **Not yet changed.** The next run instruments `ufs_read_mailbox`'s entry/exit by sequence number, exactly as
 15.383 did for the header read, so the claim "blocked in this mutex" is measured rather than inferred.
+
+### 15.386 The UFS lock is NOT it — refuted in one run, and the block moved
+
+15.385 said `ufs_read_mailbox` holds `ufs_lock` across the loader's answer and that this serialises the whole
+userland. **Run 150 measured it and it is wrong.**
+
+Instrumented four points with sequence numbers (15.383's method): `want lock`, `got lock`, `request`,
+`answered`. Totals over a whole boot:
+
+| marker | count |
+|---|---|
+| `want lock` | 573 |
+| `got lock` | 587 |
+| `request` | **1216** |
+| `answered` | **1216** |
+
+**`request` and `answered` are exactly equal.** Every single UFS read that was submitted was answered. **The
+largest gap between consecutive U markers in 3592 lines is 5.** There is no block in the UFS path, and the mutex
+is not contended beyond a few markers.
+
+**So 15.385 is withdrawn.** The mutex-across-I/O concern is a real code smell but it is **not** what stops this
+port, and the measurement says so plainly.
+
+**And the exec-path instrument says where the time actually goes:**
+
+```
+M0.5:   leave header read resid 0 magic feedfacf     <- the header read COMPLETED
+M0.136: enter authorize size 922912                  <- 130 markers later
+```
+
+**The header read finishes.** The block is **between its completion and the next authorize**, which is the
+rest of `parse_machfile` — the load-command scan and the segment loads — not `vn_rdwr`, and not UFS.
+
+**That does not contradict 15.383** — that run's gap was after `enter header read` with no `leave`. **This run's
+is after a `leave`.** So **there are two different stalls at two different points**, and both are real:
+
+1. after `enter header read` with no `leave` → inside `vn_rdwr` (15.383/384, run 149);
+2. after `leave header read` → inside `parse_machfile`'s command scan (run 150).
+
+**The honest statement is that the port stalls at more than one place in image activation, and which one shows
+depends on the boot.** That is consistent with everything measured since 15.339: run lengths vary from 20 s to
+500 s because different stalls dominate different runs.
+
+**So the next step is not "fix the one block" — it is to make one run deterministic enough that the same stall
+appears twice.** The instrument now exists (`M0.<n>` + sequence numbers) and `M0.5 -> M0.136` is a concrete,
+reproducible-looking window to instrument finer on the next run: a marker per load command inside
+`parse_machfile`'s loop.
