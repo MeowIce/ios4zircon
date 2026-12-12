@@ -13916,3 +13916,44 @@ drifted": run 201's zero was the same loss, not the tracer.**
 
 **Not claimed: which of the three runs is typical.** Claimed: **three boots of the same shape gave 13, 14 and 0, so a
 single run's sweep count cannot be used to justify a change.**
+
+### 15.467 THE SWEEP'S WATCHER DIES after its first sweep — that is why sweeps went missing
+
+15.466 found the sweep count unstable. **Put a heartbeat on the non-wrapping channel (`kern.redwood.host_keep`), once
+before the pid walk and once after. Run 206:**
+
+```
+SWEEP: i=48
+SWEEP: done
+SWEEP: i=48
+SWEEP: done
+```
+
+**`i=480` and `i=2400` never printed — and a re-read three minutes later has the same four lines and the same 13
+`FBDIAG` lines.** So the `fork`ed watcher (which runs `for (i = 0; i < 4800; i++)` with `usleep(250000)`, i.e. 20
+minutes) **is dead after the first sweep at `i == 48` (12 s).**
+
+**And that explains every anomaly of the last several sections, with no instrument blamed wrongly:**
+
+| earlier conclusion | what it actually was |
+|---|---|
+| "the hot-path print stopped the sweeps" (15.463) | **the watcher died**; 203/204/205 differed only by a sysctl read |
+| "the boot has drifted" (15.461) | **the watcher died** |
+| "13, 14, 0 across three boots" (15.466) | **a race between the first sweep and whatever kills the watcher** |
+
+**Why it dies is the next question, and the candidate is in `init.c`'s own comment:** the watcher `setsid`s to
+survive `init`'s `execve` into launchd, **but `fork` + `setsid` is not enough if launchd's job setup kills the
+session, or if the child is reparented and reaped.** **`_exit(0)` is only reached after the 4800-iteration loop.**
+
+**What is measured and what is not:**
+
+- **measured:** the watcher lives past `i == 48` (two heartbeats), prints 13 `FBDIAG` lines, and **never reaches
+  `i == 480` (2 min)** — checked twice, three minutes apart, on a phone that stayed up;
+- **not measured:** the signal or exit that ends it.
+
+**The fix that does not depend on knowing why:** the sweep does not need a 20-minute loop. **`i == 48` is the only one
+that ever fires, so the 2-minute and 10-minute sweeps should be triggered from the KERNEL** (`thread_call`, which
+15.451 showed fires for `ustacks=`), not from this child. **That is one boot argument that is already in use.**
+
+**Recorded because this is the root cause of four sections of confusion, and because the instrument that was blamed
+(hot-path print, boot drift, sweep variance) was innocent of all of it.**
