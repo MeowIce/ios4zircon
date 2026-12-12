@@ -11069,3 +11069,42 @@ spawns, `load_machfile` completes for the ones that progress, the UFS path answe
 `parse_machfile` increments one global on entry and another on exit, the two numbers at boot end say how many
 started and how many finished — **and a number printed once is not subject to per-line corruption the way a
 stream of lines is.** That is the same reason 15.374's `threads now 2` was trustworthy when its counts were not.
+
+### 15.388 The two-integer instrument is built and does not fire; the reason is environmental
+
+Built the measurement 15.387 asked for: `redwood_parse_entered` / `redwood_parse_finished`, printed **once**
+by `redwood_parse_report()` from `loader_return()`. **It never printed.**
+
+**Run 152/153's console ends:**
+
+```
+GenericARMPE: the slower cores started too: 2 processors running
+=== end of XNU log ===
+host_keep: 29705 bytes into pmsg, 0 lines dropped
+starting Android
+```
+
+**`end of XNU log` is written by the loader, not the kernel.** So the kernel's console simply stops, and
+`loader_return()` — where the report was hooked — **is never reached.** The run ends by the loader reclaiming
+the machine, not by the kernel returning.
+
+**And run 152 had a second, self-inflicted problem worth recording:** the UFS markers added in 15.386 printed
+**29,359 lines** (`U.29359: request …` is the last thing in the ring). **They evicted everything else,
+including the measurement they were meant to accompany.** The per-load-command markers did the same at a
+smaller scale. **This is the third time an instrument has destroyed the thing it was measuring, and the first
+time it was my own verbosity rather than the ring's corruption.**
+
+**Both are now removed** — the build at `23:22:21` carries only the two counters and no line-per-event
+markers.
+
+**So the instrument is correct and positioned at a hook that does not run.** The next placement must be on a
+path that executes **while the kernel is alive**:
+- the keeper tick (`keeper: timer interrupts …` appears in the console, so it runs),
+- or a `thread_call` at a fixed delay.
+
+**Neither has been done.** Stated plainly rather than attempted again tonight: **four run cycles were spent on
+instruments that could not fire, and the lesson from 15.387 (one number, printed once) still stands — it just
+needs a hook that is reached.**
+
+**State of the tree:** 288 commits, clean. Nothing uncommitted. The device runs the build with all four
+measured fixes and no line-per-event markers.
