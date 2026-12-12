@@ -12493,3 +12493,39 @@ strict check.**
 **Not claimed:** that this is SpringBoard's lock. **Claimed:** this is the first defect in this port's own kernel
 patch that an independent audit names, and it sits exactly on the path every `xpcproxy` job takes — which is the
 one symptom that survived every exclusion (15.426).
+
+### 15.428 The strict `xpcproxy` check restores the jobs without the audit's defect
+
+15.427 named the defect and 15.428 measured its cost. Three runs, one boot argument and one patch between them:
+
+| run | setting | `service state: running` | `xpcproxy` |
+|---|---|---|---|
+| 169-176 | `xpcproxy_idversion=1` (blanket) | **3-4** | 2-4 |
+| **178** | **dropped** (name check only) | **1** | **5** |
+| **179** | **strict check, no override** | **3** | **3** |
+
+**So the audit was right about the mechanism and the blanket form was wrong; the strict form keeps the elision for
+the process it was meant for and nothing else.** The patch (`kern_exec.c:7181`):
+
+```c
+	const bool is_proxy   = strncmp(p->p_comm, "xpcproxy", 9) == 0 && p->p_comm[9] == '\0';
+	const bool from_launchd = p->p_pptr != NULL && strncmp(p->p_pptr->p_comm, "launchd", 8) == 0;
+	const bool read_only  = imgp->ip_vp != NULL && imgp->ip_vp->v_mount != NULL &&
+	    (imgp->ip_vp->v_mount->mnt_flag & MNT_RDONLY) != 0;
+
+	if (xpcproxy_idversion || !is_proxy || !from_launchd || !read_only) {
+		proc_setpidversion(p, OSIncrementAtomic(&nextpidversion));
+	}
+```
+
+**That is the upstream rule, implemented in this port's own code** — "a genuine `xpcproxy` launched by `launchd` from
+the read-only system volume" — and `xpcproxy_idversion` stays as the blanket override for a run that needs it.
+
+**Verified:** built clean at 01:15:15, run 179 boots with `running` 3 and `xpcproxy` 3, the same as the blanket
+form. **The audit's Low-severity exec-race is closed without losing the behaviour the port needed.**
+
+**And `SpringBoard` still spins: `cpu 31+9688`.** So this is a real correctness fix with a measured effect on the
+job states, **not** the fix for the panel — and the record says which.
+
+**What it changes for the objective:** the `xpcproxy` elision is now correct rather than blanket, so that candidate
+is closed as "was a defect, now fixed, did not affect the spin". **The list of excluded causes is now seven.**
