@@ -5631,3 +5631,37 @@ answer, `kern.fb_client_tries`, `TRY:<proc>:<type>`, and `REDWOOD ABORT` in both
 
 **The goal is not met.** The phone has not answered `adb` or `fastboot` since run 117 and does not appear
 on the USB bus at all, so the power hold that would unblock it cannot be done over USB.
+
+### 15.225 Found a real gap by diffing against the working driver: `IOMFBDisplayRefresh` was missing
+
+The reference driver (15.187) publishes five things at registration this port publishes none of. Diffing
+by property name rather than by eye:
+
+| property | reference | this port before | now |
+|---|---|---|---|
+| `TimingElements` | yes | yes | yes |
+| `ColorElements` | yes | yes | yes |
+| **`IOMFBDisplayRefresh`** | **yes** | **no** | **yes** |
+| `displayMinRefreshInterval` (in it) | yes | no | yes |
+| `displayMaxRefreshInterval` | yes | no | yes |
+| `displayRefreshStep` | yes | no | yes |
+| `displayRefreshStepMachTime` | yes | no | yes |
+
+The reference's own comment says what it is for:
+
+> the service also publishes `IOMFBDisplayRefresh` (min refresh interval 8.333 ms), **which QuartzCore
+> reads when backboardd starts**
+
+So this port told CoreAnimation the display's **modes** and never told it the **rate**. `publishModes()`
+was ported; `publishRefresh()` was not, and `grep -c displayRefreshStepMachTime` was **0** here against
+**2** in the reference.
+
+Added: `IOMobileFramebuffer::publishRefresh()`, declared beside `publishModes()`, called immediately after
+it, and publishing one dictionary with the four numbers in CoreAnimation's 2^-32-second unit plus a log
+line that says what it told it. Verified compiled: `strings .. | grep -c IOMFBDisplayRefresh` is **2**.
+
+**Why this could matter more than anything else this session:** every measurement so far has been about
+whether the *service* works, and it does (`fbprobe`). But a window server that has a display with modes
+and no refresh rate has no reason to schedule a frame. This is the first difference found between this
+port and a working one that sits **inside the startup path CoreAnimation actually walks**, rather than in
+the properties that turned out not to matter (15.187).
