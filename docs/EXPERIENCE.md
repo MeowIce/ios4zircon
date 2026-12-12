@@ -7933,3 +7933,31 @@ Built; `strings obj/init | grep -c FBDIAG` = 1; image rebuilt.
 **What this makes answerable:** `diag0;backboardd;` in the host log would prove the injected library runs
 inside the daemon. Its absence, with the channel now proven live in both directions (15.267), would be a
 real negative rather than an unmeasured one.
+
+
+### 15.308 The injection configuration is proven live, step by step, before backboardd runs
+
+Each link checked against the volume it lives on or the log that reports it:
+
+| step | evidence | verdict |
+|---|---|---|
+| the libraries exist | `root.apfs`: `lib/libredwood-probe.dylib` 66,192 B, `lib/libredwood.dylib` 118,736 B, `lib/libredwood-sb.dylib` 108,608 B | present |
+| the rules exist | `etc/inject.conf`, 347 B, 6 lines; backboardd is named by **two** of them (probe + main) | present |
+| `init` reads them | `init.c:1495` `open(in_image("/etc/inject.conf"))` | code path |
+| `init` sets the kernel | `init.c:1516` `sysctlbyname("kern.exec_inject", NULL, NULL, conf, n+1)` | code path |
+| on the **handover** path | `init.c:1801` — after the root switch, before the fork | reached |
+| and it succeeded | `init: library insertion: /redwood/lib/libredwood-probe.dylib backboardd SpringBo...` — that line prints **only** in the success branch (`else` prints `kern.exec_inject: error %d`) | **confirmed** |
+| the kernel applies it | `kern_exec.c:408` `redwood_inject_added()`, and run 113 has `ADD0:backboardd`, which is written only when the insertion returned 0 | **confirmed** |
+
+**So: library on disk, rule naming the daemon, config read by init, sysctl accepted, kernel insertion
+reported success.** Everything that can be checked about the injection before the daemon starts is
+correct.
+
+**What was never checked, and is now fixed (15.307):** what the *library itself* did once it loaded. It
+writes to `kern.fb_diag`, not `host_keep`, and nothing sent that string to the host — so in every run so
+far, a library that loaded and ran perfectly would have been invisible.
+
+**The remaining question is therefore exactly one:** does the constructor run inside backboardd? `FBDIAG:`
+answers it on the next boot, and the channel is now proven live in both directions (15.267).
+
+**Everything upstream of that is accounted for, and this section is the list of what "accounted for" means.**
