@@ -9427,3 +9427,34 @@ port's `dscsym.py` does not read; that is a small tool fix and it is the next st
 **What this changes:** every theory about `xpcproxy`, sandbox profiles, personas, `CS_RESTRICT`, dyld
 insertion and the plist key was about **why backboardd does not start**. This run says it **does** start and
 **blocks in the kernel**. Those are different problems and only one of them is still open.
+
+### 15.348 The frames are saved; naming them needs a tool this port does not have yet
+
+Attempted to name `0x1a46608b0 0x1a4660884 0x1a4616e8c 0x1a461f22c` and did not succeed. What was tried, so
+the next attempt does not repeat it:
+
+| attempt | result |
+|---|---|
+| `dscsym.py` against the main cache file | "1 mappings, 0 images" — the main file carries the split-cache stub |
+| old header offsets `0x1C`/`0x20` on every subcache | `imagesOffset 0, count 0` — the fields are unused in this format |
+| modern offsets `0x50`–`0x64` | those bytes are the cache UUID, not offsets |
+| scanning the main header for a plausible pair | found `imagesOffset 0x2a7f0 count 42` at **`0x188`** — 42 images, and **none of them covers `0x1a4600000`** |
+| scanning each subcache's `mapping_offset/mapping_count` for the address | no mapping contains it |
+
+**So the address is in the split cache's image range but the image table that would name it is not in the
+main file.** Apple's split format keeps the image table in one designated subcache, and this port's tooling
+does not know which one.
+
+**The frames themselves are safe** — they are in `.work/run128.pmsg` and in the repo's record. Naming them is
+a five-minute job *with* a working extractor and an open-ended one without.
+
+**What would name them immediately, and is already available:** `ipsw dyld a2s <cache> <addr>` does exactly
+this for split caches, and the `ios-sweet` notes use it. It is not installed here; installing it is the
+cheapest next step, and it is a *tool* problem rather than a kernel problem.
+
+**Recorded so that the next session does not spend an hour on header offsets**: the answer is a one-line
+command once `ipsw` is present.
+
+**Standing on its own, without the symbol names:** backboardd runs, enters the kernel, and waits
+uninterruptibly (`TH_WAIT | TH_UNINT`) after 113 ms of system time. **That is a kernel-side wait, and the
+frames are a chain inside one image.** The next step is the tool.
