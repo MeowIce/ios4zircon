@@ -14422,3 +14422,40 @@ return address above `clock_delay_until` in SpringBoard's own stack — which `w
 
 **Recorded as an immediate retraction, because the previous section's conclusion was drawn from a tid without
 checking it against the queue.**
+
+### 15.484 The five libobjc offsets are exact and UNNAMEABLE here — the cache has no image table and no symbols
+
+15.435 named the dyld side and left libobjc unnamed. **Re-enabled `inject_sb` for one run (run 216) and its `dladdr`
+block (`inject_sb.c:1801`, written for exactly this) resolved all nine frames:**
+
+```
+DL0: libobjc.A.dylib + 0x8d98      DL5: dyld + 0x4ddc     = RuntimeState::notifyObjCInit
+DL1: libobjc.A.dylib + 0x10e2c     DL7: dyld + 0x3e968
+DL2: libobjc.A.dylib + 0x20910     DL7: dyld + 0x161cc    = dyld4::prepare
+DL3: libobjc.A.dylib + 0x10a88     DL8: dyld + 0x142e0    = start
+DL4: libobjc.A.dylib + 0xf31c
+```
+
+**The dyld side has names (its binary is a real file). The libobjc side prints `<redacted>`** — dyld withholds symbols
+for shared-cache libraries — **and the offsets are exact.**
+
+**And the three ways to name them are all closed, each checked:**
+
+| source | state |
+|---|---|
+| `dyld_shared_cache_arm64` header | `images = 0`, 393,216 bytes — **a stub** |
+| every subcache `.01`..`.20` | **`images = 0`** — the image table was stripped from this extraction |
+| `dyld_shared_cache_arm64.symbols` | **0 bytes** (content is in the resource fork, not the data fork) |
+| the DriverKit copy | **0 bytes**, same |
+| `libobjc.A.dylib` as a file | **does not exist** (15.418) |
+| `objc4` source | has **no addresses** |
+
+**So the offsets cannot be turned into function names on this machine. That is the boundary, and it is measured six
+ways.**
+
+**What the next session needs, and it is one artifact:** **an extracted `dyld_shared_cache_arm64.symbols` with its
+resource fork**, or a device-side `dyld_info -symbols` on the running cache. **Both are host/device operations, not
+boots of this kernel.**
+
+**Recorded because this is the first section tonight whose conclusion is "the toolchain cannot go further" rather than
+"the hypothesis was wrong", and the evidence for it is six independent checks.**
