@@ -7165,3 +7165,57 @@ run; this is not a logging gap.
 shared cache's slide, which is exactly the granularity needed to name the library being bound.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.288 A kernel-freezing bug I introduced one section earlier, caught by reading it back
+
+15.278 made `redwood_keep` append to `host_keep` by calling `redwood_host_keep_add`, and
+`redwood_host_keep_add` already ends by calling `redwood_keep`. So:
+
+```
+redwood_keep
+  -> lck_mtx_lock(&kept_lock)
+  -> redwood_host_keep_add
+       ->  ... -> redwood_keep          <- recurse
+                    -> lck_mtx_lock(&kept_lock)   <- already held by this thread
+```
+
+**Self-deadlock on the first line any run prints,** and unbounded recursion if the mutex were recursive.
+Either way the kernel stops before the console shows anything past that point — which would have read as
+"the phone froze right after the kernel started", sending the next investigation in entirely the wrong
+direction.
+
+Found by reading the two functions next to each other, not by running them. Fixed so each does its own job:
+
+| function | writes | calls the other? |
+|---|---|---|
+| `redwood_keep` | console + `kept_lines` + `host_keep` (inline, under the lock it holds) | **no** |
+| `redwood_host_keep_add` | `host_keep` only | **no** |
+
+Checked both directions in the built source: `redwood_host_keep_add` contains **0** calls to
+`redwood_keep`, and `redwood_keep` contains **0** calls to `redwood_host_keep_add` plus **1** direct
+`redwood_host_keep[...]` append.
+
+The buffer definition had to move above `redwood_keep` (`HOST_KEEP_SIZE`, the array and its two counters
+were at line 157, the append at line 81) because an `extern char[]` of incomplete type cannot take
+`sizeof`. One definition, in scope for both.
+
+Verified: kernel links, 18,949,920 bytes.
+
+### 15.289 Eight defects, and the eighth would have manufactured a new symptom
+
+| # | section | what | effect |
+|---|---|---|---|
+| 1 | 15.265 | fb counters read only before launchd | always 0 |
+| 2 | 15.273 | `WATCH` printed failure as `0` | "not opened" for "could not ask" |
+| 3 | 15.275 | `REDWOOD EXECFAIL` skipped unnamed | silent at the earliest failure |
+| 4 | 15.278 | `ustack` output wrapped and dropped | the "where is it stuck" one |
+| 5 | 15.280 | `psgrep -stack` in a file handover never runs | never asked |
+| 6 | 15.282 | `kern.fb_diag` never printed | a conclusion with no measurement |
+| 7 | 15.284 | `kern.fb_diag` write refused for its only writer | the library's proof of life |
+| 8 | **15.288** | **`redwood_keep` ↔ `host_keep_add` recursion** | **a kernel hang I caused** |
+
+**The eighth is the one to remember.** Seven of these hid information; this one *invented a symptom* — a
+freeze that had not happened before and would have been blamed on the display path. A diagnostic change is
+not free: it can break the system it is measuring, and then the next measurement is of the breakage.
+
+**The goal is not met; the phone is off the USB bus.**
