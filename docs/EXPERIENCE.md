@@ -4891,3 +4891,47 @@ step was a boot-image flash, which cannot damage a partition.
 question this session could not: **what sentence does SpringBoard (and backboardd) die with.** That
 sentence names the missing thing directly — it is Apple's own diagnostic, and the whole reason ios-sweet
 built a heap scan to recover it.
+
+### 15.193 `aks_restore` was never built or run: the keybag chain had no first link
+
+The persona chain, read end to end in the code rather than guessed:
+
+```
+kAKSGetSystem (MiniAppleKeyStore.cpp:666)
+  -> if gAKSSystem < 0: kIOReturnNotFound
+  -> keybagd --init takes NotFound to mean "load /private/var/keybags/systembag.kb"
+  -> with no such file: "FATAL KEYBAG ERROR: kb_load" -> reboot into recovery
+  -> no keybag -> usermanagerd makes no persona
+  -> launchd's persona_find_by_type(6) = ESRCH
+  -> the user domain stays on-demand-only
+  -> backboardd's job is never started in the normal course
+```
+
+**`/private/var/keybags/systembag.kb` is made by `/redwood/bin/aks_restore`** — and that program was
+**not built and not shipped**: `src/aks_restore.c` existed, `root.apfs` had no `bin/aks_restore`
+(verified), and nothing ran it. The kernel's own comment beside `kAKSGetSystem` says what it is for
+("The bag in that file is made once, as a restore would, by /redwood/bin/aks_restore"), so the intent was
+there and the wiring was not.
+
+Fixed in three pieces:
+
+1. **built** — `$DYN -framework CoreFoundation -framework IOKit -o obj/aks_restore src/aks_restore.c`;
+2. **shipped** — added to the `cp ... root/bin/` line; verified in `root.apfs`: 67,480 bytes;
+3. **run before launchd** — `init.c`, inside the `handover` branch and before the exec, forks
+   `aks_restore` and waits (bounded, WNOHANG, 10 ms ticks), printing `aks_restore: status 0x...`.
+
+It has to be there rather than in `rc.jobs`: the keybag is a launchd **boot task**, which runs before any
+job this port defines, and `init` is the last thing that runs before launchd exists.
+
+`aks_restore` is idempotent ("make the system bag, unless /private/var/keybags/systembag.kb is there
+already"), so running it every boot costs one stat after the first.
+
+**This is the first concrete link in the persona chain this port has had**, and unlike the last several
+theories it is a *missing file*, not a missing property.
+
+### 15.194 Also added this round: the `keybags` and `Users` directories
+
+`ios167/var.skel` had neither `/private/var/keybags` nor `/private/var/Users` nor
+`/private/var/Users/mobile`; `usermanagerd` carries `/private/var/Users/%s` and
+`/private/var/keybags/usersession.kb` in its strings. All three are now in the skeleton, so the memory
+filesystem `init` builds on `/private/var` has them from the first boot.
