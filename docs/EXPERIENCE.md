@@ -11140,3 +11140,36 @@ demonstrably runs — the `heartbeat` value in the loader proves the timer ticks
 
 **Not done tonight.** Recorded so the next session starts from "put it in `hv_wdt_pet`" rather than repeating
 four placements.
+
+### 15.390 THE NUMBER: `entered 50, finished 50` — the parser is not the stall
+
+Fifth placement (15.389's own suggestion) worked: the report in `hv_wdt_pet`, which ticks every 10 s.
+
+```
+PARSE: entered 50 finished 50
+```
+
+**Fifty image parses started and fifty finished.** `parse_machfile` completes **every time it is called.**
+
+**So the six sections that chased a stall inside image activation (15.364–15.387) are all answered, and the
+answer is no.** `posix_spawn` is entered, `exec_activate_image` is entered, `execsw[0]` claims the image, the
+header read completes, all four passes run, every segment loads, `loop exit` is reached — **and now: the parse
+finishes 50 times out of 50.**
+
+**What is left, and it is a much smaller set:**
+
+1. the **`act`** marker count (10) against 50 parses — **so 40 parses happen for something other than the 10
+   spawns that complete**, which is what a re-entered interpreter path and dyld's own loads look like;
+2. **`SPAWN: activated` = 10** and `service state: running` fluctuating 1–4 — so **spawns do complete**, and the
+   question is what the ones that complete *do next*, not whether they complete;
+3. the panel still shows the loader's message (15.361) while **SpringBoard runs and does not present**
+   (15.381) — with **`sc 0` in a syscall through the commpage stub** (15.376).
+
+**So the objective's remaining work is not in the exec path at all.** It is: **SpringBoard is running, its
+thread is inside a syscall, and it does not draw.** That is where the panel is, and it is the one thing this
+session has never instrumented — every attempt went to `posix_spawn`.
+
+**The next measurement is on SpringBoard's syscall**, and the instrument for it already exists and works: the
+stack dump (`kern.redwood.ustack`), which gave `sc 244` and `sc 0` reliably when every text count failed.
+
+**Recorded as the session's most useful negative result: the exec path is fine.**
