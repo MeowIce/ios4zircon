@@ -13565,3 +13565,36 @@ faulted by someone else, or for a page that will never arrive)**, `TH_UNINT`, `s
 **The next measurement is `vm_object` accounting, not another stack.** That is a different sysctl (`vm_stat`-style),
 and the port already prints storage at every sweep, so the same place can print `vm_page_faults` and
 `vm_object` wait counts.
+
+### 15.455 `block_hint` = None, `sc` = 0, and `wait_event` is a stale TEXT address — the thread is in no waitq
+
+Printed `thread->wait_event` (`thread.h:326`, set at `waitq.c:569` when a thread joins a wait queue) and unslid it
+the way `kern_stackshot.c:2185` does.
+
+**SpringBoard: `state 0x9 sc 0 bh 0 we fffffff0072b503c`.**
+
+**And `0xfffffff0072b503c` is BELOW the kernel base `0xfffffff007004000`** — it is inside kernel **text**, resolving
+to `_clock_delay_until`. **So `wait_event` is not pointing at a wait-queue event either; it holds a stale text
+address.** (The unslide is a no-op for it, which is how the address was identified.)
+
+**Four fields now agree on the same negative:**
+
+| field | SpringBoard | other threads |
+|---|---|---|
+| `state` | `0x9` (`TH_WAIT\|TH_UNINT`) | `0x9` |
+| `sc` | **0** | 244 (a real syscall) |
+| `block_hint` | **0 = `kThreadWaitNone`** | 1 = `kThreadWaitKernelMutex` |
+| `wait_event` | **kernel text (stale)** | a data address (`0xfffffff007e7f110`) |
+
+**So SpringBoard is not in a wait queue, not in a syscall, and not blocked on any of XNU's 21 tracked primitives —
+while every other thread in the same dump is in a normal mutex wait with a real event.** **`TH_WAIT` without a waitq
+and without a block hint is a thread parked on something XNU does not record.**
+
+**What that leaves — and there is exactly one construct in XNU that does this:**
+
+**`thread->turnstile` (`thread.h:329`).** A thread blocked for **priority inheritance** waits on a turnstile, not a
+wait queue, and it does not set `block_hint`; `task.c:769,794` use turnstiles for exactly the
+`task_get_return_wait_event` path. **That is the last field, and it is one line.**
+
+**Recorded at this point because six instrument attempts have produced one negative after another, and the negative
+is now precise enough to name the candidate instead of guessing at it.**
