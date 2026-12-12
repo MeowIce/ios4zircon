@@ -4683,3 +4683,49 @@ Every run ends at iOS-time ~36 s with `=== end of XNU log ===`, the watchdog at 
 nothing is left running. **A 36-second run is not long enough for a userland whose own ports describe 15-20
 minute boots.** Finding what ends the run — and how to keep XNU alive longer — is worth more than any single
 kernel change, because it multiplies every experiment after it.
+
+### 15.185 How backboardd actually starts a display, from SimRun's reverse engineering
+
+`unixzii/SimRun` documents the real `backboardd` `StartWindowServer` (`docs/render.md`, section 2):
+
+```objc
+srv = [CAWindowServer serverWithOptions:@{ kCAWindowServerDisableUpdatesOnMainDisplay: @YES,
+                                           kCAWindowServerDisableOutOfProcessDisplayObservation: @YES }];
+[srv setRendererFlags:3];
+d = [srv displayWithDisplayId:[CADisplay mainDisplay].displayId];
+```
+
+and the detached-display failure mode it names:
+
+> `+[CADisplay mainDisplay]` nil | CADisplay needs `kCADisplayDeviceName`, and main = name prefix "LCD"
+
+So there are **two** independent ways for backboardd to die before opening anything:
+
+1. `-[CAWindowServer _detectDisplays]` finds no display, `setRendererFlags:` runs on a server with no
+   displays, and `[CADisplay mainDisplay]` is nil -> the `displayId` message throws -> SIGABRT
+   (`abort <- std::terminate <- _objc_terminate`, which is what ios-sweet saw at their patch 0045).
+2. It gets a display but no `kCADisplayDeviceName` -> the CA display is dropped from the list -> same nil.
+
+**This is a better explanation of the SpringBoard/backboardd aborts than anything in this port's own logs**,
+and it matches the `signal 6` abort whose frames are in the shared cache.
+
+Also from the same document, the real contract for `IOMobileFramebufferOpen`: the framework reads
+`canvas-width`/`canvas-height` **from the service's IODeviceTree parent**, and Ca needs
+`SFBDisplayGetName` non-NULL with the main display's name starting with `LCD` (that last part is the sim
+path, not the IOMFB path, but it shows how CA decides "main").
+
+### 15.186 Attaching the framebuffer under /arm-io/disp0 panics: reverted
+
+Tried: `MiniIOMobileFramebufferStart` attaching to the DT node `/arm-io/disp0` instead of the platform
+expert, on the theory that the framework reads canvas from the service's IODeviceTree parent.
+
+**Result: panic, `=== init: process` 0** (run 117). An `IOService` attached to a plain `IORegistryEntry`
+that is not an `IOService` is not a legal parent, and the registry walked off it.
+
+Reverted to `fb->start(provider)` / `fb->detach(provider)` on the platform expert, which is the shape that
+boots. The canvas lookup stays unsolved; the next attempt should give the *platform expert* a child that
+is an IOService carrying `device_type display-subsystem`, which is what ios-sweet's mkadt does with an ADT
+node and what `publishDisplayNode()` already adds beside `disp0`.
+
+**The device was left on the panic screen and did not answer adb or fastboot afterwards** (run 117's panic,
+then a flash and reboot that never came back). It needs a power cycle.
