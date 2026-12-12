@@ -13677,3 +13677,28 @@ in a kernel wait XNU does not record", and none of them was affected by this sec
 
 **Recorded as the tenth withdrawal and the fourth of a *measurement attempt*: `kpcb` is for signals, `kstackptr` is
 the stack top, `copyin` cannot read kernel memory, and `thread->turnstile` is the thread's own.**
+
+### 15.459 The block-site tracer compiles, but adding its boot arg stopped the kernel from starting
+
+Built the `thread_block_reason` tracer from 15.458 (it compiles clean, `BLK %u reason` is in the kernel binary) and
+added `redwood_blk=SpringBoard` to the loader's `ARGS`.
+
+**The kernel never started.** Run 198's console is **43 lines**, ends at `starting Android`, shows no panic, and has
+**zero** `BLK` lines. The loader's handover chose Android's `boot` instead of the XNU payload.
+
+**Reverted the boot arg and re-flashed: run 199 reaches `handover: giving` and prints `ustack of 12` again.** So the
+device is back on the working configuration and **the kernel image itself is fine** — the difference is the argument.
+
+**And the argument's length is not the cause:** the `ARGS` string is **321 characters**, well inside any command-line
+limit.
+
+**So adding one `key=value` to this port's loader arguments stops the kernel from starting**, with no diagnostic. That
+is worth knowing and worth its own investigation **before** it is used again: the loader's argument handling is what
+15.x's own notes call the handover path, and it evidently has a failure mode that is silent from the console.
+
+**What was NOT obtained: any `BLK` line.** The tracer is unexercised. **The five field-level measurements of
+15.448-15.457 stand unchanged, and the wait object remains unnamed.**
+
+**Recorded because it is the second time tonight that the instrument, not the target, was the thing that failed
+(15.444 was the first), and because the next session must not add arguments to this loader without re-testing that
+the kernel still starts.**
