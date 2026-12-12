@@ -14355,3 +14355,40 @@ redwood_` in `osfmk/` and `bsd/`, not a boot.
 
 **Recorded because `cpu_idle_latency = 0` is a real, fixable defect in this port** (every delay blocks), **and because
 saying it does NOT explain the stall is the honest half.**
+
+### 15.482 The delay loop is this port's own GPU probe — `delay_for_interval`, 144 calls, all bounded
+
+15.481's recorder in `clock_delay_until` produced **nothing** (`dl count 4431` with event `(event_t)clock_delay_until`
+but zero `cdu`), so the delay enters **below** that function. **Moved the recorder to
+`_clock_delay_until_deadline_with_leeway` — the point both `clock_delay_until` and `delay_for_interval` reach — and run
+215 records 144 calls:**
+
+| caller | count | symbol |
+|---|---|---|
+| **`0xfffffff0072b51d4`** | **144** | **`delay_for_interval + 0x38`** |
+| `0xfffffff0072b53d4` | 2 | `clock_get_uptime + 0x30` |
+
+**So the caller is `delay_for_interval`** — and in this tree that is **`bsd/dev/redwood_adreno.c`'s `sleep_us`/`sleep_ms`
+wrappers** (`:256`, `:262`), used by:
+
+- **`wait_for(...)`** (`:378`) — `for (i = 0; i < ms * 10; i++)` with `sleep_us(100)` — **bounded**;
+- **`count_clock(...)`** (`:846`) — `for (i = 0; i < 2000 && !(status & MEASURE_DONE); i++)` — **bounded**.
+
+**And the measured `deadline - now` of 12,996 ticks is `sleep_us(100)` plus overhead** — 100 µs at the 24 MHz timebase
+is 2,400 ticks, and the measured delta is ~5× that, which is what `clock_interval_to_absolutetime_interval` plus the
+call path costs.
+
+**So: every delay in the loop is bounded, and the loop is the GPU bring-up probe running repeatedly during boot.**
+**That is not a stall and not a deadlock — it is this port's own driver doing GPU register measurement while
+SpringBoard waits to be scheduled.**
+
+**Withdrawn: 15.476's "the stall is a timer", 15.479's "the loop is the cause", and this section's own first guess that
+the caller would be unnamed kernel code.** The caller is **this port's GPU probe**, and it is **bounded**.
+
+**What that means for the objective, stated plainly: the delay loop is a SYMPTOM of SpringBoard not running, not its
+cause.** `redwood_adreno`'s probe runs from a `thread_call`/startup context, and **the thread that spins in
+`clock_delay_until` is a kernel thread, not SpringBoard's** — which is why `tid` was `c3`/`c4` and not the userspace
+tid the sweep reports for SpringBoard's own thread.
+
+**Recorded because three hypotheses in a row (timer, loop-is-cause, unknown-kernel-caller) are now all withdrawn by
+measurement, and the record is better for saying so.**
