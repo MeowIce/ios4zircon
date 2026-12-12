@@ -5335,3 +5335,48 @@ holds the user domain holds it too.
 That is why the process-report step added to `rc.jobs` (tolog + psgrep, 15.209) did not appear in any log
 either: `rc.jobs` itself has never run in these boots. The step is correct and will speak as soon as the
 demo job does.
+
+### 15.212 backboardd execs once, reaches `service state: running`, and does nothing more
+
+The complete sequence for backboardd in run 113, read in order:
+
+```
+check_np [7(backboardd)] start_address=0x16f1eba40 region=1     (exec, once)
+... 0x16f1dafd0 region=3                                          (a second image/slice)
+(user/501/com.apple.backboardd) <Notice>: service state: running   (07:00:42)
+```
+
+So the process:
+
+- **execs exactly once** (one `check_np` line — no restart loop);
+- **reaches `service state: running`** — launchd considers it started and alive;
+- and **never opens the display** (`opens 0` throughout, zero selector lines, no `TRY:` tag in the runs
+  before `fb_client_tries` existed).
+
+That is a clean, single-question state: **a running backboardd that does not ask for the display.** Every
+theory involving a crash, a panic, a persona block, or a failed exec has now been measured and set aside
+for run 113.
+
+The next boot answers it directly: `kern.fb_client_tries` says whether it ever calls `IOServiceOpen`, and
+the `TRY:<process>:<type>` tag names the type if it does. If `tries` stays 0 while `running` is logged,
+backboardd is blocked before display discovery — and `REDWOOD ABORT` (now in `host_keep` too) says what it
+was doing if it dies instead.
+
+### 15.213 What this session established, in one place
+
+Measured and settled (not theory):
+
+| question | answer | evidence |
+|---|---|---|
+| does launchd panic on backboardd? | **no**, fixed | `non-platform binary` count 0 in runs 106-108 |
+| is the display service correct? | **yes** | `fbprobe`: `open:0`, `size 1125x2436`, `opens 1` |
+| does the device tree have a display node? | **yes**, one | `disp0 already in the device tree`, and the guard removed |
+| do `external`/canvas properties matter? | **no** | the working reference sets none |
+| does backboardd exec? | **yes, once** | `check_np [7(backboardd)]` |
+| does it stay running? | **yes** | `service state: running` |
+| does it open the display? | **no** | `opens 0`, zero selectors |
+| is the user domain blocked? | **no, not in run 113** | zero `on-demand-only` lines |
+| did any run panic? | **no** | `panic(cpu` count 0 in runs 110-117 |
+| why do runs end at ~36 s? | the system goes idle | `=== end of XNU log ===` then `starting Android` |
+
+Still open, and all of it needs one boot: **what a running backboardd is waiting for.**
