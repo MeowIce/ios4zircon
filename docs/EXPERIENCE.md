@@ -13524,3 +13524,44 @@ state is written at attach (`pcb.c:473-495`) and never updated.**
 **So the kernel-side backtrace is closed as a route for now, with a reason, and the user-side facts remain:** the
 thread is `TH_WAIT|TH_UNINT` with `sc 0`, at 1.3% of a core, frames moving, storage idle. **Naming the object needs
 `lldb` against the running kernel, not a sysctl.**
+
+### 15.454 `block_hint` answers it: SpringBoard's wait is `kThreadWaitNone` and every other thread's is `kThreadWaitKernelMutex`
+
+15.453 closed the kernel backtrace route. **But XNU already records what kind of primitive blocked a thread**
+(`thread.h:903`: `block_hint_t block_hint; /* What type of primitive last caused us to block */`), and one field
+prints it. Run 193:
+
+| thread | state | sc | **bh** |
+|---|---|---|---|
+| SpringBoard t0 | **`0x9`** | **0** | **`0` = `kThreadWaitNone`** |
+| other threads | `0x9` | 244 | **`1` = `kThreadWaitKernelMutex`** |
+| a running thread | `0x4` | 274 | `0` |
+
+**`block_hint_t` is an enum with 21 members** (`block_hint.h:30-52`): `None`, `KernelMutex`, `PortReceive`,
+`PortSetReceive`, `PortSend`, `PortSendInTransit`, `Semaphore`, `KernelRWLockRead/Write/Upgrade`, `UserLock`,
+`PThreadMutex`, `PThreadRWLockRead/Write`, `PThreadCondVar`, `ParkedWorkQueue`, `WorkloopSyncWait`, `OnProcess`,
+`SleepWithInheritor`, `Eventlink`, `Compressor`. **SpringBoard's is the first: none of them.**
+
+**So the answer to "what does it wait on" is: nothing XNU can name.** The thread is in `TH_WAIT|TH_UNINT` with
+`sc 0` and **no block reason at all** — which means it is parked by a **bare `assert_wait`/`thread_block`** that
+did not go through any of the tracked primitives, or it is **`TH_WAIT` on a condition nobody set a hint for.**
+
+**And that is the most useful negative of the session:** every hypothesis about *which* kernel object it waits on is
+answerable now, and the answer is **not a mutex, not a port, not a semaphore, not a lock, not a page-in through the
+storage driver, not a compressor wait.** **15.449's storage exclusion is confirmed from a completely different
+direction**, and so is 15.447's lock exclusion.
+
+**What that leaves, and it is now very small:**
+
+1. **a page-in on a vnode** — `vm_fault` sleeps on a **VM object busy flag**, and a `TH_UNINT` sleep there sets no
+   block hint (the fault is uninterruptible by design);
+2. **a `thread_block` with no hint** — the port's own modified scheduling paths (15.373/15.383) call `assert_wait`
+   directly in at least one place.
+
+**And (1) is the one that fits all four measurements at once:** storage idle **(the fault is for a page already being
+faulted by someone else, or for a page that will never arrive)**, `TH_UNINT`, `sc 0`, and no block hint — **a
+`VM_OBJECT_BUSY` wait is uninterruptible and sets no `block_hint`.**
+
+**The next measurement is `vm_object` accounting, not another stack.** That is a different sysctl (`vm_stat`-style),
+and the port already prints storage at every sweep, so the same place can print `vm_page_faults` and
+`vm_object` wait counts.
