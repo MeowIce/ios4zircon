@@ -11429,3 +11429,43 @@ message. **What this session did establish, each with a measurement rather than 
 20 s → 47 s → 200 s → 500 s across four real fixes; the exec path is sound (60/60 parses, three runs); Mach IPC
 works (659 calls); the UFS path answers every request (1216 = 1216); SpringBoard runs and burns CPU; and the
 instruments that were supposed to say why kept failing for six different, individually recorded reasons.
+
+### 15.398 THE MEASUREMENT: the observer installs on the main thread and the main queue never runs a block
+
+Run 163 loaded the library (`PROBE3yes:SpringBoard`, twice), and printed **one** `RLOOP` line:
+
+```
+RLOOP: install 0x82818f12c0 main-thread 1
+```
+
+**So `watch_main_loop()` does run, it runs on the main thread, and `CFRunLoopGetMain()` returns a loop it
+happily attaches three observers to.**
+
+**And `RLOOP: inside` never printed.** That line comes from a `dispatch_after(…, 2 s, dispatch_get_main_queue(),
+…)` block added right beside the observer install. **A two-second delay on the main queue did not run in a boot
+that lasts tens of seconds.**
+
+**So the main queue is not being drained.** That is the answer to 15.396/15.397's question and it is neither of
+the two options recorded there — the loop is the right one, and its **queue never turns**, so neither the
+observer nor any block on it runs.
+
+**And it explains, in one fact, every silent instrument in this library:**
+
+| instrument | why it never reported |
+|---|---|
+| `main_loop_turn` observer | the run loop never reaches `BeforeWaiting` |
+| `dispatch_after` blocks (`put_wallpaper`, battery hooks, `watch_main_loop`'s own former site) | **the main queue never runs them** |
+| the wallpaper, poster and lock-screen hooks | installed from those blocks, so never installed |
+| `tl:` timeline | same as the observer |
+
+**So SpringBoard is: started, injected into, running with high CPU, doing Mach IPC, and its main queue never
+services a block.** That is what a process looks like when **it is stuck before `UIApplicationMain` runs the run
+loop**, or when the run loop it runs is not the one `dispatch_get_main_queue()` feeds.
+
+**Both are distinguishable with one more line:** print from the library's *constructor* and from a
+`dispatch_async` posted at constructor time, and compare with the `RLOOP: inside` that never came. **The
+constructor demonstrably ran (`PROBE1`/`PROBE3yes`), so the difference is exactly "main thread is not draining
+its queue".**
+
+**Recorded as the session's clearest finding about SpringBoard: it starts, it is on the main thread, and its
+main queue never runs a two-second block.**
