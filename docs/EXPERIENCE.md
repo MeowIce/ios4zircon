@@ -5506,3 +5506,47 @@ this — a long power hold — cannot be done over USB.
 `ask /redwood/bin/fbdisplay: status 0x..` and the `FBDISPLAY:` lines in `kern.redwood.host_keep`
 (the display question, answered without launchd), then `kern.fb_client_tries` and the `TRY:` tag (did
 backboardd ask), then any `REDWOOD ABORT` line (why it died, in Apple's own words).
+
+### 15.219 The single most important measurement this session, re-confirmed from the log
+
+Before anything else in a future session, know this: **the display service already works.**
+
+```
+$ grep "FBP:" .work/run105.log
+FBP:open:0              IOServiceOpen(service, task, 0, &conn) -> KERN_SUCCESS
+FBP:size:0:1125:2436    IOConnectCallScalarMethod(conn, 8)     -> 1125 x 2436
+
+$ grep "opens .* calls" .work/run105.log | sort | uniq -c
+     46 opens 0 calls 0
+      2 opens 1 calls 1     <- fbprobe's own open
+```
+
+An ordinary program of this port:
+
+1. matched `IOServiceMatching("IOMobileFramebuffer")` — the service is there;
+2. opened it with **type 0**, which is the type `IOMobileFramebuffer.framework` uses;
+3. called selector 8 and got **1125 x 2436** — the iPhone X size the driver reports.
+
+So `MiniIOMobileFramebuffer`, `MiniDrivers.h`, the `disp0` node, `GenericARMPE`'s start order and the
+user client are all **correct and exercised**. That half of the problem is done and does not need to be
+reopened.
+
+**What is not done is backboardd asking.** In the same runs, `opens` stays 0 apart from `fbprobe`'s own
+call and there are no selector lines from backboardd at all (15.212).
+
+### 15.220 The probes are correctly placed and will speak
+
+Checked rather than assumed, since 15.216 wired them late:
+
+| check | result |
+|---|---|
+| `fbdisplay` is inside the handover branch | line 1653, branch opens at 1589 |
+| `/redwood` is bound by then | `bind_dir("/private/preboot/redwood", "/redwood")` at line 294, 1300 lines earlier |
+| the probes' platform matches the runtime | both `LC_BUILD_VERSION platform ios, sdk 16.5` |
+| `fbdisplay` needs no IOKit | only `dlopen` + CoreFoundation, links `CoreFoundation`, `libSystem`, `dyld` |
+| an ordinary process **can** use IOKit here | `fbprobe` did exactly that in run 105 (`FBP:open:0`) |
+| `fbdisplay`'s target symbol is exported | `_IOMobileFramebufferCreateDisplayList` in the SDK `.tbd` |
+
+So when the phone boots, `fbdisplay`'s answer will appear in `kern.redwood.host_keep` regardless of what
+launchd, the persona or backboardd do — and it is the answer that says whether the remaining problem is
+in the kernel (0 displays) or entirely inside backboardd (1 display, correct size).
