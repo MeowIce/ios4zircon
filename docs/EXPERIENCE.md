@@ -7388,3 +7388,36 @@ numbers to compare against when something does look wrong:
 | panel mode | `1220x2712` | same (`PANEL_W/H`) |
 | iOS render size | n/a | `1125x2436`, scaled by design |
 | panel driver | `panel-n16u-42-02-0a-dsc-vdo` | same panel, `mtktouch`/DSI set by the loader |
+
+
+### 15.294 Every way out of XNU ends in a machine reset, not a chain to Android
+
+Reading the three return paths in `mtkloader.c` settles why the bootloop could not recover itself. **None
+of them chains to Android.** All three reset the machine, which re-enters LK, which re-enters the loader:
+
+| path | what it does | chains to Android? |
+|---|---|---|
+| `xnu_returned()` (`loader_return_after` fires) | saves the log, `save_host_keep`, 20 s pause, **`reset_board()`** | **no** |
+| the watcher core (`XNU_WATCH_SECONDS`) | snapshots, `save_log`, `save_host_keep`, **`psci_system_reset()`** then `wdt_reset()` | **no** |
+| the 31 s hardware watchdog | **`reset_board()`** | **no** |
+
+So the loader's design is: run XNU once, reset, and on the next pass through LK **decide again** whether to
+run XNU. The decision is `xnu_requested()` (a pmsg flag, *consumed*) or `misc_requested()` (a misc line,
+**not** consumed before 15.291).
+
+That asymmetry is the whole bug:
+
+- a **pmsg** request ran XNU **once**, because `pmsg_take()` overwrites the flag with `-`;
+- a **misc** request ran XNU **forever**, because nothing wrote it back;
+- and since every return path resets rather than chaining, "forever" meant a reset loop with LK
+  re-deciding each time. The phone never reached Android, so adb never answered, so no log could be read —
+  and the log it *did* write was only in ramoops, which needs Android to read.
+
+**This is why the fix had to be the consume, not the watchdog.** With `misc_requested()` zeroing its match,
+the second pass through LK finds nothing, `xnu_wanted` is 0, and it falls through to `chain_android()`.
+The added `loader_return_after=350` is a second, independent safeguard: it makes XNU hand back by itself
+inside the 420 s watchdog, so a hang no longer depends on the hardware timer at all.
+
+**One consequence worth stating:** the return path is a reset, so a run always costs a full LK pass. It
+cannot be made cheaper without changing `chain_android()` to be reachable from `xnu_returned()`, which
+would need LK's Android handoff to be callable twice. Not attempted; recorded as a limit.
