@@ -5596,3 +5596,38 @@ in this order:
    words, in the buffer that does not wrap.
 
 Steps 1 and 2 happen before launchd exists, so they answer even if every daemon fails.
+
+### 15.223 The three probes run together, before launchd, and each says whether it worked
+
+`init.c` now starts `aks_restore`, `fbdisplay` and `fbprobe` in one loop, inside the handover branch,
+after `restore_var()` (so `/private/var` exists) and before the handover message:
+
+```c
+		static const char *const run[] = {
+			"/redwood/bin/aks_restore", "/redwood/bin/fbdisplay", "/redwood/bin/fbprobe"
+		};
+		for each: stat -> fork -> execve(av[0], av, environ) -> bounded wait4 -> print "run <path>: status 0x.."
+```
+
+Verified: `strings obj/init | grep -cE "redwood/bin/(fbdisplay|fbprobe|aks_restore)"` is **3**.
+
+**Why all three together, and why before launchd.** They are the only three things this port needs to
+ask before the daemon layer, and they all depend on the same two conditions: `/redwood` bound (done at
+`init.c:294`, long before) and a working dyld. If the dyld shared region is not up yet — run 113 logs
+`vm_shared_region_start_address() failed` at the first `check_np` — then **all three** fail in the same
+way and the `status 0x..` line for each says so. That is a measurement, not a guess, and it replaces the
+earlier plan of moving the display probes alone on the strength of one log line.
+
+### 15.224 What this session's evidence says, in one paragraph
+
+The display service is correct and openable by an ordinary process (`fbprobe`, run 105: `open:0`,
+`1125x2436`, `opens 1 calls 1`). backboardd execs exactly once and launchd reports it `running`, and it
+never opens the display (`opens 0`, zero selector lines). No run in 110-117 panicked; they end with the
+loader's normal return when the system goes idle. The keybag chain had seven separate defects, all now
+fixed and verified in the binaries. Seven jobs carry `_PanicOnCrash`; `IOWatchdog` now exists so one of
+them cannot take the kernel down. The instruments to close the last gap — `fbdisplay`'s enumeration
+answer, `kern.fb_client_tries`, `TRY:<proc>:<type>`, and `REDWOOD ABORT` in both the ring and
+`host_keep` — are built, verified in the artefact, and waiting for one boot.
+
+**The goal is not met.** The phone has not answered `adb` or `fastboot` since run 117 and does not appear
+on the USB bus at all, so the power hold that would unblock it cannot be done over USB.
