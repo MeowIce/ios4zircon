@@ -4512,3 +4512,35 @@ What survives this correction:
 The lesson this port keeps paying for: **a scratch register sampled by a poller is not a log.** Any count
 taken from `kern.fb_diag` needs the line that printed it checked, because the same value prints again and
 again.
+
+### 15.175 `applog=1` works, and it caught SpringBoard's abort with a backtrace
+
+The kernel already had both tools this port needed, undocumented here:
+
+- **`user_abort_trace()`** (`osfmk/arm64/user_exception_trace.c`), called from `__pthread_kill` on
+  `SIGABRT`: it prints `userabort: NAME[pid] aborts, shared cache slide 0xN; called from:` and then 24
+  return addresses up the frame pointer chain.
+- **`applog=1`** (`bsd/kern/kern_exec.c:2747`), which puts a program's stdout/stderr — launched on
+  `/dev/null` by launchd — on the console instead, and **`applog_name=NAME[,NAME...]`** to narrow it.
+
+Booted with `applog=1 applog_name=backboardd,SpringBoard`, the abort appears:
+
+```
+userabort: SpringBoard[4] aborts, shared cache slide 0x0; called from:
+  0x1800e5c068 0x1008d30f8 0x1d1b032f4 0x1c263fb48 0x1c263fae4 0x1800e2d0c
+  0x1800e2c9c 0x1800cbdec 0x19b9ca764 0x19b9d1cbc 0x19b9add64 0x19211e8c4
+  0x192131bb8 0x18db977a8 0x18db98780 0x18db736fc 0x18db741e4 0x18db7df14 0x1d1b9abd0
+```
+
+and again later for `SpringBoard[26]` with the same shape.
+
+**So SpringBoard aborts inside CoreFoundation/UIKit in the dyld shared cache**, at slide 0, and the frame
+`0x1d1b032f4` recurs across both aborts — that is where to look first.
+
+**Not done: symbolication.** Naming those addresses needs the cache's image table, and this iOS 16.7 cache
+splits it oddly: the main file is a 384 KB stub (0 images), the subcaches report 0, and the 592 MB
+`.symbols` file decompresses (decmpfs type 14, LZBITMAP, via `tools/apfs/apfs.py` +
+`decmpfs_lzbitmap_rsrc`) to a cache whose header does not put `imagesOffset`/`imagesCount` at the offsets
+the older format used. That was not finished, and the scratch copy was removed to keep the disk clean.
+
+**This is the first time this port has had SpringBoard's abort location at all.**
