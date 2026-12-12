@@ -14544,3 +14544,57 @@ than the data behind it, **which a shared-cache rewrite that changes a Mach-O's 
 
 **`AGENTS.md`'s rule is explicit: the web search is free and must be used early.** **The next action is to search
 `prepareMethodLists` + hang/spin, not to flash another instrument.**
+
+### 15.487 The loop's shape: `prepareMethodLists` -> `fixupMethodList` -> `for (auto& meth : *mlist)`
+
+15.486 named `prepareMethodLists`. **Read it in `objc4` (`runtime/objc-runtime-new.mm:1532`), and the outer loop cannot
+be the one that hangs:**
+
+```c
+if (addedCount == 0) return;
+...
+for (int i = 0; i < addedCount; i++) {            // bounded by addedCount
+    method_list_t *mlist = addedLists[i];
+    if (!mlist->isFixedUp())
+        fixupMethodList(mlist, methodsFromBundle, true, false, nullptr);
+}
+```
+
+**`addedCount` is an `int` argument; that loop terminates.**
+
+**Inside `fixupMethodList` (`:1473`) is the one that need not:**
+
+```c
+if (mlist->count == 0) return;
+...
+    for (auto& meth : *mlist) {                   // <-- iterates mlist->count entries
+        const char *name = sel_cname(meth.name());   // <-- reads a method_t from the list
+        meth.setName(sel_registerNameNoLock(name, bundleCopy));
+    }
+```
+
+**`for (auto& meth : *mlist)` is driven by `mlist->count`, read from the list header in the shared cache.**
+**`sel_cname(meth.name())` then reads whatever that entry's selector points at.**
+
+**So an `mlist->count` larger than the data behind it — or a selector pointer that lands in an unmapped or
+arbitrary page — makes this loop read for an unbounded time.** **And that is exactly what a shared-cache rewrite that
+changes a Mach-O section's size (or leaves a `count` un-patched) would produce.**
+
+**The record now has, for the first time, a complete and named causal chain with a source line at every step:**
+
+```
+SpringBoard's only thread, TH_WAIT|TH_UNINT, WQT_QUEUE, 541us deadline x 4431, 1.3% of a core
+  dyld4::prepare                       (dyld +0x161cc)
+    RuntimeState::notifyObjCInit       (dyld +0x4ddc)
+      libobjc __ZL18prepareMethodLists  (libobjc +0x8d98, symbol table)
+        fixupMethodList                 (objc-runtime-new.mm:1473)
+          for (auto& meth : *mlist)     (objc-runtime-new.mm:1509)
+            sel_cname(meth.name())      (per entry, unbounded if count or name is wrong)
+```
+
+**And the next measurement is now a specific one and a cheap one:** `addedCount`, `mlist->count` and `mlist->entsize()`
+for the class being fixed up. **Three integers, at one site, printed once.** **If `count * entsize` exceeds the
+image's `__objc_methlist` section, the answer is the cache rewrite, not the runtime.**
+
+**Recorded because the chain is complete and every link is a source line, which is more than this record has had at
+any point in the last four hours.**
