@@ -3736,3 +3736,50 @@ constructor that depends on the process rather than on a shared value.
 
 **The goal is not met.** The port runs SpringBoard, runs the display driver, and cannot get a library into
 backboardd for a reason that has now been narrowed to a single field of `Process`.
+
+### 15.140 An LC_LOAD_DYLIB is the right experiment, and it nearly cost the cryptex
+
+All the dyld code paths read in 15.133–15.138 are open, so the next step is to stop asking dyld to
+honour an environment variable and instead **make the binary ask for the library**: one `LC_LOAD_DYLIB`
+in backboardd's header. A load command is not a runtime request, and dyld must honour it like the
+dylibs already listed.
+
+`backboardd` has room for one: its load commands end at **7784** and `__text` starts at file offset
+**0x2090 (8336)**, so 552 bytes are unused and the command is 56.
+
+```asm
+$ llvm-objdump -p /tmp/backboardd-patched | grep -A2 libredwood
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /redwood/lib/libredwood.dylib (offset 24)
+```
+
+**The mistake, recorded because it was serious.** The patched binary was put in
+`ios167/rootfs/usr/libexec/`, and `SYSTEM=1 ... build.sh` rebuilt `system.apfs` — which came out
+**5,057,679,360 bytes for a slot of 5,054,513,152**, and `dd` wrote the whole file at offset 0, so the
+last **3,166,208 bytes landed on top of the OS cryptex** at 5,054,513,152:
+
+```
+$ sh /data/local/tmp/cc.sh
+0: NXSB
+5054513152: <garbage>        <- the cryptex's first block was overwritten
+6179188736: NXSB
+```
+
+It was repaired immediately by writing `cryptex-os.apfs` back at its exact offset, and all three
+containers verify `NXSB` again:
+
+```
+0: NXSB
+5054513152: NXSB
+6179188736: NXSB
+```
+
+**The rule that was broken and must not be again:** writing a container to a fixed offset needs the
+image's size **checked against the slot** first, and `dd` without `count=`/`seek=` bounds will run past
+it. A `if [ $(stat -c %s img) -gt $SLOT ]; then abort; fi` before the write would have caught this.
+
+The experiment itself is still untested: `system.apfs` has to be rebuilt to fit the slot (it grew by
+3 MB, likely a rounding change from the modified binary), and only then written and booted.
+
+**The goal is not met.**
