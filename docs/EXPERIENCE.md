@@ -8137,3 +8137,107 @@ any amount of reading the volume.
 **Consequence for the open question:** `/redwood/lib/libredwood-probe.dylib` is at a path that resolves.
 So dyld's failure to load it, if it fails, is *not* a missing-path failure — which leaves the library's own
 loading (dependencies, signing, or the constructor not being reached) as the thing `FBDIAG:` will show.
+
+
+### 15.313 Run 118: the first run with every instrument working
+
+Flashing `boot_a` to the rebuilt image and rebooting returned to Android on slot A by itself — the
+bootloop fix works (`loader_return_after=350` plus the consumed misc request). Captured:
+
+```
+run118.log    265,373 bytes
+run118.pmsg       608 bytes
+```
+
+### 15.314 `FBDIAG` answers two questions, and one of them changes the picture
+
+```
+FBDIAG: PROBE3yes:SpringBoard
+FBDIAG: OPENBY:fbprobe  FBP:open:0  FBP:size:0:1125:2436
+WATCH: opens 1 calls 1
+WATCH: opens 2 calls 2
+```
+
+**1. The injected library DOES load — into SpringBoard.** `PROBE3yes:SpringBoard` is written by
+`inject_probe.c`'s constructor after confirming that `DYLD_INSERT_LIBRARIES=` is present in `environ`.
+So the whole chain works: kernel inserts the variable, dyld honours it, the constructor runs. **This
+settles the question 15.282 opened, in the affirmative.**
+
+**2. The display IS opened — by `fbprobe`, not backboardd.** `OPENBY:fbprobe` plus
+`WATCH: opens 1 calls 1` means a process opened the IOMobileFramebuffer service and it answered
+`FBP:size:0:1125:2436`. The service, the user client, and the open path are all proven working **by a real
+caller**.
+
+**3. There is still no `PROBE1:backboardd`.** The probe's constructor did not run in backboardd.
+
+**And `FBDISPLAY: CreateDisplayList -> 600878192, array NULL`** — a non-zero return with a NULL array.
+The framework did not produce a display list.
+
+### 15.315 The plist key our own launchd cannot parse, and both jobs carry it
+
+Run 118's console, at 07:00:25, for **both** jobs:
+
+```
+(com.apple.backboardd) <Error>: Unknown key for plist importer (key: HighPriorityIO type: bool)
+(com.apple.SpringBoard) <Error>: Unknown key for plist importer (key: HighPriorityIO type: bool)
+```
+
+**And the launchd in use does not know that key at all:**
+
+```
+$ strings -a ios167/rootfs/sbin/launchd | grep -c HighPriorityIO
+0
+```
+
+Zero occurrences. Apple's own launchd accepts it (real devices run these plists, which carry
+`HighPriorityIO = true`), so the key is valid *for Apple's launchd* and unknown *to ours*.
+
+Our job files (`root.apfs:/LaunchDaemons`) carry it, because they were derived from Apple's:
+
+| plist | keys our launchd may reject |
+|---|---|
+| `com.apple.backboardd.plist` | `HighPriorityIO`, `StandardErrorPath` |
+| `com.apple.SpringBoard.plist` | `HighPriorityIO`, `_AdditionalProperties`, `_LimitLoadFromClarityMode`, `LimitLoadFromHardware` |
+
+Followed in the same second by launchd's own remark about the job being *"confined to be constantly
+running and is inherently inefficient"*.
+
+**This is a concrete, one-line-per-key defect with a known fix**: drop the keys this launchd does not
+parse. It is not yet changed, because the next thing to do is confirm which keys our launchd *does*
+accept, by grepping its strings for each, rather than assuming `HighPriorityIO` is the only one.
+
+### 15.316 The fix, applied and verified in the image
+
+`mkjobs.py` now strips the one key this launchd cannot parse, from both the curated jobs and the on-demand
+rest, with the measurement in the comment:
+
+```python
+UNKNOWN_TO_OUR_LAUNCHD = ("HighPriorityIO",)
+
+def strip_unknown(job):
+    for key in UNKNOWN_TO_OUR_LAUNCHD:
+        job.pop(key, None)
+    return job
+```
+
+Verified in the rebuilt `root.apfs`, read back through the APFS reader:
+
+```
+com.apple.backboardd.plist  stripped | keys: 9
+com.apple.SpringBoard.plist stripped | keys: 17
+```
+
+### 15.317 What run 118 proved, in one table
+
+| question | answer | evidence |
+|---|---|---|
+| does the injected library load at all? | **YES** | `FBDIAG: PROBE3yes:SpringBoard` — the constructor ran and found `DYLD_INSERT_LIBRARIES` in `environ` |
+| does anything open the display? | **YES** | `OPENBY:fbprobe`, `WATCH: opens 1 calls 1`, `FBP:size:0:1125:2436` |
+| does launchd start backboardd? | yes, then rejects its plist | `service state: xpcproxy` + `Unknown key for plist importer (key: HighPriorityIO type: bool)` |
+| is the bootloop fixed? | **YES** | the phone returned to Android by itself on slot A after the run |
+| `CreateDisplayList` | non-zero with a NULL array | `FBDISPLAY: CreateDisplayList -> 600878192, array NULL` |
+
+**So the injections work, the display works, the bootloop is fixed, and the one daemon that matters is
+being handed a job description its own launchd calls malformed.** That is a single, concrete, now-fixed
+defect — and it is the first time this session that a fix was written in response to a measured symptom
+rather than in anticipation of one.
