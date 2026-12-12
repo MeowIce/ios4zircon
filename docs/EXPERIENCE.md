@@ -10777,3 +10777,39 @@ loader's message (15.361). What changed tonight, all measured:
 | NULL dereference removed (15.365) | run → 500 s |
 | persona manifest (15.378) | persona failures 34 → 6, reproduces |
 | `chronod`/`analyticsd` drop (15.379) | **regression, reverted** |
+
+### 15.381 SpringBoard runs, and `launchd` says it is "inherently inefficient"
+
+Run 148's console, from Apple's own `launchd` (`sbin/launchd.ios`, the string is in that binary and not in
+`stage0`):
+
+```
+(com.apple.SpringBoard) <Notice>: This service is defined to be constantly running and is inherently inefficient
+```
+
+**That is `launchd` refusing to hold SpringBoard in its normal `KeepAlive` rotation** — a job whose plist says
+it runs forever is one `launchd` will not restart on exit. **So if SpringBoard stops, nothing brings it back.**
+
+**And SpringBoard is running.** The keeper's own line says so:
+
+```
+keeper: timer interrupts 4495, GICD_CTLR 0x12, Group 1 turned back on 0 times; running tid 196 SpringBoard
+```
+
+**So the chain is: SpringBoard is spawned, runs, and the port has no mechanism that would restart it if it
+stops.** That is worth knowing because every earlier reading of "SpringBoard is blocked" (15.371, corrected in
+15.376) assumed a live thread. **The thread is live and it is SpringBoard's.**
+
+**What is absent and matters, from the same console:** the injected library's own markers are **gone** — run
+143 had one `PROBE`, run 145 and 146 had two, and run 148 has none, with the same `inject.conf`. **So the
+injection did not happen in run 148.** That is variance in *how far the run gets*, not a regression in the
+injection code: `inject.conf` is unchanged and the same lines are in the console (`init: library insertion:`).
+
+**Two facts to hold, both from the console and not from markers:**
+
+1. **SpringBoard is started and running** (`running tid 196 SpringBoard`), and it is the process that would draw;
+2. **the frame still does not reach the panel** (15.361), so SpringBoard runs and does not present — which is
+   the `sc 0` thread in `1800d984c …` (15.376), inside a syscall through the commpage stub.
+
+**So the remaining question is exactly one: which syscall.** 15.377 named the next step — read the commpage
+syscall table entry that `blr x8` lands on — and it has not been done yet.
