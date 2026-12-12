@@ -10255,3 +10255,41 @@ that does not is the only thing left to find.
 compared against `SPAWN: activate pid N`. A stalled pid that has no `PASS` line at all stopped *before* the
 command scan; one that has `PASS 0..2` and no `pass 3` stopped in the segment load. The pids are mangled in
 pmsg (`pid 1` for many), so this comparison needs the console copy or a sequence number instead of the pid.
+
+### 15.369 THE STALL IS BEFORE THE MACH-O HEADER READ, and there are two of them
+
+Per-pid marker counts from run 142 separate the stalled spawns by how far they got:
+
+| pid | `HDR` | `CMD` | `SEG64` | `PASS` | verdict |
+|---|---|---|---|---|---|
+| **10** | 0 | 0 | 0 | 0 | **stops before any storage read** |
+| **18** | 0 | 0 | 0 | 0 | **stops before any storage read** |
+| **24** | 0 | 0 | 0 | 0 | **stops before any storage read** |
+| 11 | 0 | 0 | 0 | 1 | stops in pass 0 |
+| 17 | 0 | 2 | 2 | 3 | stops in the segment load |
+| 26 | 1 | 0 | 7 | 5 | further still |
+
+**The `HDR:` marker is the first statement of `mach0_imgact` that touches the file** (it calls
+`vnode_getattr`, then reads the header). Three spawns — **10, 18 and 24** — reach `ex_imgact[0]` (they print
+`ACTP i 0`) and **never reach `HDR`**.
+
+**So for the way this port actually fails, the block is between entering `execsw[0].ex_imgact` and its first
+read of the vnode.** That is the code at the top of `mach0_imgact` before the header `vn_rdwr`:
+`vnode_authorize` (the `KAUTH_VNODE_EXECUTE|READ_DATA` check at `mach_loader.c:3790`) and `VNOP_OPEN`
+(line 3795).
+
+**`vnode_authorize` is a kauth callback that can sleep, and this port has a hand-built kauth/AMFI stand-in.**
+A KAUTH callback that waits for a listener that never answers is exactly `TH_WAIT|TH_UNINT`.
+
+**This is consistent with everything else measured and is the sharpest statement yet:**
+
+- 15.363's `cs_invalid_page ... allowing (remove VALID)` — the code-signing stand-in is involved in the same
+  region of the kernel;
+- 15.367/15.368 — the spawns that *do* pass `vnode_authorize` complete all four passes and every segment.
+
+**So the search ends at one of two calls at the top of `mach0_imgact`: `vnode_authorize` or `VNOP_OPEN`.** Both
+are one line each to instrument.
+
+**Also corrected here:** 15.368 said the whole stalled set was "inside the segment load". That was true of pid
+17 only. **The pids that matter — the xpcproxy family — stall earlier, before any read.** Recorded rather than
+left standing, because it changes which function is next.
