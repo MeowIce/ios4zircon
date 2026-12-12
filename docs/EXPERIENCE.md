@@ -13488,3 +13488,39 @@ instantly when asked, and it is asked almost never. **So the 98.7% is not I/O la
 **The next measurement is the one that was blocked before: the kernel object.** With the 2-min sweep now working, a
 `stackshot`-style read at 120 s would name it — and **the port already has the sysctl plumbing in
 `redwood_ustack.c`**, so the place to add it is known.
+
+### 15.453 `kstackptr` is a valid kernel stack top, but the saved `fp` is ABOVE it and `lr` is all-ones
+
+15.451/15.452 printed the saved state and got all-ones. **Run 192 prints the pointer itself, and that separates the
+two possibilities:**
+
+```
+ksp: fffffff7340202e8  fp: fffffff900599258  lr: ffffffffffffffff
+ksp: fffffff734021558  fp: fffffff900595af8  lr: ffffffffffffffff
+ksp: fffffff734021d00  fp: fffffff90059f6b8  lr: ffffffffffffffff
+```
+
+| check | result |
+|---|---|
+| `ksp` a kernel address | **yes** — `0xfffffff7…`, the kernel stack range |
+| `fp` 8-aligned | **yes** |
+| `lr` a real return address | **no** — `0xffffffffffffffff`, every thread |
+| **`fp` below `ksp`** (stacks grow down) | **no — `fp` is `0x1cc578f70` ABOVE `ksp`** |
+
+**A frame pointer above the stack top is not a frame pointer.** So what is at `machine.kstackptr` is **not the saved
+context of the parked thread**, even though `cswitch.s:109`'s `load_general_registers` reads exactly that address
+(`genassym.c:121`: `TH_KSTACKPTR` = `offsetof(struct thread, machine.kstackptr)`, `:230`: `SS64_KERNEL_FP` =
+`offsetof(arm_kernel_context_t, ss.fp)`).
+
+**The simplest explanation that fits all four rows:** the address is right, **and the port's context switch never
+writes a real saved `fp`/`lr` there** — which is exactly what a **kernel that has been modified around context
+switching** would look like, and this port has modified the trap and thread paths (15.373, 15.383). **The initial
+state is written at attach (`pcb.c:473-495`) and never updated.**
+
+**Not claimed: that the context switch is broken** — a broken switch would not boot. **Claimed: the saved state at
+`kstackptr` is not usable for a backtrace on this port, and that is measured four ways** (null `kpcb`, zero through
+`copyin`, all-ones through a direct read, and an `fp` above the stack top).
+
+**So the kernel-side backtrace is closed as a route for now, with a reason, and the user-side facts remain:** the
+thread is `TH_WAIT|TH_UNINT` with `sc 0`, at 1.3% of a core, frames moving, storage idle. **Naming the object needs
+`lldb` against the running kernel, not a sysctl.**
