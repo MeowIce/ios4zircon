@@ -6255,3 +6255,39 @@ scale fractions), and that `external` means "this display is external", not "thi
 **Not changed:** no code. Every conclusion above agrees with what the driver already does, so there is
 nothing to fix. Written down so the next session does not re-derive it, and so nobody "adds `external`" or
 "adds the scaling limits" out of a mistaken sense that they are missing.
+
+### 15.253 `withCapacity(4)` is a hint, not a limit — checked in the source
+
+Last thing in `publishRefresh` that could have been silently wrong: the dictionary is created with
+`OSDictionary::withCapacity(4)` and exactly four keys go into it. If that were a cap, the fourth would fail
+and CoreAnimation would get three or fewer numbers.
+
+Read the implementation (`libkern/c++/OSDictionary.cpp:391`):
+
+```c
+	// add new key, possibly extending our capacity
+	if (count >= capacity && count >= ensureCapacity(count + 1)) {
+		return false;
+	}
+```
+
+`setObject` calls **`ensureCapacity`**, which `kreallocp_type_container`s the entry array, so `withCapacity`
+is only an initial allocation and the dictionary grows. A fourth insert into a `withCapacity(4)` dictionary
+cannot fail.
+
+**So `publishRefresh` is correct in every respect that can be checked without hardware**: it cannot divide by
+zero, cannot truncate at any panel rate, cannot fail to insert its keys, and publishes a property name that
+CoreAnimation's own table contains beside the very keys it builds (15.251).
+
+### 15.254 The stop condition, stated once
+
+Everything this session can settle without the phone is settled, and the last three rounds changed **no
+behavioural code** — they read sources (the cache's property table, `OSDictionary`'s growth, the sysctl write
+path) and found the implementation already right.
+
+What is left is one measurement and it needs the phone:
+`ustack of <pid> (backboardd):` in `kern.redwood.host_keep`, which says where a running backboardd stops.
+
+Writing more code now would mean inventing a defect to fix, which is worse than waiting.
+
+**The goal is not met. The phone is off the USB bus.**
