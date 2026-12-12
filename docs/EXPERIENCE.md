@@ -14061,3 +14061,39 @@ the host, not a boot.**
 
 **Recorded as the first section whose every clause survives its own doubt, because the instrument it uses is finally
 correct.**
+
+### 15.471 The queue TYPE settles it: SpringBoard is on `WQT_QUEUE`, every other thread on `WQT_TURNSTILE`
+
+15.470 said the wait is "a plain `assert_wait`" from `bh = None`. **Read the queue's own type field — `waitq.h:225-231`,
+`waitq_type:3` in the first word — and the two populations separate exactly:**
+
+| thread | `wqh` first word | type |
+|---|---|---|
+| **SpringBoard** | `0x91910144e56a0789` | **`1 = WQT_QUEUE`** (general wait queue), `waitq_fifo = 1` |
+| **SpringBoard** | `0x29290144e56a0789` | **`1 = WQT_QUEUE`** |
+| every other thread | `0x42420144d10d5002` | **`2 = WQT_TURNSTILE`** |
+
+**`waitq_type_t` (`waitq.h:194-200`)**: `0` INVALID, `1` **QUEUE**, `2` **TURNSTILE**, `3` PORT, `4` SELECT, `5`
+PORT_SET.
+
+**So SpringBoard waits on a general wait queue (`WQT_QUEUE`) while every other thread in the dump waits on a turnstile
+(`WQT_TURNSTILE`).** A type-1 queue is what `assert_wait(event, …)` uses; a type-2 turnstile is what a mutex uses.
+**That is 15.454's `block_hint = None` vs `= kThreadWaitKernelMutex` measured a second way, from a different field, in
+a different structure.**
+
+**And the queue is NOT a port** (`WQT_PORT = 3`), **NOT a port set** (5), **NOT a select set** (4) — the three types
+15.466 narrowed to. **So the wait is a bare `assert_wait` on an `event_t`, and the event is SpringBoard's
+`wait_event`, which 15.455 showed is text-like.**
+
+**Put together, and every clause is a field read:**
+
+> SpringBoard's thread is enqueued on a **`WQT_QUEUE`** (a plain `assert_wait` queue, not a port, turnstile or set),
+> with the **same queue address for at least 190 s**, `TH_WAIT|TH_UNINT`, `sc 0`, `block_hint = None`, no pager wait,
+> no storage traffic, **1.3% of a core**.
+
+**That is a lost `thread_wakeup` on a plain event — the one mechanism XNU has that produces exactly this.** And the
+`event_t` is `wait_event`, whose value 15.455 read as `0xfffffff0072b503c` — **now worth re-reading as a real pointer
+with `bh` and the type known, because 15.455 dismissed it as "stale text" without the type field.**
+
+**Recorded because two independent fields (`block_hint` and `waitq_type`) now agree, which is the first time in this
+session that two different structures have said the same thing about this wait.**
