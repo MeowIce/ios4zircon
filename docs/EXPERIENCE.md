@@ -5041,3 +5041,25 @@ root.apfs bin/aks_restore           -> 68816 bytes (67480 + the signature blob),
 
 Any one of the five missing would have left the chain broken with the same symptom, which is why it read as
 one mystery for so long.
+
+### 15.200 The image is complete and verified; the phone is the only thing missing
+
+Every change from this session, verified present in the boot image that is ready to flash:
+
+| what | check | result |
+|---|---|---|
+| abort-reason printer | `strings kernel \| grep -c "REDWOOD ABORT"` | **1** |
+| open-attempt counter | `strings kernel \| grep -c "fb_client_tries"` | **7** |
+| `aks_keys=1` | `grep -c aks_keys=1 .work/fb/mtkloader.c` | **1** |
+| `bin/aks_restore` (signed) | `root.apfs` | **68,816 bytes** |
+| `bin/fbprobe` | `root.apfs` | **66,768 bytes** |
+| `bin/dlopen_test` | `root.apfs` | **66,544 bytes** |
+| framebuffer aligned | `strings kernel \| grep -c "^external$"` | matches the reference (no `external` set by the driver) |
+
+`.work/fb-boot_a.img` is built from all of it (67,108,864 bytes, header v4).
+
+**Nothing is waiting on code.** The three outstanding todo items — boot with the aligned framebuffer, read
+`kern.fb_client_tries`, see a frame on the panel — are all *measurements*, and each needs `adb` or `fastboot`.
+The phone has not answered either since run 117's panic.
+
+**The one action that unblocks everything is a physical power hold (~15 s).** No USB command can do it.
