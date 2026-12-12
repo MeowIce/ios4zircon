@@ -4572,3 +4572,37 @@ PyPI's `ipsw` is an unrelated package and was removed again.
 opens the display. If it does, the two are competing for the window-server role and SpringBoard's abort is
 the cause; if it still does not, backboardd is waiting for something before display discovery, and its
 own stderr — now on the console — will say what.
+
+### 15.178 Removing SpringBoard does not make backboardd run: backboardd waits for SpringBoard
+
+Built with SpringBoard's job left out of `JOBS` (backboardd's is present — verified in `root.apfs`:
+`LaunchDaemons/com.apple.backboardd.plist` True, `com.apple.SpringBoard.plist` False). Booted, and:
+
+- `check_np` lists launchd.ios, xpcproxy, net_test, logd, notifyd, svc_test, powerd, usermanagerd,
+  nullxpc — and **no backboardd**. It never execs.
+- `opens 1 calls 0` appears once. That is `svc_test`, not backboardd: `svc_test` opens the service to
+  read its counters, and it makes no scalar call after the open.
+- `opens 0 calls 0` in the other 26 samples.
+
+**So the two are ordered the other way round:** backboardd is started *because of* SpringBoard (its job's
+`MachServices` are what SpringBoard looks up), and with SpringBoard's job gone launchd never starts it. The
+experiment as designed answers nothing about who blocks whom.
+
+**What it does establish:** `opens 1` can come from a program of ours at will (`svc_test` does it every
+boot by reading the counters), so the counter is a reliable witness and `0` in the full builds is a real
+zero — backboardd genuinely never opens.
+
+### 15.179 Where this leaves the goal
+
+Not met, and the remaining chain is now three links long and each one is named:
+
+1. **backboardd must start and stay started** — it does start in the full build (`service state: running`)
+   but something makes it restart or idle without touching the display.
+2. **backboardd must open the display** — the service answers correctly when asked (`fbprobe`), and
+   backboardd never asks (0 selectors).
+3. **SpringBoard must not abort** — it aborts inside the shared cache at `0x1d1b032f4` (recurring frame),
+   which needs symbolication this port does not have a working tool for yet.
+
+The order that makes sense is 3 before 2: SpringBoard's abort is a real fault with a real address, and the
+display never getting opened may simply be backboardd doing nothing because the window server it serves
+has already given up.
