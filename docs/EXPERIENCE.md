@@ -12035,3 +12035,40 @@ candidates (the IOKit registry and the backlight service, 15.378's iDroid notes)
 
 **Stated at the strength the evidence supports:** the loop is in `libobjc.A.dylib` at `+0x8d98` and `+0x10a2c`,
 frame addresses stable across five boots, 30 s of CPU, one thread, no progress.
+
+### 15.416 `libobjc.A.dylib` confirmed; the symbol names are not available and the offsets are enough
+
+15.415's `dladdr` output, read whole rather than through one grep:
+
+```
+DL0: libobjc.A.dylib + 0x8d98 ?
+DL1: libobjc.A.dylib + 0x10a2c ?
+```
+
+**`dli_sname` is `?`** — the shared cache is stripped of the local symbols this build can read (15.376's
+`.symbols` file is empty), so `dladdr` gives the **image** and not the **symbol**. **That is the limit of the tool
+and the record stops at the image name, which is what it asked for.**
+
+**Checked that the answer is not a slide artifact:** `libobjc.A.dylib` maps at a different address in each
+process (`dyld[6]`, `dyld[27]`, `dyld[28]` all print their own base), and `dladdr` was called *inside*
+SpringBoard, so the offsets are SpringBoard's own slide — `0x8d98` and `0x10a2c` from *its* base. **Consistent,
+and it is the same library for both frames.**
+
+**Only two of the five lines survived the ring**; the other three were dropped. **What is known without them:**
+15.413 resolved all five frames into the same subcache and the same tight offset range, and two of them are
+`libobjc.A.dylib`. **The record says two confirmed and three unresolved, not five.**
+
+**So the state of the question is:**
+
+| question | answer |
+|---|---|
+| which library does SpringBoard spin in? | **`libobjc.A.dylib`** |
+| at which offsets? | `+0x8d98`, `+0x10a2c` (two of five frames) |
+| which function? | **not available** — the cache has no local symbols here |
+| why does it spin? | not yet measured |
+
+**And the next step does not need the symbol.** `libobjc`'s source is open (`objc4`), and `+0x8d98` from the
+image base in an arm64e iOS 16.5 build is a small offset — **inside the first few functions of the image.** The
+thing to compare is the **code bytes** at that offset (which 15.413 already read for the same library) against
+`objc4`'s `objc_msgSend` slow path and class-realization loop, which is a five-minute check against a public
+source tree rather than another boot.
