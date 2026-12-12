@@ -9654,3 +9654,45 @@ single question standing between this port and its own documented Lockscreen tim
 **Recorded as the finding it is: the port's runs stop at 20 s, a known-good boot takes 25-27 s to show a
 Lockscreen, and the mechanism that ends the 20 s run is not one of the three timers this session has
 checked.**
+
+### 15.354 THE MECHANISM FOUND: the loader resets after 20 s of a heartbeat it cannot see
+
+The run does not end on a timer. It ends because **the loader decides the kernel is gone**:
+
+```c
+			} else if (lb_ms() - beat_at > 20000) {
+				/*
+				 * The heartbeat is the kernel's own once-a-second tick. Twenty seconds without
+				 * one, with nothing left to answer, is the kernel gone -- not a pause.
+				 * ...
+				 */
+				stalled = 1;
+				break;
+```
+
+`lb_ms() - beat_at > 20000` — **20000 ms, twenty seconds.** That is precisely this port's run length, and
+it explains it as nothing else did: not `loader_return_after` (350), not the watcher (430), not the
+watchdog (31, clamped).
+
+**And the heartbeat the loader reads is wrong.** Run 130's console has:
+
+```
+heartbeat 8589934595
+```
+
+which is `0x2_0000_0003` — **not a once-a-second incrementing counter.** `loader_live.heartbeat` is a
+`uint64_t` that the kernel does `++loader_live.heartbeat` on (`loader_return.c:583`), so a live kernel one
+minute in should show something in the low tens. `0x200000003` looks like **two unrelated 32-bit words**
+being read as one 64-bit value, or the struct's fields being read at the wrong offsets.
+
+**So the loader and the kernel disagree about where `heartbeat` is**, the loader never sees it move, and
+after twenty seconds it declares the kernel dead and resets into Android — **five seconds before the
+Lockscreen would have appeared, at the 25.3 s the port's own comment documents.**
+
+**That is a single, concrete, fixable defect, and it explains every "early" run in this session.**
+
+**The check that would confirm it without a boot:** compare the offset the kernel writes `heartbeat` at
+(`offsetof(struct loader_live, heartbeat)` = 8, right after `magic`) with the address the loader reads. The
+kernel writes at `loader_live + 8`; the loader reads `lb_live[1]` — **which is also +8.** They agree, so the
+offset is not the bug; **the value being `0x200000003` means something else writes there**, or the loader's
+`lb_live` pointer is not `loader_live`.
