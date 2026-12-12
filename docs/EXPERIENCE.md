@@ -5550,3 +5550,49 @@ Checked rather than assumed, since 15.216 wired them late:
 So when the phone boots, `fbdisplay`'s answer will appear in `kern.redwood.host_keep` regardless of what
 launchd, the persona or backboardd do — and it is the answer that says whether the remaining problem is
 in the kernel (0 displays) or entirely inside backboardd (1 display, correct size).
+
+### 15.221 `REDWOOD ABORT` will catch SpringBoard's reason, verified against the kernel's own header
+
+SpringBoard dies by `signal 6` with `pc` in `abort`, and 15.189 showed the frame above it is
+`_os_crash`/`abort_with_reason`. The question was whether `os_crash`'s human-readable reason arrives in
+`reason_string` — the field `REDWOOD ABORT` prints — or only in the structured `payload`.
+
+Settled by the kernel's own declaration, `bsd/sys/reason.h:191`:
+
+```c
+void abort_with_payload(uint32_t reason_namespace, uint64_t reason_code, void *payload,
+    uint32_t payload_size, const char *reason_string, uint64_t reason_flags) __attribute__((noreturn));
+```
+
+and the field's own description two lines above it:
+
+> `args->reason_string - additional string formatted information about the request`
+
+So yes: the sentence is a `const char *` argument on the syscall, `abort_with_payload_internal` receives it
+as `user_addr_t reason_string`, and the `copyinstr` added at `kern_exit.c:1378` reads it while the dying
+process's address space is still valid. **It will print**, into both the console ring and
+`kern.redwood.host_keep`.
+
+That closes the last gap that could have made the instrument silent: the gate is on by default
+(`bootarg_redwood_abort_reason = 1`), the field exists, and the copy happens before the address space goes.
+
+### 15.222 What is left is one boot, and this is the exact read order
+
+Everything committed and present in `.work/fb-boot_a.img`:
+
+```
+flash boot_a, boot, then read /sys/fs/pstore/console-ramoops-0 and pmsg-ramoops-0
+```
+
+in this order:
+
+1. **`FBDISPLAY: CreateDisplayList -> N`** and the `CFArray has N entries` line, from
+   `kern.redwood.host_keep`. This is the framework's own answer and does not depend on launchd.
+   - `N == 0` -> the enumeration is wrong; look at `publishDisplayNode` and the `disp0` node.
+   - `N == 1` with `1125x2436` -> the kernel side is right, and everything left is inside backboardd.
+2. **`ask /redwood/bin/fbprobe: status 0x0`** plus `FBP:open:0` — confirms the service still opens.
+3. **`kern.fb_client_tries` / the `TRY:<proc>:<type>` tag** — did backboardd ever call `IOServiceOpen`.
+4. **`REDWOOD ABORT: <proc>[<pid>] ns <n> code <c>: <text>`** — what a dying process said, in Apple's
+   words, in the buffer that does not wrap.
+
+Steps 1 and 2 happen before launchd exists, so they answer even if every daemon fails.
