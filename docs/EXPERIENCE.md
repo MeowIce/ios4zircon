@@ -8039,3 +8039,63 @@ the watcher. Not written this turn, because the run that would read it is the sa
 inside the graphics startup, the next step is already specified rather than rediscovered.
 
 **Ruled out this turn:** that IOSurface itself is broken. It is not; it serves a full create/read cycle.
+
+
+### 15.311 After the root switch, `/redwood` points at an empty directory, not at our programs
+
+Read out of the volumes rather than reasoned about.
+
+**Where our programs actually live.** `root.apfs` — the volume the kernel boots as the root:
+
+| path | in `root.apfs` |
+|---|---|
+| `sbin/init` | OK |
+| `bin/fbdisplay` | OK |
+| `bin/psgrep` | OK |
+| `etc/rc.jobs` | OK |
+| `lib/libredwood.dylib` | OK |
+
+**Where `/redwood` points after the switch.** `init.c:249` calls
+
+```c
+	sysctlbyname("kern.redwood_switch_root", NULL, NULL, "/flash private/preboot", 22)
+```
+
+and `redwood_apfs_check.c:1772` does `vfs_switch_root(buf, outgoing, 0)` with `buf = "/flash"`,
+`outgoing = "private/preboot"`. **So the iOS volume becomes `/`, and the OLD root (the boot volume) moves
+to `/private/preboot`.**
+
+Then `init.c:313`:
+
+```c
+	check(bind_dir("/private/preboot/redwood", "/redwood"), "this image back on /redwood");
+```
+
+**And both candidate directories are empty:**
+
+```
+flashboot(md0)   /redwood  0 entries
+system(iOS)      /redwood  0 entries
+```
+
+So the bind's *source* — `/private/preboot/redwood`, which is the boot volume's `/redwood` — is an **empty
+directory**. The programs are in `root.apfs`, which is the boot *root itself*, not a `/redwood` under it.
+
+**Consequence:** everything that looks for our tools at `/redwood/bin/...` after the handover finds an
+empty directory. That includes `rc.jobs`'s `/redwood/bin/tolog`, the watcher's
+`/redwood/bin/psgrep -stack`, and — most importantly — dyld's search for
+`/redwood/lib/libredwood-probe.dylib` and `/redwood/lib/libredwood.dylib`.
+
+**And that last one is testable against the logs.** Run 113's `inject.conf` names
+`/redwood/lib/libredwood-probe.dylib` for backboardd. dyld silently skips a missing insertion library
+(it prints only with `DYLD_PRINT_LIBRARIES`), so the injection would be a no-op with `ADD0:` still
+reported — which is exactly the combination observed.
+
+**Stated with its limit:** this is a mechanism consistent with every observation, and the two empty
+directories are measured. It is **not** proven that dyld failed to find the library, because nothing in
+run 113 logs the insertion library's resolution. The next run's `FBDIAG:` is the discriminator: if the
+library loads, the path must resolve despite the empty directory and this is wrong.
+
+**Not changed this turn**, because the right fix depends on which answer `FBDIAG:` gives — bind the boot
+root instead of a `/redwood` under it, or copy the tree into the volume. Guessing would change the boot
+one run before the run that answers it.
