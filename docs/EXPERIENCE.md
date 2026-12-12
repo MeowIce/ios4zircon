@@ -10941,3 +10941,49 @@ in that file; if the loader never answers, that message prints and marks storage
 **So the observed shape — blocking, not failing — means the read is waiting on something that is neither the
 loader's answer nor an error.** The next step is `vnode_pager`'s fault path for an `apfs` vnode on a ramdisk,
 not the UFS path.
+
+### 15.385 THE LOCK: `ufs_read_mailbox` holds `ufs_lock` across the loader's answer
+
+The blocked read of 15.384 goes: `vn_rdwr` → `apfs_read_file` → `stream_fetch` → `dev_read_data` →
+`VNOP_STRATEGY` → `ufs_strategy` → **`ufs_read`** → `ufs_read_mailbox`, and there:
+
+```c
+	lck_mtx_lock(&ufs_lock);
+	if (ufshc_list_in()) {
+		...
+		lck_mtx_unlock(&ufs_lock);
+		return EIO;
+	}
+	while (len > 0 && error == 0) {
+		...
+		error = ufs_request(BLOCK_OP_READ, part, first, count, dst, NULL);
+		...
+	}
+	lck_mtx_unlock(&ufs_lock);
+```
+
+**`ufs_request` spins, then `IOSleep`s, waiting for the loader's answer (`mtkloader.c`'s `lb_answer_once`), and
+`ufs_lock` is held throughout.** Its own timeout path is `UFS_TIMEOUT_MS` and then `ufs_dead = true` with
+`EIO` — **but it does not fire here**, so the answer is arriving *sometimes* and the whole boot serialises
+behind this one mutex.
+
+**That is the shape everything tonight has:**
+- **one thread per process** (15.372) — a process blocked in this mutex has no other thread to make progress;
+- **`TH_WAIT|TH_UNINT`** — `lck_mtx_lock` and `IOSleep` both give that;
+- **`vn_rdwr` of the header never returning** (15.384) — it is the first read of every image;
+- **`ufs: first read` only twice a boot** — only two reads got far enough to be the first on their partition;
+- **`5` thread creations a boot** (15.374) — the real binaries never run, because their own images are behind
+  this lock.
+
+**And it is a real bug in this port's code, not in Apple's:** holding a mutex across an I/O wait is fine when
+the I/O is bounded, but here the I/O is answered by *another core_ running the loader, and everything the
+userland needs is queued behind that same mutex. **One slow answer and the whole userland stalls, one thread
+at a time.**
+
+**The fix to try, smallest first:** take `ufs_lock` only to *submit* the request and to read the answer, not
+across the wait. `ufs_request` already serialises on the loader's mailbox (`ask.request`/`answer.answered`),
+so the mutex is not what makes the device consistent — it is what serialises callers, and serialising callers
+is exactly what must not happen when the wait can be long.
+
+**Not yet changed.** The next run instruments `ufs_read_mailbox`'s entry/exit by sequence number, exactly as
+15.383 did for the header read, so the claim "blocked in this mutex" is measured rather than inferred.
