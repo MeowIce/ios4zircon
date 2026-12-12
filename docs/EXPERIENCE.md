@@ -13957,3 +13957,35 @@ that ever fires, so the 2-minute and 10-minute sweeps should be triggered from t
 
 **Recorded because this is the root cause of four sections of confusion, and because the instrument that was blamed
 (hot-path print, boot drift, sweep variance) was innocent of all of it.**
+
+### 15.468 The kernel sweep runs, but `ustacks=SpringBoard` matches nothing — and it sweeps `init` instead
+
+15.467 said the watcher dies, so the later sweeps must come from the kernel, which already works for `ustacks=`.
+**Changed the argument to `ustacks=SpringBoard` and waited 200 s (five 40 s periods). Run 207:**
+
+| check | result |
+|---|---|
+| boot args show `ustacks=SpringBoard` | **yes**, twice |
+| SpringBoard exists | **yes** — 6 console mentions |
+| `ustack of` lines | **19** |
+| **which processes** | **`ustack of 5 (init)` ×2, `ustack of 9 (init)` ×3** |
+| `ustack of 12 (SpringBoard)` | **0** |
+
+**So the `thread_call` sweep fires repeatedly and matches the WRONG processes — `init`, twice.**
+
+**And that is a specific, readable defect:** `ustacks_fire` compares with
+`strncmp(proc_name_address(proc), ustacks_name, sizeof(ustacks_name))` — **the full 32 bytes of the buffer.** For
+`ustacks_name = "SpringBoard"` that is `strncmp(name, "SpringBoard", 32)`, which requires the process's name to match
+**"SpringBoard" and then agree with 21 more bytes of whatever follows the NUL in the boot-arg buffer.** `p_comm` is
+`MAXCOMLEN+1` = 17 bytes, so **the comparison reads past the end of the shorter string** and can only match by luck.
+
+**`init` matching is the same bug from the other side:** `"init"` is 5 bytes, and `strncmp(..., 32)` compares 27 bytes
+past its NUL.
+
+**The fix is one character-wide:** `strncmp(..., strlen(ustacks_name))`, or better `strcmp`. **And it explains why
+`usermanagerd,backboardd,chronod` (the old value) only ever swept `usermanagerd` — the first name, with the rest of the
+buffer being the comma-list.**
+
+**Not claimed: that this is why 15.465's `wq` reading differs.** Claimed: **the kernel sweep's name comparison is
+over-long, so a single-name `ustacks=` matches by accident at best, and the record's sweeps of `usermanagerd`,
+`backboardd` and `chronod` were never all three.**
