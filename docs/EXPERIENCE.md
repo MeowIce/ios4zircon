@@ -4642,3 +4642,44 @@ looks its Mach services up, which is why run 109 (no SpringBoard job) had no bac
 `kern_persona.c` is correct and compiled in (`persona_is_adoption_allowed` accepts SYSTEM and SYSTEM_PROXY;
 `llvm-nm` shows 70 persona symbols). **Nobody creates the type-6 persona**, and `usermanagerd` is the only
 process that can (`com.apple.usermanagerd.persona.create` is in its strings).
+
+### 15.182 The persona directories were missing, adding them was not enough
+
+`ios167/var.skel` (the list of directories `init` makes under `/private/var`) had **six** directories:
+`Keychains`, `Managed Preferences`, `MobileAsset`, `MobileDevice`, `MobileSoftwareUpdate`, `audit`, `buddy`,
+`containers`, `datamigrator`, `db`. It had **no `/private/var/Users`** and no `/private/var/keybags`, while
+`usermanagerd` carries both paths in its strings (`/private/var/Users/%s`, `/var/mobile`) and needs the
+first to make a persona's home.
+
+Both were added (plus `/private/var/Users/mobile`), the image rebuilt, and booted. Measured:
+
+```
+persona with type 6: 3 - No such process     (unchanged)
+opens 0 in 17 samples, opens 1 calls 0 once
+```
+
+**So the missing directories were a real defect and are not the blocker.** They are kept — an iOS
+userland expects them — but they do not make the type-6 persona appear.
+
+### 15.183 What is known about the persona wall, and what is not
+
+Known:
+
+- `persona_find_by_type(6)` returns `ESRCH` in every run; launchd holds 14 services in `on-demand-only`
+  mode because of it, backboardd among them.
+- `kern_persona.c` is compiled in and correct (`llvm-nm`: 70 persona symbols; `persona_is_adoption_allowed`
+  accepts `PERSONA_SYSTEM` and `PERSONA_SYSTEM_PROXY`).
+- `usermanagerd` is the only process with `com.apple.usermanagerd.persona.create`, so it is the one that
+  must create it.
+- `usermanagerd` runs (pid 12) and, with `applog_name=...,usermanagerd` on, **prints nothing at all.**
+
+Not known: what `usermanagerd` is waiting for. Its own stderr is silent, so the next measurement is again
+`ustacks` — but pointed at `usermanagerd` rather than `backboardd`, now that `ustacks_at=12` fires (15.180).
+
+### 15.184 The 36-second budget is the next thing to fix
+
+Every run ends at iOS-time ~36 s with `=== end of XNU log ===`, the watchdog at 420 s and
+`loader_return_after=0`. The system is not being killed; it goes idle and the loader takes the log back when
+nothing is left running. **A 36-second run is not long enough for a userland whose own ports describe 15-20
+minute boots.** Finding what ends the run — and how to keep XNU alive longer — is worth more than any single
+kernel change, because it multiplies every experiment after it.
