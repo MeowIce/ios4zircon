@@ -3827,3 +3827,46 @@ device and boot, and the question the patch asks — does a binary that names th
 get it loaded — is not yet answered by a measurement.
 
 **The goal is not met.**
+
+### 15.144 The trim broke the boot, and the patch did not fit: both reverted
+
+15.141–15.143 got this wrong, and the sequence is worth keeping whole.
+
+**What was tried.** Carry an `LC_LOAD_DYLIB` for `libredwood.dylib` in backboardd's own header, so the
+binary asks for the library and dyld cannot ignore a runtime variable. `system.apfs` then needed to
+shrink below 5,054,513,152, so `System/DriverKit` (8.3 MB) and `usr/share/tokenizer` (55 MB) were
+excluded from it. It fitted: 1,229,417 blocks.
+
+**What happened.** Two boots with that image never reached `init`:
+
+- run 91: XNU started but the captured log is 30 KB, with no `=== init: process`;
+- run 92: the pstore content is the **loader's** output only — XNU did not run at all.
+
+So removing those two directories is not safe on this image, whatever the reason. **Both `rm -rf` lines
+are reverted**, and the build is back to the tree that booted for days.
+
+**And the patch itself does not fit.** With the trims reverted the image is 1,234,785 blocks
+(5,057,679,360) again — 773 blocks over the slot — because the `LC_LOAD_DYLIB` backboardd costs that much
+in container metadata even though the file is the same size. Writing it at offset 0 **overwrote the OS
+cryptex's first block again**, and it was restored within the same command both times:
+
+```
+$ sh /data/local/tmp/cc.sh
+0: NXSB
+5054513152: NXSB
+6179188736: NXSB
+```
+
+`sys.boot_completed` is 1. The device is healthy and Android boots.
+
+**The rules this cost, and they are the point of writing it down:**
+
+1. **Never write a container image at offset 0 without checking its size against the slot** —
+   `if [ $(stat -c %s "$img") -gt $SLOT ]; then abort; fi`. Both overflows here would have been caught.
+2. **A trim that changes what the root volume contains is not a size fix** — it is a change to the
+   system under test, and it must be booted on its own before anything else is judged by it.
+
+**The goal is not met.** The port is where it was at 15.139: SpringBoard runs, the display driver runs,
+and dyld refuses the injected library for backboardd. The `LC_LOAD_DYLIB` idea is still good and still
+untested; it needs a home that fits — most likely **the root volume's own backboardd**, which is on the
+RAM disk and has room, rather than the 5 GB system container.
