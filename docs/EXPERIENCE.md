@@ -12995,3 +12995,49 @@ a heap address argues against it and a data address argues for it.
 **Not claimed: that this is the defect.** Claimed: **the runtime allocates inside a window dyld made read-only, the
 runtime's lock is recursive (so re-entry is not the cause), and the observed spin-not-fault is what an allocation
 blocked on a read-only arena looks like.**
+
+### 15.440 `[x19]` is heap, not a malloc zone, so the read-only-arena hypothesis is refuted
+
+15.439 said the next measurement needed no hook: whether `[x19]` is inside a malloc zone's arena (libsystem's
+writable data) or in the generic heap. **All five observed values, from five boots:**
+
+```
+run 172:  0x1e0379e00
+run 173:  0x1d6f0a778
+run 175:  0x1e1d47a50
+run 176:  0x1d83a3ed0
+run 183:  0x1e1d4fa40
+```
+
+**Every one is in `0x1d..`–`0x1e..`, and they differ per boot.**
+
+**The layout this port measures fixes the others:** the shared cache is built for `0x180000000`
+(`inject_sb.c:173`, `CACHE_BASE`) and SpringBoard's frames are at `0x1800...` and `0x1a46...`; the cache in this
+build is `0x180000000`–`0x1a941ffff` (15.366's mapping list). **`0x1d..`–`0x1e..` is above all of that.**
+
+**So `[x19]` is an address the process allocated — the heap — and not an address in any loaded image's data.** A
+malloc zone's arena structures live in libsystem's writable segment, which is inside the cache range; **this is not
+there.** **15.439's allocator-lock-within-a-read-only-window is therefore refuted**, for the same reason the arena
+inconsistency was a good hypothesis: it predicted a data address and the address is heap.
+
+**What survives, and it is now the whole of what the measurements say:**
+
+- the thread sits in `libobjc.A.dylib +0x8d98` (**15.415**), reached from `dyld4::prepare` →
+  `RuntimeState::notifyObjCInit` (**15.435**);
+- it spins on an `os_unfair_lock` whose word is a **heap** address that changes every boot (**15.417/15.419**, this
+  section);
+- the lock is **recursive** (`objc-runtime-new.mm:163`), so re-entry is not the cause (**15.439**);
+- **one thread**, so no other thread in SpringBoard can hold it (**15.408**);
+- and 30 s of CPU says it is spinning, not faulting (**15.419**).
+
+**A recursive lock, held by nobody else, that this thread waits on, on the heap, in a process with one thread.**
+That is either **an `os_unfair_lock` whose word was left in the "held" state** — a value, not an owner — or **a
+different lock in the same function whose owner is a thread that has already gone.**
+
+**Both are checkable the same way and it is the next measurement:** print **the value of `[x19]`**, not just its
+address. An `os_unfair_lock` word reads **0** when free and **the owner's thread id** when held; **a value that is
+never zero on a single-threaded process means the word was left set**, and a value that is a plausible thread id
+means the owner is gone. **One more field in the existing dump — `x19`'s contents — decides between them.**
+
+**Not claimed: which of the two.** Claimed: **the lock is on the heap, recursive, unowned by any live thread in
+SpringBoard, and the word's value says whether it was left set.**
