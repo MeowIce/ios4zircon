@@ -5721,3 +5721,57 @@ and in `root.apfs`: `fbdisplay` 66,600, `fbprobe` 66,768, `aks_restore` 68,816 (
 **The goal is not met.** No boot has been possible since run 117: the phone is not on the USB bus at all
 (`adb devices` empty, `fastboot devices` empty, `Get-PnpDevice` shows no Android device), so the power hold
 that would restore it cannot be issued over USB.
+
+### 15.229 `publishRefresh()` belongs inside `publishModes()`, not beside it
+
+15.225 added `publishRefresh()` and called it from `start()` right after `publishModes()`. Checked how the
+reference does it:
+
+```c
+IOMobileFramebuffer::publishModes(void)
+{
+	...
+	setProperty("TimingElements", timings);
+	setProperty("ColorElements", colors);
+	publishRefresh();                     <- inside, before the releases
+	OSSafeReleaseNULL(timings);
+	OSSafeReleaseNULL(colors);
+	...
+}
+```
+
+The effect is the same today — `publishModes()` has already run when `start()`'s next line executes — but
+the reference's placement is the one whose behaviour has been **observed to work**, and it survives any
+future reordering of `start()`. Moved there; the separate call in `start()` removed; verified the only
+`publishRefresh()` invocation left is line 500, inside `publishModes`.
+
+### 15.230 The reference's registration sequence, matched line for line
+
+`start()` in the reference, after its own setup:
+
+```c
+	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+	setProperty("HakiosWaitsForGPU", kOSBooleanTrue);
+	publishModes();            // which publishes TimingElements, ColorElements and IOMFBDisplayRefresh
+	setName("disp0");
+	registerService();
+```
+
+this port now:
+
+```c
+	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+	setProperty("RedwoodWaitsForGPU", kOSBooleanTrue);   // this port's name; eagl.c:4045 reads it
+	publishModes();            // which publishes TimingElements, ColorElements and IOMFBDisplayRefresh
+	setName("disp0");
+	registerService();
+```
+
+One deliberate difference: `RedwoodWaitsForGPU` instead of `HakiosWaitsForGPU`, because this port's own
+reader (`userland/src/eagl.c:4045`) asks for `RedwoodWaitsForGPU`. Renaming either side would break the
+pair; the property exists for our library, not for Apple's.
+
+Every other line is identical, and `IOMFBDisplayRefresh` — the one property that was missing — is now
+published from the same place, in the same call, at the same point in registration.
+
+**The goal is not met.** The phone remains off the USB bus; no boot has been possible since run 117.
