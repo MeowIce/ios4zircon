@@ -6716,3 +6716,50 @@ port can fail or succeed, all writing to a buffer that cannot wrap.
 
 **The goal is not met.** One power hold is the difference between this session's work being a set of good
 hypotheses and being answers.
+
+### 15.273 Found the same mistake inside my own fix: a failed read printed as a zero
+
+Reading back the watcher added at 15.265, its number formatting was:
+
+```c
+	if (v <= 0) { num[d++] = '0'; }
+```
+
+and the value on a failed sysctl is `-2`:
+
+```c
+	if (sysctlbyname("kern.fb_client_opens", &n, &l, NULL, 0) != 0) { n = -2; }
+```
+
+**So a failed read and a genuine zero produced the same line.** The instrument built to tell "the display
+was opened" from "it was not" would have reported `WATCH: opens 0` for a sysctl that never ran.
+
+That is exactly the failure this session diagnosed three times in other people's logging (15.214) and then
+committed itself, in the very instrument meant to prevent it.
+
+Fixed: the digit loop now distinguishes the cases —
+
+```c
+	if (v < 0) { line[k++] = '?'; }          /* the sysctl failed */
+	else if (v == 0) { line[k++] = '0'; }    /* a real zero */
+	else { ...digits... }
+```
+
+so a failed read prints `WATCH: opens ? calls ?` and can never be mistaken for a measurement. Rebuilt and
+the boot image regenerated.
+
+### 15.274 The lesson, written where it will be read
+
+Every instrument in this port now distinguishes **"no"** from **"no answer"**:
+
+| value | prints |
+|---|---|
+| display opened | `WATCH: opens 1 calls 1` |
+| display not opened | `WATCH: opens 0 calls 0` |
+| **could not ask** | **`WATCH: opens ? calls ?`** |
+
+and the same for the kernel lines: `REDWOOD EXIT` prints `(no reason)` rather than nothing when there is no
+`os_reason`, and `fbdisplay` prints `FBDISPLAY: no framework: ...` rather than a bare count when the
+`dlopen` fails.
+
+**The goal is not met; the phone is off the USB bus.**
