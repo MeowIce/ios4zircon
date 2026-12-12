@@ -13346,3 +13346,45 @@ an in-flight count printed with `PARSE` — costs one build and answers it.**
 
 **Not claimed: that the page-in is slow or wrong.** Claimed: **the thread is in an uninterruptible fault with no
 syscall, which is a page-in, and the page-in's only path on this port is UFS.**
+
+### 15.449 REFUTED: storage is IDLE during the stall — 7850 requests at every sweep, 0 errors, 0 ms in ReadBlocks
+
+15.448 named the storage path as the only candidate for an uninterruptible page-in. **Measured it directly: the
+report now fires at every `ustack` sweep (`redwood_ustack.c`, one call, `redwood_ufs_report("at the sweep")`).**
+
+**Run 187, four sweeps:**
+
+| sweep | requests | bytes | waiting | in ReadBlocks |
+|---|---|---|---|---|
+| 1st | **7050** | 138,280,960 | 36792 ms | **0 ms** |
+| 2nd | **7850** | 138,280,960 | 16792 ms | **0 ms** |
+| 3rd | **7850** | 138,280,960 | 16792 ms | **0 ms** |
+| 4th | **7850** | 138,280,960 | 16792 ms | **0 ms** |
+
+**Three facts, each excluding the hypothesis from a different side:**
+
+1. **`7850` at every sweep after the first** — **no request is issued at all** between the 12 s and 40 s samples.
+   **Storage is idle.**
+2. **`0 errors`, no `ufs: no answer` line** — nothing timed out (`UFS_TIMEOUT_MS` is 20000), so no request is stuck.
+3. **`waiting 16792 ms` and frozen, with `in ReadBlocks 0 ms`** — the waiting was all accumulated **before** the
+   stall and **never grows again**. **The loader did zero work in reads across the entire boot.**
+
+**So 15.447/15.448's "the page-in goes through UFS" is refuted.** The thread is in `TH_WAIT|TH_UNINT` with no
+syscall, **but it is not waiting on this port's storage**, because the storage is not being asked for anything.
+
+**What that leaves, and it is now a small set:**
+
+- an **uninterruptible wait with no syscall and no storage request** is a wait on **a kernel object or a VM lock**
+  held by something that is not running: a **`VM_OBJECT` busy/lock**, a **kernel mutex**, or **a page-in on a vnode
+  that does not go through `ufs_request`** (the flashboot ramdisk is mapped from RAM, not read through `ufs_request`,
+  so a fault there never touches these counters);
+- **and 15.448's own reasoning still holds**: the thread is not in `mach_msg`, not in `read`, not on an
+  `os_unfair_lock`. **So the wait is on a kernel resource.**
+
+**The measurement that separates them is the kernel stack, not the user stack.** `kern.redwood.ustack` prints the
+user frames; **the kernel frames of a `TH_UNINT` thread are what name the object it waits on**, and the port already
+walks user frames with `copyinmap` — the kernel-side equivalent is `thread->kernel_stack` / the saved state at the
+fault. **Not built yet, and it is the next one.**
+
+**Recorded with the numbers, because this is the section that clears the storage driver** — which 15.363 had just
+fixed, so it was the attractive hypothesis and it is now measured and excluded.
