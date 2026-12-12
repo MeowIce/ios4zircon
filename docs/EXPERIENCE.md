@@ -14893,3 +14893,34 @@ that.
 
 **Recorded because the instrument is now trustworthy and the finding is negative, which is the useful shape: the next
 question is why a healthy list leads to a kernel wait, not whether the list is corrupt.**
+
+### 15.499 `_selLock` is at `0x1e1d338c8`, and `bh 0` was a DEFAULT, not an exclusion
+
+**The symbol table (15.486) resolves `_selLock` in the shared cache:**
+
+```
+0x1e1d338c8 _selLock
+```
+
+**And the frames this session has printed since 15.415 are `1e1d47f50 1e1d32830 …` — the same `1e1d3…` region.**
+`_selLock` is a data-region global, and the blocked thread's own frame pointers sit beside it.
+
+**The correction that matters, and it is the seventeenth:** `block_hint` is **reset to `kThreadWaitNone` at every block**
+(`sched_prim.c:929`):
+
+```c
+thread->block_hint = kThreadWaitNone;   /* in the scheduler's dispatch path, every time */
+```
+
+**So `bh 0` means "nothing set a hint for THIS block", not "no primitive is involved."** **15.454's "not a mutex" and
+everything built on it — including 15.447's lock exclusion and the storage/pager reasoning that followed — were reading a
+default as a finding.**
+
+**That reopens `selLock`:** `fixupMethodList` takes it (`objc-runtime-new.mm:1487`, `mutex_locker_t lock(selLock)`) for
+the whole uniquing loop. **A mutex is exactly a wait, not a computation — which is what `TH_WAIT|TH_UNINT` with 1.3% of a
+core looks like.**
+
+**And `addedCount = 2` fits:** the first list (11 entries, healthy) fixes up, **the second blocks on `selLock`.**
+
+**Recorded because it is the correction that reopens the search, and because it follows from one line in the scheduler
+rather than from any new measurement.**
