@@ -12847,3 +12847,41 @@ size than the runtime expects** — which is exactly what a shared-cache rewrite
 
 **Not claimed yet.** Claimed: **our three libraries are cleared, and the remaining side is libobjc's handling of
 dyld's image notification.**
+
+### 15.437 The runtime's own source names the lock; its offset does not map to a line here
+
+`objc4` is open (`apple-oss-distributions/objc4`, `runtime/`). Read what it gives:
+
+- **`runtime/objc-loadmethod.mm` has `loadMethodLock` throughout** — "Locking: loadMethodLock must be held by the
+  caller" (line 334), `lockdebug::assert_locked(&loadMethodLock.get())` at lines 66, 100, 133, 158, 342. **So the
+  runtime does hold an `os_unfair_lock` across image-load work**, which is the `[x19]` of 15.417;
+- **`runtime/objc-runtime-new.mm` takes `runtimeLock`** at 2573, 2580, 3201, 3353 — the other of the runtime's two
+  locks.
+
+**But the offset cannot be matched to a line from here**, and the record should say why rather than guess:
+`+0x8d98` is an offset **into a stripped, arm64e, dyld-cache-resident binary**, and `objc4`'s source has no
+addresses in it. Matching would need a build of the same source with the same compiler and flags — which is what
+Apple's shipping binary is, and is precisely what this machine does not have (15.418: `libobjc.A.dylib` exists only
+inside the cache).
+
+**So this line of work ends where the evidence ends.** What the record has after 15.435-15.437:
+
+| established | how |
+|---|---|
+| the stack is `dyld4::prepare` → `RuntimeState::notifyObjCInit` → libobjc | dyld's own symbols (15.435) |
+| the wait is an `os_unfair_lock` on a heap word in SpringBoard | the code (15.417) and `x19` (15.419) |
+| the runtime holds such a lock across image-load work | `objc4` source (this section) |
+| it is **not** this port's inserted libraries | all three removed, spin unchanged (15.436) |
+| it is **not** the exec path, IPC, storage, personas, libEDR, backlight or thread creation | 15.390, 15.392, 15.386, 15.378, 15.423, 15.425, 15.372 |
+
+**The next step is not another probe.** It is one of two choices, and both are honest:
+
+1. **give the runtime what it waits for** — if `notifyObjCInit`'s `_objc_map_images` never returns because an image
+   it was told about is not one dyld actually mapped (a count or order mismatch caused by this port's cache
+   rewrite), the fix is in **the loader's image list**, not in a hook; the measurement is to compare the count dyld
+   reports against the count the runtime's table holds, which needs a hook on the runtime side (one function, and
+   this port already inserts a library into SpringBoard for exactly that kind of hook);
+2. **accept that this is the boundary of what this session can establish**, and leave the record with 15.435's named
+   stack so the next session starts from a function name instead of a symptom.
+
+**Recorded at the honest boundary, with the seven things excluded and the one thing named.**
