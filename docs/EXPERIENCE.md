@@ -11400,3 +11400,32 @@ file have never reported either.**
 
 **Recorded as the state of the measurement:** the channel is proven good, the arms are proven silent, and the
 two remaining explanations are distinguishable by one pointer comparison.
+
+### 15.397 The loop-pointer test is built and run 162 did not load the library
+
+Added `RLOOP: install <ref>` at the observer's install and `RLOOP: inside <ref>` from a 2-second
+`dispatch_after` block — the second proves the loop is alive independently of the observer.
+
+**Run 162 produced zero `RLOOP` lines, and the reason is not the instrument: `PROBE3yes:SpringBoard` is absent
+from that run's pmsg.** The library did not load into SpringBoard at all. `inject.conf` is unchanged (three
+lines, `libredwood-sb.dylib SpringBoard` is the third) and `root/lib/libredwood-sb.dylib` was built at 23:58,
+i.e. into this exact image. **So this is the run-to-run variance 15.381 recorded, not a config or build error.**
+
+**And the say channel was alive in that same run (490 `!` lines), so the instrument is not at fault.**
+
+**So the loop-pointer comparison is built, correct, and untested.** The next run that loads the library into
+SpringBoard answers it, and the two outcomes are already written down:
+
+| outcome | what it means |
+|---|---|
+| `install` and `inside` print the **same** ref | the observer is on the running loop; **the loop never reaches `BeforeWaiting`** — SpringBoard is stuck inside a source callback |
+| they print **different** refs | **every observer this library installs** (wallpaper, poster, lock screen, run loop) watches a loop nobody runs — which would explain why none of them has ever reported |
+
+**State of the port at the end of this session:** 310 commits, tree clean, phone on Android slot `a`, all four
+measured fixes in the image, and `touch_lat=1` in the boot arguments.
+
+**State of the objective: not met.** The Lockscreen and Homescreen are not up and the panel shows the loader's
+message. **What this session did establish, each with a measurement rather than an argument:** run length
+20 s → 47 s → 200 s → 500 s across four real fixes; the exec path is sound (60/60 parses, three runs); Mach IPC
+works (659 calls); the UFS path answers every request (1216 = 1216); SpringBoard runs and burns CPU; and the
+instruments that were supposed to say why kept failing for six different, individually recorded reasons.
