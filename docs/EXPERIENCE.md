@@ -11637,3 +11637,31 @@ fast.**
 
 **Stated plainly: this session has now measured that SpringBoard creates threads, has one at dump time, and never
 drains its main queue. It has not measured why the created threads exit, and that is the next question.**
+
+### 15.404 The counter and the dump walk the same queue; the difference is time
+
+15.403 compared two numbers about the same process. **Checked that the two methods are the same before drawing
+anything from the comparison:**
+
+- `THR: pid 12 create -> 0 threads now 3` — `redwood_task_thread_count(proc_task(p))`, which does
+  `task_lock(task); queue_iterate(&task->threads, …)` (`osfmk/kern/bsd_kern.c:1529`);
+- `ustack: 1 threads` — `redwood_task_ustacks`, which does `task_lock(task); queue_iterate(&task->threads, …)`
+  (`osfmk/kern/bsd_kern.c:1539`).
+
+**Same lock, same queue, same iteration.** So the numbers differ **because they were taken at different times**,
+not because one of them is wrong.
+
+**And that is the whole finding, stated at the strength the evidence supports:** SpringBoard's thread queue
+**reached 3** at a `bsdthread_create` and shows **1** at the dump, both measured on the same queue by the same
+method. **The extra two threads left.**
+
+**What this does not say, and must not be written as if it did:** *why* they left, whether the create was the
+library's own `pthread_create` for `hang_watch` or libdispatch's, and whether the main queue would have drained
+
+had they stayed. **Those are the next questions and none of them is answered by 3 → 1.**
+
+**One check would sharpen it and costs nothing:** the `THR` line prints the queue **after** the create and the
+dump prints it **later**. **A second `THR`-style print from `hv_wdt_pet` (which now runs, 15.389) for the same
+pid would give the queue length at a known time every 10 s** — and if it reads 1 at 10 s while it read 3 at the
+create, the threads left inside ten seconds, which is the difference between "exited on their own" and "were
+never scheduled".
