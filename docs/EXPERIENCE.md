@@ -8099,3 +8099,41 @@ library loads, the path must resolve despite the empty directory and this is wro
 **Not changed this turn**, because the right fix depends on which answer `FBDIAG:` gives — bind the boot
 root instead of a `/redwood` under it, or copy the tree into the volume. Guessing would change the boot
 one run before the run that answers it.
+
+
+### 15.312 15.311 withdrawn: `/redwood` is populated at runtime, proven by a program running from it
+
+15.311 claimed the post-switch `/redwood` is an empty directory, because the APFS images each carry an
+empty `redwood/`. **That was wrong, and the log says so directly.**
+
+Run 113 shows a program being run *by that path* and working:
+
+```
+$ /redwood/bin/surf_test
+redwood: check_np [25(surf_test)] start_address=0x16f97b020 region=1
+MiniIOSurface: surf_test[25] created surface 1: 64x48 'BGRA', ... 16384 bytes
+surf_test: surface 1: 64x48, 256 bytes per row, 16384 bytes, base 0x10050c00
+```
+
+`check_np` with that address means dyld mapped it; the IOSurface call means the process ran to completion.
+**So `/redwood/bin/surf_test` resolved and executed.** `/redwood` is not empty at runtime.
+
+**Where the mistake came from:** the APFS images are the wrong layer. `root.apfs` has `bin/`, `lib/`,
+`sbin/` at its top level, and both volumes' `redwood/` directories are indeed empty — but the boot path
+mounts the small image *at* `/redwood` (`init.c:4`: "It lives in the small image mounted on /redwood (see
+stage0.c)"), so `/redwood/bin` IS the image's `bin`. **Reading the image's layout and the runtime mount
+point as the same thing was the error.**
+
+**What survives from 15.311:** nothing about the bind. `init.c:313`'s
+`bind_dir("/private/preboot/redwood", "/redwood")` is for putting the *old root's* copy back at `/redwood`
+after the switch, and whether that specific bind succeeds is a separate question that this evidence does
+not answer — but it cannot be the reason the injection fails, because `/redwood/lib` resolves well enough
+for `/redwood/bin` to run.
+
+**The lesson is the same one four earlier sections recorded, from a new angle:** an absence in one
+representation (an image's directory listing) is not an absence at runtime. The program ran; that outranks
+any amount of reading the volume.
+
+**Consequence for the open question:** `/redwood/lib/libredwood-probe.dylib` is at a path that resolves.
+So dyld's failure to load it, if it fails, is *not* a missing-path failure — which leaves the library's own
+loading (dependencies, signing, or the constructor not being reached) as the thing `FBDIAG:` will show.
