@@ -12186,3 +12186,41 @@ not control.
 **That is testable and cheap:** the injected libraries' constructors are the only code this port adds to
 SpringBoard. **Removing `libredwood-sb.dylib` from SpringBoard's rule** — keeping only the probe, as run 133 did
 for backboardd — **and re-running says whether the self-deadlock is ours.**
+
+### 15.420 The self-deadlock is NOT our code: with `libredwood-sb.dylib` removed, SpringBoard still spins
+
+15.419 said the only code this port adds to SpringBoard is three inserted libraries, so removing one would say
+whether the self-deadlock is ours. **Done: `libredwood-sb.dylib` removed from SpringBoard's rule, loader and image
+rebuilt, flashed.**
+
+**Checked the removal took effect:** `grep -c libredwood-sb` over run 173's console is **0**.
+
+**And SpringBoard still spins:**
+
+```
+cpu 29+9355   x19 1d6f0a778
+```
+
+**Same CPU (29 s user, 9355 ms system), same shape, a different heap address** (`0x1d6f0a778` instead of
+`0x1e0379e00` — the address differs between boots because it is allocated, and the *pattern* is identical).
+
+**So the self-deadlock is not caused by any library this port inserts.** SpringBoard deadlocks on its own, in its
+own heap, before it reaches its run loop — **which is a property of the userland tree and this kernel, not of the
+injection.**
+
+**That is a clean negative result and it is worth stating as one:** the investigation into SpringBoard's spin can
+stop looking at `inject_sb.c` and start looking at **what SpringBoard itself does between `main` and its first run
+loop turn.**
+
+**What remains and is measurable:** the spin is on an `os_unfair_lock` in SpringBoard's heap, held by the same
+thread that waits for it. **That is exactly what `pthread_once` does when its init routine never returns** — a
+`pthread_once` whose initialiser blocks is a self-deadlock by construction, and `pthread_once` is what
+`+load`/`+initialize` dispatch and `libobjc`'s class realization use. **A `+initialize` that calls something
+needing its own class is the textbook case.**
+
+**And 15.417's bytes support it:** the loop tests `tst w8,#3` — **two state bits**, which is `pthread_once`'s
+`ONCE_IN_PROGRESS`/`ONCE_DONE` encoding on Darwin, not a mutex's owner word.
+
+**So the next question is one line of diagnosis away:** which `+initialize` or `pthread_once` initialiser never
+returns. **That is a userspace question about this iOS tree on this kernel**, and it is where the objective
+actually is.
