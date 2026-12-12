@@ -12384,3 +12384,33 @@ is 20F66, so the selectors are stable but any Ivar or IMP offsets are not).
 
 **Not yet built. And the honest note this record keeps making: the answer was in the base project's own
 documentation and source all along, one search away.**
+
+### 15.425 `BLSHOSDisplayInterface` does not exist in iOS 16.5, so the reference's fix does not apply
+
+Wrote the hook 15.424 called for — this port's own `src/inject_backlight.c`, modelled on the reference's
+`components/brightness/inject_backlight.c` with its type-encoding checks, wired into the build and injected into
+SpringBoard. **It built, it loaded, and its constructor ran** (`redwood: backlight: no BLSHOSDisplayInterface
+display mode methods; left alone` — read out of run 176's console, mangled as `rasklight` by the ring).
+
+**The class is not there, and that is the finding:** searching the dyld shared caches for 16.5
+(`ios167/cryptex/.../dyld_shared_cache_arm64*`) finds **no `BLSH*` class at all** — the prefix belongs to Darwin
+26/27. What 16.5 has is `BLSBacklight`, `BLSBacklightDisplayModeFlipbook`, `BLSBacklightSceneEnvironment` and the
+selectors `transitionToDisplayMode:withDuration:error:` and `transitionToDisplayMode:withDuration:` — **different
+signatures from the ones the reference hooks** (`…:didChangeAlwaysOnBrightnessCurve:` is Darwin 27's).
+
+**So 15.424's conclusion is withdrawn as it applies to this port:** SpringBoard on iOS 16.5 **cannot** be waiting
+in `BLSHOSDisplayInterface`, because that class does not exist in its userland. The reference's fix solved a
+Darwin 26/27 problem and this port runs **16.7.16 / 20H392** userland on a 8796 kernel.
+
+**The library and its wiring stay** — it costs one constructor that prints one line and leaves everything alone
+when the class is missing — **but it is not the fix and the record must not say it is.**
+
+**What this leaves:** the `os_unfair_lock` spin (15.417/15.419) is real, measured, and **not** the Darwin 27
+backlight path. **The next question is which iOS 16.5 code path waits the same way** — and the answer is in the
+16.5 tree, not the reference's 24B119 one. **The next search must name a 16.5 symptom, not a 27 one:** the
+`SBBacklightIdleTimer`/`CoreBrightness` display-mode wait on 16.x, or what `SpringBoard` does synchronously
+before its first run-loop turn on that build.
+
+**The honest note, again: the reference is a different Darwin and its fixes transfer only after checking that the
+classes and selectors exist. Two of its findings have now been tested here and neither applied** — the libEDR
+trim (15.423) and this one.
