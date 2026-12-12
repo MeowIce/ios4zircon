@@ -5063,3 +5063,52 @@ Every change from this session, verified present in the boot image that is ready
 The phone has not answered either since run 117's panic.
 
 **The one action that unblocks everything is a physical power hold (~15 s).** No USB command can do it.
+
+### 15.201 `aks_restore` never set the bag as the system's: `kAKSGetSystem` would still say NotFound
+
+The deepest defect in the keybag chain, found by reading the program against the kernel's selector list
+instead of trusting that "it makes the bag" was enough.
+
+`src/aks_restore.c` called, in this order:
+
+```
+0x02 createBag  -> handle
+0x03 saveBag    -> the bytes
+0x04 dealloc    -> (releases the handle)
+        ...then writes systembag.kb
+```
+
+and **never `0x05 kAKSSetSystem`**. The kernel's comment at `:639-643` says exactly what that selector is
+for:
+
+> The system bag is a bag of its own: keybagd loads systembag.kb, sets it, and unloads the handle it
+> loaded it by at once (0x06, 0x05, 0x04 [1]) -- the system's must outlive that.
+
+So without `0x05` the file gets written correctly and the kernel's `gAKSSystem` stays `-1`. On the boot
+where `aks_restore` runs that is masked (keybagd reads the file anyway), but `kAKSGetSystem` keeps
+answering `kIOReturnNotFound`, which is the very answer that makes keybagd look for the file — a loop that
+looks like progress and is not.
+
+Fixed: `0x05` is now called with the handle after `0x03` succeeds, and its failure is printed
+(`the bag is not set as the system's: 0x...`). Verified in the shipped binary:
+
+```
+root.apfs bin/aks_restore -> 68816 bytes, keystore.device present, "set as the system" present
+```
+
+### 15.202 The keybag link, complete: five absences and one order bug
+
+What the link actually needed, each item verified rather than assumed:
+
+| # | item | was | now |
+|---|---|---|---|
+| 1 | `obj/aks_restore` built | absent | 68,816 bytes |
+| 2 | signed with `com.apple.keystore.device` | **unsigned** | `ldid -e` shows the key |
+| 3 | shipped in `root.apfs` | absent | present, verified |
+| 4 | run by `init` before handover | nothing ran it | forks and waits, status printed |
+| 5 | `aks_keys=1` in boot args | absent | in the loader, verified |
+| 6 | **calls `0x05` (set as system)** | **missing** | added, verified in the binary |
+| 7 | `/private/var/keybags/` exists | not in `var.skel` | in the skeleton |
+
+Any one of the seven missing produces the identical symptom — keybagd fails and the persona chain stops —
+which is why this read as a single mystery through several sessions of guessing at dyld and properties.
