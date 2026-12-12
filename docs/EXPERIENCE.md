@@ -12308,3 +12308,42 @@ SpringBoard's main thread before the run loop** — and the search result's own 
 `IOFBServer` side, not the EDR side.
 
 **Recorded with the reference's own numbers:** 2 frames in 290 s without the fix, 3100 frames with it.
+
+### 15.423 The libEDR trim did nothing; the lock is not that chain
+
+Applied 15.422's fix (17 backboardd services kept, `com.apple.libEDR.Notification` dropped, verified in the build
+output), flashed, ran.
+
+**Checked the trim took effect:** `grep -ic libEDR` over run 175's console is **0**.
+
+**And SpringBoard still spins:**
+
+```
+cpu 30+9425   x19 1e1d47a50
+```
+
+**Same 30 s of user CPU, same shape, a different heap address.** So the synchronous libEDR send is **not** what
+SpringBoard waits on — **which 15.422's own caveat predicted**, because this port publishes no `backlight-control`
+service and `CADeviceHasBacklight` should therefore be false.
+
+**The trim stays** — it costs nothing, removes a service with no server, and is what the reference does — **but it
+is not the fix, and the record says so rather than leaving a change that looks like one.**
+
+**What is now excluded, by measurement rather than argument:**
+
+| candidate | how it was excluded |
+|---|---|
+| this port's injected library | removed it; spin persisted (15.420) |
+| the exec path / `posix_spawn` | `PARSE 60/60`, three runs (15.390) |
+| Mach IPC failure | `MSG2: 659` (15.392) |
+| UFS and the loader | `request 1216 == answered 1216` (15.386) |
+| a deadlock with another thread | SpringBoard has **one** thread (15.408) |
+| a missing Mach service (libEDR) | trim applied, spin persisted (this section) |
+
+**What is left, and the search result named it before I measured it:** the lock is in SpringBoard's heap and the
+thread waits for itself, so the spin is **inside a single-threaded wait that never gets its condition**. **The next
+query the record owes itself is the one 15.422 wrote down: the `IOFBServer` side** — QuartzCore's display server
+in `backboardd`, and what SpringBoard sends it synchronously at start-up.
+
+**And the honest state of the objective: unchanged.** The panel still shows the loader's message. **Five excludes,
+one unmeasured dependency.**
