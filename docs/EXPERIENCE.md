@@ -4391,3 +4391,48 @@ survives and opens the display"), which they passed with
 
 none of which this port has. The next measurement to make is theirs: **catch why backboardd stops**, with a
 heap-text dump or a `/dev/null` tee, rather than guessing further.
+
+### 15.169 backboardd execs repeatedly, SpringBoard exits cleanly, and the ring hides the rest
+
+What run 107 does show, counted rather than paraphrased:
+
+```
+ADD0:backboardd          9 times      (the kernel put the variable in, every exec)
+opens 0 calls 0          27 times     (nobody opens the display)
+opens 0 calls 1           1 time
+SpringBoard [4]  service has crashed 1 times
+SpringBoard [24] service has crashed 2 times
+SpringBoard [24] exited with exit ...   (a code, not a signal)
+```
+
+Three facts and one inference:
+
+1. **backboardd execs many times** — 9 injections in one boot versus 4 in run 106 and 6 in run 105. With the
+   launchd panic gone, it is free to restart, and it does.
+2. **SpringBoard crashes and then exits with a code, not by a signal.** A clean nonzero exit from
+   SpringBoard is what it does when its window-server connection never arrives — it does not segfault.
+3. **Nobody opens the display.** `opens` is 0 in every sample; the single `calls 1` is one method call that
+   is not an open.
+
+The inference, stated as one: backboardd restarts because it cannot get what it needs to start, and
+SpringBoard then gives up. This port cannot yet say *what* backboardd fails at, because the pstore ring
+(30 KB of usable text) has already wrapped past the spawn line by the time it is read — the same reason
+the menu of crashes in run 105 was found by luck rather than by design.
+
+### 15.170 The measurement to build next
+
+ios-sweet solved this same problem with three tools this port does not have; the first of them is the one
+that matters here:
+
+- **0051/0053 heap text on crash**: on SIGABRT/SIGTRAP of a named process, print runs of heap text as
+  `STR ...` so the `NSException` reason is readable. This port has no such thing, and CF's reason line
+  does not reach the console on its own.
+- **0048 `/dev/null` tee**: writes to `/dev/null` by a named process are printed, which is how a daemon's
+  own diagnostics become visible at all. This port prints only what the kernel chooses to print.
+- **0047 a persistent console log** in the last blocks of the userdata partition, so a boot's output is not
+  bounded by a 30 KB pstore ring. This port reads `console-ramoops-0`, which is smaller than the boot it
+  describes.
+
+**Without one of these, every further change is a guess at what backboardd is unhappy about.** The
+cheapest of the three to build here is the `/dev/null` tee: it is a VOP_WRITE hook and a boot-arg, and it
+makes a daemon's `NSLog`/`fprintf(stderr)` visible.
