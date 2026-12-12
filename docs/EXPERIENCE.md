@@ -5255,3 +5255,48 @@ kernel being idle, not by a timer.
 That matters for the next session: a run that "ends" at 36 s is not a crash to diagnose — it is the system
 saying it has nothing left to do. What it is blocked on is exactly what `REDWOOD ABORT`, `fb_client_tries`
 and the persona/keybag work are there to expose.
+
+### 15.208 The abort reason now also goes to `kern.redwood.host_keep`, which does not wrap
+
+`printf` alone was a mistake, because the console ring is the channel that has been losing this port's
+evidence all session: 30-265 KB, mangled by the UART, and the middle dropped
+(`[... 1049612 bytes of the XNU log left out here ...]`).
+
+`kern.redwood.host_keep` (`bsd/dev/redwood_mali.c:134`) is the right channel and was already built:
+
+- **65,535 bytes** (`HOST_KEEP_SIZE 0xff00`), kept whole, never rotated;
+- written by the kernel through `redwood_host_keep_add` and by user space through the sysctl
+  (`CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_ANYBODY`);
+- copied into the ramoops **pmsg** zone by `mtkloader`'s `save_host_keep()` on every return, so it reaches
+  Android as `/sys/fs/pstore/pmsg-ramoops-0`.
+
+Its symbols all exist in this kernel (`_redwood_host_keep`, `_redwood_host_keep_len`,
+`_redwood_host_keep_dropped`, `_redwood_host_keep_add` — checked with `llvm-nm`), so the loader's lookup
+will find them.
+
+`REDWOOD ABORT` now writes to **both**: the console ring for a live look, and `host_keep` for the copy that
+survives. Verified: the string appears **twice** in the kernel and `_redwood_host_keep_add` is linked.
+
+**Why the pmsg was only 94 bytes in the runs so far:** nothing in this port had ever written to
+`host_keep`. It is not broken — it was empty. From the next boot it carries every abort reason, which is
+the one kind of line this port has repeatedly lost.
+
+### 15.209 Why jobs exit could not be read from the logs, and what to do about it
+
+Run 113 shows exactly two job-state lines that survived the UART:
+
+```
+> service state: running
+01/cgm.reduood.varstore [14]) <Notice>: service serv[14]) <Notice>: service state: exited
+```
+
+That is not because only two jobs changed state — it is because **launchd's own messages are the ones the
+UART mangles worst** (they are long, contain paths, and are emitted while the console is busy). The
+conclusion in 15.206 ("only 1 service reaches running") was drawn from two surviving lines out of many,
+and should be treated as **unproven** for the same reason.
+
+What would settle it: the same `host_keep` route for launchd's per-job lines. That needs a user-space
+writer (launchd is Apple's), so the practical version is a program of this port's that queries launchd over
+XPC (`launchctl list`-like) at a known time and writes the answer to `kern.redwood.host_keep`. That is the
+next instrument to build when the phone is back, and it answers "which jobs are alive" without trusting
+the console at all.
