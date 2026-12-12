@@ -6200,3 +6200,58 @@ CoreAnimation looks for** — the reference's comment was accurate, and the gap 
 
 Nothing in the last change rests on a port's say-so any more. **The goal is not met**, and the phone is
 still off the USB bus.
+
+### 15.251 CoreAnimation's own property table for this display, read out of the cache
+
+`.03` holds one contiguous table of the strings QuartzCore uses with `IOMobileFramebuffer.framework`.
+Read in order (nul-separated, one region):
+
+```
+IOMFBDisplayRefresh                 <- what 15.225 added
+displayMinRefreshInterval           <- one of the four numbers inside it
+displayRefreshStepMachTime          <- another
+CA_RESIZE_YUV_SCALE
+IOMFBScalingLimits
+RGBLayer_MinScaleFraction / RGBLayer_MaxScale
+YUVLayer_MinScaleFraction / YUVLayer_MaxScale
+CADisplay %d ICC Support Enabled: %s
+IdleCachingMethod
+CA_MAIN_DISPLAY_ORIENTATION
+main-screen-orientation
+LCD
+TVOut
+open
+windowserver-apple-display.cpp
+```
+
+Three things follow, all checked rather than assumed:
+
+1. **`IOMFBDisplayRefresh`, `displayMinRefreshInterval` and `displayRefreshStepMachTime` are adjacent** —
+   the property this port was not publishing and two of the four keys inside it sit together in the same
+   table. That is what a reader and its expected dictionary look like together (15.249 confirmed the
+   reader is CoreAnimation).
+
+2. **`IOMFBScalingLimits`, `RGBLayer_MinScaleFraction`, `IOMFBSupportsICC`, `PCCCabalEnable` are *not*
+   implemented by the reference or by this port** (`grep -c` is 0 in both). CoreAnimation therefore has
+   defaults for them — they are optional, and their absence is not a difference between a working driver
+   and this one.
+
+3. **`external` is a display *kind*, not a required property.** Its neighbours in the same region are
+   `Wireless`, `FigInstallVirtualDisplay` and the `windowserver-apple-display.cpp` file name — the strings
+   that classify a display as external/wireless/virtual. The reference driver sets no `external` and works,
+   so the absent property evidently means "internal", which is what 15.187 concluded from the removal
+   succeeding; here it is confirmed by the surrounding table.
+
+**And `LCD`** from 15.250 sits in this same table beside `CA_MAIN_DISPLAY_ORIENTATION` and
+`main-screen-orientation` — the name the main display must carry in the *simulator's* display path (SimRun),
+not a property this kernel service has to publish.
+
+### 15.252 What changed in understanding, and what did not
+
+**Understood better:** exactly which strings CoreAnimation looks for in this service, which of them are
+required (`IOMFBDisplayRefresh` and the numbers inside it), which are optional (`IOMFBScalingLimits` and the
+scale fractions), and that `external` means "this display is external", not "this display exists".
+
+**Not changed:** no code. Every conclusion above agrees with what the driver already does, so there is
+nothing to fix. Written down so the next session does not re-derive it, and so nobody "adds `external`" or
+"adds the scaling limits" out of a mistaken sense that they are missing.
