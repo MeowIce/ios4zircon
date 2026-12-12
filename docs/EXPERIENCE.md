@@ -4544,3 +4544,31 @@ splits it oddly: the main file is a 384 KB stub (0 images), the subcaches report
 the older format used. That was not finished, and the scratch copy was removed to keep the disk clean.
 
 **This is the first time this port has had SpringBoard's abort location at all.**
+
+### 15.176 What is solid at the end of this turn
+
+| claim | evidence |
+|---|---|
+| launchd no longer panics on backboardd | `non-platform binary` count **0** in runs 106, 107, 108 (was 2 in 105) |
+| backboardd execs and launchd reports it running | `check_np [7(...)]`, `(user/501/com.apple.backboardd [7]) service state: running` |
+| the display service is correct | `fbprobe` (run 106): `FBP:open:0`, `FBP:size:0:1125:2436`, `opens 1 calls 1` |
+| backboardd never touches the display | **0** selector lines in run 108, `opens 0` in all samples |
+| SpringBoard aborts in the shared cache | `userabort: SpringBoard[4] aborts, ... called from: 0x1800e5c068 0x1008d30f8 0x1d1b032f4 ...` |
+| the two tools exist and work | `user_abort_trace()` and `applog=1`/`applog_name=`, both in this kernel |
+
+**The blocker is now precisely located:** backboardd runs, the display service would answer, and
+backboardd never asks. It is not a dyld problem, not an injection problem, and not a device-tree problem
+— all three were measured this turn or the previous one.
+
+**What is not finished:** naming the abort frames. The iOS 16.7 cache splits its image table in a way the
+older header offsets do not describe (`imagesOffset`/`imagesCount` are 0 in the stub and in every subcache;
+the 592 MB `.symbols` cache decompresses correctly but its header reports a 1-entry mapping and no usable
+image table at the documented offsets). A proper tool (`blacktop/ipsw`'s `ipsw dyld a2s`) is what this needs;
+PyPI's `ipsw` is an unrelated package and was removed again.
+
+### 15.177 The next measurement, in one line
+
+**Run `applog=1 applog_name=backboardd` with SpringBoard's job disabled**, and see whether backboardd then
+opens the display. If it does, the two are competing for the window-server role and SpringBoard's abort is
+the cause; if it still does not, backboardd is waiting for something before display discovery, and its
+own stderr — now on the console — will say what.
