@@ -6335,3 +6335,29 @@ Every layer has now been checked against something authoritative:
 
 **The goal is not met.** The phone is off the USB bus, so the one remaining measurement — where a running
 backboardd stops — cannot be taken. Writing more code would mean inventing a defect.
+
+### 15.257 backboardd really does link IOMobileFramebuffer.framework
+
+Checked instead of assumed — the whole "backboardd opens the display" chain rests on it:
+
+```
+$ llvm-objdump --macho --private-headers ios167/rootfs/usr/libexec/backboardd |
+    grep "name /" | grep IOMobileFramebuffer
+  name /System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer
+```
+
+and the framework resolves in the cache (`grep -ac` gives 1 in `.01`, 3 in `.03`, 2 in `.05`), so dyld can
+load it in backboardd.
+
+**What that establishes:** the path this port has been measuring is the path backboardd actually takes. Its
+`LC_LOAD_DYLIB` names the framework, the framework calls `IOMobileFramebufferCreateDisplayList`, that
+enumerates `/arm-io` children with `device_type "display-subsystem"`, and this kernel publishes exactly one
+such node (`disp0`) and one matching `IOService`. Every link is present.
+
+**What it does not establish:** why a running backboardd never reaches `IOServiceOpen`. The framework is
+linked and loadable, so the remaining candidates are inside backboardd's startup (which `ustack of <pid>`
+will show) or in the framework's own early path — and the second cannot be read out of the cache without
+symbolication this port does not have.
+
+**The goal is not met; the phone is off the USB bus.** This section exists so the next session knows the
+linkage was verified and does not re-check it.
