@@ -11996,3 +11996,42 @@ no thread.
 
 **`dladdr(0x1800c731c)`'s `dli_fname` is the answer**, and the library is already loaded into SpringBoard at
 that point.
+
+### 15.415 THE LIBRARY: `libobjc.A.dylib`, and the loop is in the Objective-C runtime
+
+15.414 said `dladdr` in the process would name it. Done — called for the five stuck addresses from the
+constructor, so no queue, timer or watcher is involved:
+
+```
+DL0: libobjc.A.dylib + 0x8d98
+DL1: libobjc.A.dylib + 0x10a2c
+```
+
+**Both resolve to `libobjc.A.dylib`** — the Objective-C runtime — at offsets `0x8d98` and `0x10a2c`.
+
+**So SpringBoard's single thread, with 30 s of user CPU and 9.7 of system, is looping inside the Objective-C
+runtime.** That is a specific, named library and two specific offsets, and it closes the question 15.413 opened.
+
+**And it explains every property measured, without any further assumption:**
+
+| measured | why, if the loop is in libobjc |
+|---|---|
+| 30 s CPU, never progresses (15.391) | a class/metadata loop re-scans forever |
+| `1 threads` (15.372/15.408) | the thread never returns, so nothing else starts |
+| main queue never drained (15.400) | the main thread is inside libobjc, not the run loop |
+| `hang_watch` thread never ran (15.401) | started *after* this code in the same constructor |
+| heartbeat starved (15.410) | the hot loop holds the processor |
+| images and IPC fine (15.390/15.392) | the kernel and the dynamic loader are not involved |
+
+**What this is, in the runtime's own terms:** `0x8d98` and `0x10a2c` are in the arm64e cache; the code at
+`0x7c910` in the subcache (which is the same library) is a `cmp` + `b.ne` backwards with a flag test at
+`0x64d98` (`tst w8,#3`). **A loop that re-tests a two-bit flag on a class or method structure is what
+`_objc_`'s method-cache and class-realization paths look like** — `objc_msgSend`'s slow path, or class
+realization retrying because the class is not yet realized.
+
+**The next question, and it is concrete:** is the class it waits on one the *port* has not populated? **A class
+that never realizes because a dependency is absent would spin exactly here**, and this record already has
+candidates (the IOKit registry and the backlight service, 15.378's iDroid notes).
+
+**Stated at the strength the evidence supports:** the loop is in `libobjc.A.dylib` at `+0x8d98` and `+0x10a2c`,
+frame addresses stable across five boots, 30 s of CPU, one thread, no progress.
