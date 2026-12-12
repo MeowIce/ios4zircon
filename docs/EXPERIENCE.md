@@ -9778,3 +9778,35 @@ initialiser (0) and the loader's `beat != last_beat` test never passes. **But th
 
 **What is certain and new: a stale data-cache line was making the loader give up early, the fix is one
 line, and it bought 27 more seconds of userland.**
+
+### 15.357 `psgrep -stack` prints its slide line and stops, so `ustack` is unreliable
+
+Run 131 ran 47 s, so the watcher's 12 s fork fired (`psgrep` appears three times in the console), and its
+output is:
+
+```
+psgrep: the shared cache's slide 0
+(and nothing else)
+```
+
+**No per-process lines, no `psgrep: %u of %u processes` summary.** So it stops between printing the slide and
+finishing `all_processes()` / the loop.
+
+**And that is why run 123's `ustacks: no process called backboardd` was valuable**: that line comes from the
+**kernel** (`redwood_keep`, `redwood_ustack.c:38`), which runs only if `proc_find(pid)` succeeds — so in run
+123 `psgrep` did reach the sysctl for a pid, and the kernel answered. Here it does not get that far.
+
+**So the instrument has two failure modes and neither is the kernel's:** either `psgrep` dies before the
+loop (`all_processes`' `sysctl(KERN_PROC_ALL)` or its `malloc`), or it reaches the loop and finds no match.
+The two are distinguished by whether the summary line prints, and here it does not.
+
+**Checked and not the cause:** the loop is bounds-safe (index over `count`, `proc_pidpath` into a local, a
+`break` after a match); `kern.redwood.ustack` is `CTLFLAG_WR` without `ANYBODY`, and `psgrep` runs as root
+from `init`'s fork, so permission is not it.
+
+**Next step, small:** have the watcher's fork `_exit()` with a distinct code per stage, or simply call the
+`kern.redwood.ustack` sysctl for the pids it knows rather than walking `KERN_PROC_ALL`. The second is
+cheaper and uses the sysctl that demonstrably works (run 123).
+
+**Not changed tonight.** The session's real win stands on its own: **the cache fix took the run from 20 s to
+47 s**, four jobs reach `running`, and persona failures fell from 34 to 4.
