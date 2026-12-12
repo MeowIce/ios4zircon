@@ -4729,3 +4729,59 @@ node and what `publishDisplayNode()` already adds beside `disp0`.
 
 **The device was left on the panic screen and did not answer adb or fastboot afterwards** (run 117's panic,
 then a flash and reboot that never came back). It needs a power cycle.
+
+### 15.187 The working reference sets NONE of the properties this port added
+
+Diffed this port's `MiniIOMobileFramebuffer.cpp` against the one that actually reaches a Home Screen
+(`oosexgang/hackios-xnu-kernel`, `xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp`). Its
+registration ends with exactly this:
+
+```c
+	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+	setProperty("HakiosWaitsForGPU", kOSBooleanTrue);
+	publishModes();
+	setName("disp0");
+	registerService();
+	return true;
+```
+
+**No `external`. No `canvas-width`. No `canvas-height`.** And its `publishDisplayNode()` — identical to
+this port's original — sets only `device_type`, `compatible` and `name` on a fresh `IORegistryEntry`:
+
+```c
+		data = OSData::withBytes("display-subsystem", sizeof("display-subsystem"));
+		props->setObject("device_type", data);
+		... "redwood,framebuffer" -> compatible
+		... "disp0" -> name
+		if (node->init(props)) { node->setName("disp0"); node->attachToParent(armio, gIODTPlane); }
+```
+
+So every property added here in 15.158-15.162 — `external=false`, `canvas-width`, `canvas-height`, and the
+idempotence guard that skipped the publish when the loader already had a node — is **not** in the driver that
+works. Worse, the guard was actively harmful: the manifest that boots has **one** `display-subsystem` node,
+published from the kernel, and this port had both a loader node and a skipped publish.
+
+Removed, in three steps, each verified by building:
+
+1. the idempotence guard (publish unconditionally again, as the reference does);
+2. the `canvas-width`/`canvas-height` on the node;
+3. the `external=false` and canvas properties on the service;
+4. and the loader's duplicate `disp0` node — the kernel publishes it, so there must not be two.
+
+The kernel now builds with **0** occurrences of `disp0 already` and **0** of `"external"`, matching the
+reference exactly.
+
+### 15.188 What this means for the theory so far
+
+`fbprobe` proved the service matches and opens with type 0 — but it did so **while the port carried all the
+extra properties**. The reference proves they are unnecessary. So the remaining difference between this
+port and a working one is **not** in the framebuffer's properties at all; the most likely candidates are now:
+
+- the **`external`-free** manifest means the framework counts 1 display and waits for 1 service — which was
+  also true before. So the display list was probably fine all along.
+- what is left is backboardd's own start: `[CAWindowServer serverWithOptions:]` ->
+  `setRendererFlags:3` -> `[CADisplay mainDisplay]` (SimRun, 15.185), and the `signal 6` abort.
+
+**The next measurement is the one instrumented but not yet run**: `kern.fb_client_tries` (compiled in,
+never booted) distinguishes "backboardd never asked" from "asked and was refused", and the `TRY:<proc>:<type>`
+tag names the caller. That is the first thing to read when the phone is back.
