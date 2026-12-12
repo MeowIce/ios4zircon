@@ -4096,3 +4096,68 @@ exactly: XNU boots, the kernel's watchdog (`-DXNU_WDT_SECONDS=90 -DXNU_WATCH_SEC
 phone to Android after the run, and nothing is drawn in between because `opens 0` — the display is never
 opened. The flash is the panel being kicked once by the loader; the freeze follows because
 `presenterMain` has no frames.
+
+### 15.154 The persona warning is a red herring, and `nm` lied
+
+Chasing `Unable to find persona with type 6: 3 - No such process` (15 persona warnings per boot) looked
+like the blocker. It is not, and two measurements settled it:
+
+- **`nm` was the wrong tool.** `nm` on the kernel reported **0** persona symbols, which made this look like
+  a `CONFIG_PERSONAS` problem. `llvm-nm` on the same file reports **70**, including
+  `_persona_find_by_type`. The `#define CONFIG_PERSONAS 1` in `bsd/sys/persona.h` works, and always did.
+  (A host `nm` that cannot read a Mach-O prints nothing rather than failing loudly — check with
+  `llvm-nm` from the theos toolchain.)
+
+- **Type 6 is `PERSONA_SYSTEM_PROXY`**, and launchd logs the failure and carries on. SpringBoard starts
+  either way: run 96 has `PROBE1:SpringBoard`, `PROBE3yes:SpringBoard` and 30 SpringBoard log lines with
+  all 15 warnings present.
+
+So the persona warning has never been the reason the display is dark.
+
+### 15.155 `launchd.plist` is deliberately absent, and its error is expected
+
+The log's `Unable to open /System/Library/xpc/launchd.plist [2: No such file or directory]` is also
+expected. `userland/build.sh:509` explains it:
+
+> `# xpc without launchd.plist (launchd would read that list of all of iOS's jobs instead of LaunchDaemons)`
+
+The bind at `src/init.c:198` replaces `/System/Library/xpc` with the boot image's `xpc/`, which holds only
+`extensions.plist`. Adding Apple's `launchd.plist` back would make launchd read **all** of iOS's jobs
+rather than this port's list in `LaunchDaemons/`. It was copied in during this session and then removed
+again for that reason.
+
+### 15.156 `/redwood` is not in `system.apfs`: the library is there via a bind
+
+A mistaken check (looking for `redwood/lib/libredwood.dylib` inside `system.apfs`) showed MISSING. That is
+correct and intentional: `/redwood` is the **RAM-disk image**, bound into place by `src/init.c:294`
+(`bind_dir("/private/preboot/redwood", "/redwood")`). All four libraries are in `root.apfs`:
+
+```
+lib/libredwood-probe.dylib     66192
+lib/libredwood.dylib          118736
+lib/libredwood-sb.dylib       108608
+lib/libredwood-gl.dylib       541864
+```
+
+and `libOSMesa.8.dylib` (11,428,852, byte-identical to the build, `md5 5fcbe01171b9`) with `bin/dlopen_test`.
+
+### 15.157 `dlopen_test` is built again, for the next boot
+
+It was in `src/` but not in the build. Added to `build.sh` (build + `cp` to `root/bin/`), so the next boot
+can answer the one open question from the inside:
+
+```
+/redwood/bin/dlopen_test /redwood/lib/libredwood.dylib /redwood/lib/libredwood-gl.dylib
+```
+
+It prints `DYLD_INSERT_LIBRARIES` as the process sees it, `realpath`, `stat`, and `dlopen`'s result.
+
+### 15.158 Where the display stands after this turn
+
+`LC_LOAD_DYLIB /redwood/lib/libredwood.dylib` is **in the image on the device** (`ncmds` 64,
+`sizeofcmds` 7808) and the image fits the relocated slot exactly (5,056,630,784 = container 1's offset).
+The boot still reports `opens 0 calls 0`, and dyld logs no line for backboardd's pid while it logs them
+for pids 1 and 11–23 — so **backboardd stops before dyld's main path**, not inside it.
+
+The owner saw a **white flash** this time, which is new. It is not yet known whether that is the panel
+being cleared by the loader, the driver's own start, or something else; nothing in the log claims a fill.
