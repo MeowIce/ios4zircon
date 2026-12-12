@@ -6291,3 +6291,47 @@ What is left is one measurement and it needs the phone:
 Writing more code now would mean inventing a defect to fix, which is worse than waiting.
 
 **The goal is not met. The phone is off the USB bus.**
+
+### 15.255 The property table belongs to QuartzCore.framework, confirmed by image ownership
+
+15.251 read a table of strings out of `.03` and reasoned about it. Checked which binary they belong to by
+walking back to the nearest Mach-O header (`.work/owner.py`):
+
+```
+IOMFBDisplayRefresh          header 0x14f8000, offset 0x2f6d25
+displayMinRefreshInterval    header 0x14f8000, offset 0x2f6d39
+displayRefreshStepMachTime   header 0x14f8000, offset 0x2f6d53
+IOMFBScalingLimits           header 0x14f8000, offset 0x2f6d82
+
+image for all four: /System/Library/Frameworks/QuartzCore.framework/QuartzCore
+```
+
+**All four strings live in QuartzCore's own binary, 93 bytes apart, in one table.** So:
+
+- `IOMFBDisplayRefresh` — the property 15.225 added — is a name **QuartzCore** looks up. Not
+  IOMobileFramebuffer.framework, not CoreAnimation as a separate thing: QuartzCore, the framework the
+  window server itself links.
+- `displayMinRefreshInterval` and `displayRefreshStepMachTime`, two of the four keys this port now publishes
+  inside that dictionary, are in the same table.
+- `IOMFBScalingLimits` is there too and **neither the reference nor this port implements it**, which is the
+  evidence that a name in this table does not have to be published — the reader has a default.
+
+**So the strings this port publishes are byte-identical to the ones QuartzCore searches for**, and the one
+property that was missing is real, required, and now published.
+
+### 15.256 Nothing is left that can be checked without the phone
+
+Every layer has now been checked against something authoritative:
+
+| layer | authority used |
+|---|---|
+| the framebuffer's property set | a driver that reaches a Home Screen (five comparisons) |
+| `IOMFBDisplayRefresh` | **QuartzCore's own binary** (15.255) |
+| `publishRefresh`'s internals | `OSDictionary`'s growth code and the arithmetic (15.246, 15.253) |
+| the injected library | the sysctl write path plus `diag0`'s absence (15.237, 15.239) |
+| the display service | `fbprobe` on the device (15.219) |
+| the keybag chain | the binaries on both sides (15.197) |
+| whether a run panics | counted across runs 110-117 |
+
+**The goal is not met.** The phone is off the USB bus, so the one remaining measurement — where a running
+backboardd stops — cannot be taken. Writing more code would mean inventing a defect.
