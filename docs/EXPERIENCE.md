@@ -8977,3 +8977,47 @@ LaunchDaemon. The window server, and therefore the Lockscreen, cannot start with
    cruder: it proves whether a working backboardd produces a frame, without fixing the app model at all.
 
 **1 is the correct fix; 2 is the fast experiment.** Neither has been done yet.
+
+### 15.334 15.333 withdrawn: the Sandbox hook returns 0 for everything and is never called
+
+Two checks, both against the source and the log, and both refute 15.333.
+
+**The policy is not a stub that refuses.** `kern_minimac.c:231`:
+
+```c
+minisandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
+{
+	...
+	if (call == SANDBOX_SYSCALL_CONTAINER_PATH) {
+		return minisandbox_container_path(arg);
+	}
+	return 0;
+}
+```
+
+**Every request other than the container path returns 0 — success.** So a job asking this kernel to apply a
+sandbox profile is told yes.
+
+**And it is never even asked.** The hook logs the first sighting of each request type:
+
+```c
+		printf("minisandbox: request %d (first seen from %s[%d]): %s\n", ...);
+```
+
+**`grep -c minisandbox` is 0 in run 123 and 0 in run 125.** Not one request. So `xpcproxy` does not reach
+the point of asking about a sandbox at all — the `Unable to unpack sandbox profile` string in its binary is
+about a message it would parse later, not about a kernel call that failed.
+
+**Therefore 15.333's conclusion — that the missing Sandbox policy is why xpcproxy dies — is wrong**, and
+the "unsandboxed everything" trade it proposed is unnecessary and would have been a real security change
+made for a false reason.
+
+**What is left, and it is narrow:** `xpcproxy` is spawned, `SOURCE_ATTACH` succeeds, and the process is gone
+before `exec`. It does not reach the kernel's sandbox call, does not reach `execve`, and produces no log line
+of its own. **The next measurement must come from xpcproxy itself, not from inference about it** — the only
+places left are its exit status (which needs a parent that reports it) or `dtrace`-style tracing that this
+port does not have.
+
+**What this port needs before anything else: a way to see a process's exit status.** Nine instruments and
+none of them can answer "why did this process stop", because every one of them observes the kernel side of
+calls the process never made.
