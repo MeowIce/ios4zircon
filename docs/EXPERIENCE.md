@@ -10293,3 +10293,53 @@ are one line each to instrument.
 **Also corrected here:** 15.368 said the whole stalled set was "inside the segment load". That was true of pid
 17 only. **The pids that matter — the xpcproxy family — stall earlier, before any read.** Recorded rather than
 left standing, because it changes which function is next.
+
+### 15.370 Counts cannot isolate this; the stack can. What run 143 established
+
+Added markers to the four calls at the top of `mach0_imgact` (`namei`, `vnode_size`,
+`vnode_authorize`, `VNOP_OPEN`). Run 143's totals, read with mangling-tolerant patterns:
+
+| marker | count |
+|---|---|
+| `M0:` (any) | 70 |
+| `namei` | 17 |
+| `authori…` | 14 |
+| `open ok` | 18 |
+| `HDR:` | 64 |
+| `ACT2:` | 52 |
+| `SPAWN: activate` | 23 |
+| `SPAWN: activated` | 10 |
+
+**Two facts, and only one of them is useful:**
+
+1. **`open ok` (18) exceeds `authori…` (14),** which is impossible in one pass. **`mach0_imgact` is re-entered** —
+   the interpreter path (`error == -3`, `goto again`) runs it a second time for the same spawn. So **a raw count
+   of markers cannot say where a process stopped, because the same process passes the same marker twice.**
+
+2. **Counting markers per pid cannot work either** — pmsg mangles the lines (`pid 1` for many processes,
+   `acdiwated`, `0id`), and the interleaving is real.
+
+**So the instrument that answers this is the one that worked at the start: the stack.** Run 143 has:
+
+```
+ustack t0 state 0x9 sc 244  frames 1c2615538 1c2615f54 18dc57f38 100b09b9c 100b09324 1a4624344
+ustack t0 state 0x9 sc 0    frames 1a46608b0 1a4660884 1a4616e8c 1a461f22c 1a463a354 1a4664d80 ...
+```
+
+**Two distinct stalled shapes:**
+
+- **`sc 244`** — inside `posix_spawn`, frames in subcache `.19` (system) and `.11` at `1a4624344`;
+- **`sc 0`** — **a thread blocked with no syscall in flight**, frames `1a46608b0 …` in subcache `.11`, which is
+  **our own image**. That is `backboardd` itself, waiting on something that is not a syscall.
+
+**And that second one matters more than it looks:** a thread in `TH_WAIT|TH_UNINT` with `sc 0` is waiting on a
+kernel object — a lock, a semaphore, an `msleep` — not on a system call it made. **That is not the image
+activation at all.**
+
+**Where this leaves the search, stated plainly:** the markers proved the *activation path completes for the
+spawns that progress* (15.368: `loop exit`, `bad`, `activated`, `switch` all present for 10 of 23). They also
+proved **counting cannot name the stall**, because of re-entry and mangling. **The remaining evidence that can
+name it is `sc 0` — backboardd waiting on a kernel object — and that is a different lead from the one this
+section has been chasing.**
+
+**Recorded so the next run does not repeat six runs of counters that cannot answer the question.**
