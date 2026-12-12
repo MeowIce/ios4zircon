@@ -11373,3 +11373,30 @@ lines go through `kern.redwood.say` and reach the console like the kernel's own 
 
 **Not done.** Recorded so the next run sets `say_kept` first and then reads the arms — which is the measurement
 15.394 was trying to take.
+
+### 15.396 With `say_kept` on, the channel works and the arms are still zero
+
+15.395 set `say_kept = 1` for SpringBoard under `touch_lat=1`, so `say()` goes through `kern.redwood.say`.
+**That sysctl exists** (`bsd/dev/redwood_mali.c:69`, "a line from a program, into the kernel's log") — checked,
+not assumed.
+
+**Run 161: `tlw` 0, `tlc` 0, `tl: a` 0.** And the channel is demonstrably alive in the same run: the console has
+**490 `!`-prefixed lines** (the marker `say()` puts on a kept line), so kept lines do reach it.
+
+**So the lines reach the console, and `main_loop_turn` is never called.**
+
+**That is now a measurement rather than an inference**, and it says one of two things:
+
+1. `CFRunLoopAddObserver(CFRunLoopGetMain(), …)` on a run loop that is **not** the one SpringBoard actually
+   spins on — the main run loop from a constructor's thread can be a different object than the one `UIApplication`
+   later runs; or
+2. the observer is installed on the right loop and **the loop never reaches those activities**, i.e. SpringBoard
+   is inside a source callback and never returns to the loop.
+
+**(1) is testable without SpringBoard at all:** log the `CFRunLoopRef` returned by `CFRunLoopGetMain()` and
+compare it with the one `CFRunLoopRun` is called on later. If they differ, every observer this library installs
+is on a loop nobody runs — **and that would also explain why the wallpaper, poster and lock-screen hooks in this
+file have never reported either.**
+
+**Recorded as the state of the measurement:** the channel is proven good, the arms are proven silent, and the
+two remaining explanations are distinguishable by one pointer comparison.
