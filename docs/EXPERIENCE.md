@@ -6665,3 +6665,54 @@ The last row is the only one whose good news is a changed number rather than a n
 reliability had to be settled rather than assumed.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.271 Regression check: the kernel still builds clean and every image file is readable
+
+Before calling this session's work done, checked that nothing added broke what already worked.
+
+**Kernel**: `bash xnu-build.sh -j10 -k` completes with no `error:` and no `Undefined`; the binary is
+18,949,896 bytes. Every change this session — `REDWOOD ABORT`, `REDWOOD EXIT` with a reason,
+`REDWOOD EXECFAIL`, `IOMFBDisplayRefresh`, `fb_client_tries`, `IOWatchdog`, `kern.redwood.ustack` — is in
+one build that links.
+
+**Image** (`root.apfs`, read back through the APFS reader rather than trusted):
+
+```
+bin/fbdisplay        66600
+bin/fbprobe          66768
+bin/aks_restore      68816
+bin/tolog            66768
+bin/psgrep           67144
+etc/inject.conf        347
+etc/rc.jobs            923
+sbin/init            68896
+readable: 8 / 8
+```
+
+**`rc.jobs` is complete**, not truncated — its tail holds all three additions:
+
+```
+/redwood/bin/tolog /redwood/bin/psgrep springboard backboardd ... logd notifyd
+/redwood/bin/fbdisplay
+/redwood/bin/psgrep -stack backboardd SpringBoard
+```
+
+(`tools/apfs/check-image.py` could not run: it compiles a helper with `cc`, and this WSL has no C
+compiler. The reader above answers the same question — the files are there and their contents decode.)
+
+**So the tree is consistent**: one kernel that links, one image whose every instrument is present and
+readable, `sbin/init` carrying the watcher and the three probe paths, and two boot images on disk for the
+injection question.
+
+### 15.272 This session's honest summary
+
+**Verified without the phone:** the framebuffer matches a working one on six independent comparisons;
+`IOMFBDisplayRefresh` is a name QuartzCore's own binary contains and is now published; the display service
+opens and answers from user space; the keybag chain's seven defects are fixed and checked in the binaries;
+the injected library never reaches backboardd; and seven independent instruments now cover every way this
+port can fail or succeed, all writing to a buffer that cannot wrap.
+
+**Not verified:** anything about a boot. The phone has not enumerated on USB since run 117.
+
+**The goal is not met.** One power hold is the difference between this session's work being a set of good
+hypotheses and being answers.
