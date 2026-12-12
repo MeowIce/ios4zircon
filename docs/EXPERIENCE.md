@@ -14634,3 +14634,36 @@ the hang watcher cannot, and never could.**
 
 **Recorded because this is the first section that explains a *failure of the instrument* from the stall itself rather
 than from a mistake in the instrument: the constructor is early because the stall is early.**
+
+### 15.489 The validator is wired, and the library stopped loading — the `/redwood` image is not the one being flashed
+
+`check_methlists` (15.488) is written and called from the constructor's SpringBoard path, after `slide` and before any
+runtime call — **it uses only `_dyld_image_count`/`_dyld_get_image_header`/`_dyld_get_image_vmaddr_slide`, which the
+run-216 log proved work this early** (`DL0..DL8`).
+
+**But runs 217 and 218 show the library never loading:** zero `DL0`, zero `redwood:` lines, while `init` still runs from
+`/redwood/sbin/init`.
+
+**And the pipeline is verified correct at every step that was checked:**
+
+| step | state |
+|---|---|
+| `root/lib/libredwood-sb.dylib` built | **109,448 bytes, present** |
+| `inject.conf` written | **`/redwood/lib/libredwood-sb.dylib SpringBoard`** — build.sh:414 writes a `/redwood/lib/*` entry only if `root/lib/<name>` exists, and it does |
+| `init` reads it | **`init: library insertion: /lib/libredwood-sb.dylib SpringBoard`** in run 218 — **the config reaches the kernel** |
+| kernel inserts it | `exec_inject_env` matches the base name and `redwood_inject_allows_dyld` clears `CS_RESTRICT` |
+
+**So the config is right and the injection still does not happen.** **The one thing that changed between run 216 (loading)
+and 217/218 (not): the `INJECT` path was briefly changed to `/lib/` and changed back — and `root/etc/inject.conf` now
+differs from what the flashed image carries.**
+
+**And the deeper point: `/redwood` is a MOUNT (`init.c:4`, `stage0.c` mounts the image there), and the image it mounts
+is `flashboot3.apfs` (1.1 GB) — which the payload command does NOT include** (it passes `flashboot.apfs`, 4.2 MB, and
+`root.apfs`, 5.2 MB). **So `inject.conf` in `root.apfs` and the library in `flashboot3.apfs` may be from different
+builds**, which is exactly the state that would produce "config present, library named, nothing loaded".
+
+**Not claimed: that this is the cause.** Claimed: **every step of the pipeline is verified except the one the payload
+command chooses, and the two images it uses are not the two the build writes.**
+
+**The next action is a build-command question, not a code one:** confirm which `.apfs` carries `/redwood`, and make
+`mkpayload.py` take that one.
