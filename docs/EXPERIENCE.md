@@ -7701,3 +7701,49 @@ Removed, and the redundant second mount with it.
 
 **Lesson recorded with the rest:** a `[FAIL]` printed by a check that cannot pass is worse than no check,
 because it manufactures a symptom.
+
+
+### 15.302 The iOS volume does not mount, and the evidence says the device node is absent
+
+Run 113 has always contained this, and it is a real boot blocker unlike the `[FAIL]` of 15.301:
+
+```
+-- the iOS root volume on /dev/ufs_xnusys as the root --
+  mount /dev/ufs_xnusys: No such file or directory
+[FAIL] mount the iOS volume read only
+```
+
+`init.c:186` then returns early (`if (!ok) return;`), so **`/flash` is never the iOS volume** and
+everything after it runs on the RAM disk.
+
+**What is proven, each from a source rather than an inference:**
+
+| fact | evidence |
+|---|---|
+| The name is `ufs_<partition>`, so `ufs_xnusys` is right | `redwood_ufs.c:1493` `snprintf(name, ..., "ufs_%s", ufs_page->part[i].name)` |
+| The partition is called `xnusys` | `mtkloader.c` `ufs_find_part("xnusys")`; run 113 prints `block 0 of xnuqys at 0 of 8589934592 bytes: bytes 32..36 4e 58 53 42` |
+| The driver did reach that code | same line: it read block 0 and found `NXSB` |
+| `/flash` exists as a mount point | present in `flashboot.apfs` (checked through the APFS reader) |
+| The driver is initialised from the devfs block | `bsd_init.c:992` `redwood_input_init()` → `redwood_input.c:224` `redwood_ufs_init()` |
+
+**What is not proven, and is the actual question:** why the node is missing when `init` mounts. The two
+candidates are (a) `redwood_ufs_init()` returned before its `devfs_make_node` loop, which it does when
+`ufs_shared_pa` is absent or the page signature is wrong, or (b) the node exists but under a name that
+differs from what the mount asked for.
+
+**A note on the search:** the error text `mount /dev/ufs_xnusys: No such file or directory` is ambiguous
+because `mount(2)` returns `ENOENT` both for a missing *device* and for a missing *mount point*. That
+ambiguity is what made this look like a device-name bug. It is not one: the name matches the driver's own
+format string, and the mount point exists in the image.
+
+**No change is made on the strength of a guess.** The next run's `ufs:` lines answer it directly, because
+`redwood_ufs_init()` prints exactly which precondition it failed:
+
+```c
+	if (!PE_parse_boot_argn("ufs_shared_pa", &pa, sizeof(pa)) || pa == 0) { ... }
+	...
+	if (ufs_cmajor < 0) { printf("ufs: no device numbers to be had
+"); return; }
+```
+
+and the loader prints `ufs_shared_pa=` in its boot-args line.
