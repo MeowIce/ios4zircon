@@ -6851,3 +6851,50 @@ change than the exposure it removes. But it is the owner's call, and this sectio
 with the facts rather than discovering it later.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.278 `ustack` was the one instrument that could be lost, and it was the important one
+
+`kern.redwood.ustack` is what answers "where is backboardd stuck". It renders through
+`redwood_keep()` (`redwood_mali.c:81`), which wrote to exactly two places:
+
+```c
+	printf("%s\n", line);                                        /* the console ring  */
+	strlcpy(kept_lines[kept_next % KEPT_LINES], line, ...);      /* 96 lines, wraps   */
+```
+
+Both lose it. `KEPT_LINES` is **96** and wraps; a `ustack` dump is one line **per thread**, and backboardd
+has dozens. The console ring drops lines within a minute as the log grows. So the dump — the only
+instrument that can say where the process is stuck — was the only one not protected against loss, while
+all seven others wrote to the 64 KB `host_keep` that does not wrap.
+
+Fixed by appending to `host_keep` from `redwood_keep` as well:
+
+```c
+	redwood_host_keep_add("%s", line);
+```
+
+which also means **every** line that reaches `redwood_keep` — fb diag, `ustack`, `psgrep` output — now has a
+copy that survives the run. Verified compiled.
+
+Two build errors on the way, both from editing order rather than logic: the globals `redwood_host_keep` /
+`_len` / `_dropped` are defined *after* `redwood_keep`, and `redwood_host_keep_add` is defined at line 177
+but called at 98, so it needed a forward declaration beside `redwood_keep`'s own.
+
+### 15.279 The pattern that keeps repeating: an instrument is code, and code lies
+
+Four times in this session an instrument was found to hide the thing it was built to show:
+
+| section | the instrument | how it lied |
+|---|---|---|
+| 15.265 | fb counters | read only before launchd, so always 0 |
+| 15.273 | `WATCH` | a failed read printed as `0` |
+| 15.275 | `REDWOOD EXECFAIL` | skipped when the process had no name |
+| 15.278 | `ustack` | wrapped and was dropped by the console ring |
+
+Three of the four were in code written **in this same session**, and none was found by running it — the phone
+has been off the bus the whole time. They were found by reading the instrument back and asking "could this
+report the absence of a failure when there was one?"
+
+**That question is now the check applied to all seven**, and the answer is recorded in 15.276 and 15.278.
+
+**The goal is not met; the phone is off the USB bus.**
