@@ -4249,3 +4249,28 @@ IOMobileFramebuffer: display 1125x2436 on a panel of 1220x2715 (4992 bytes per r
 That line never appeared before this turn. `opens 0` has not turned over yet, so the next link is between
 "the display is described" and "the user client is opened" — which is where backboardd stops, and the
 first thing to check is whether that message came from our driver or from Apple's framework.
+
+### 15.163 Correction: the "framework now sees it" line was mine, and it was not new
+
+15.162 claimed the framework had started reporting the display, on the strength of
+
+```
+IOMobileFramebuffer: display 1125x2436 on a panel of 1220x2715 (4992 bytes per row)
+```
+
+**That line is this port's own driver**, `MiniIOMobileFramebuffer.cpp:661`, not Apple's framework. Counted
+across the kept logs, it is not new either — its count is the UART echo of one kernel message:
+
+| log | count |
+|---|---|
+| run 96 (before any of this) | 1 |
+| run 101 | 1 |
+| run 103 (after `disp0` in the tree) | 2 |
+| run 104 | 4 |
+
+So the display is *described* by the device tree now, and the driver starts as it always did, but **nothing
+measured so far shows the framework reading it.** `opens` is still 0.
+
+The one real measurement from the `disp0` work is `=== init: process` going **2 -> 4**, and even that is
+not understood: it may be the boot being slower, or a stage that now runs twice. It is not proof of the
+display path.
