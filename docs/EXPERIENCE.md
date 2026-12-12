@@ -13598,3 +13598,48 @@ wait queue, and it does not set `block_hint`; `task.c:769,794` use turnstiles fo
 
 **Recorded at this point because six instrument attempts have produced one negative after another, and the negative
 is now precise enough to name the candidate instead of guessing at it.**
+
+### 15.456 NAMED: SpringBoard is blocked on a TURNSTILE WITH NO OWNER — nothing will ever wake it
+
+15.455 left one candidate. **Measured: SpringBoard has a turnstile and every other thread in the same dump has none:**
+
+```
+SpringBoard t0:  state 0x9 sc 0 bh 0 ts fffffff52a8ba400 inh 0
+other threads:   state 0x9 sc 244 bh 1 ts 0            inh 0
+```
+
+**And reading the turnstile itself (run 197):**
+
+```
+ustack t0 ts fffffff424072a90: owner 0 pri 0
+```
+
+**`ts_inheritor = 0`, `ts_priority = 0`, and SpringBoard is enqueued on it.** (`turnstile.h:339`:
+`ts_inheritor` is `ts_waitq.waitq_inheritor` — "thread/turnstile inheriting the priority".)
+
+**A turnstile is a priority-inheritance wait object. It is created by a lock acquisition (`lck_mtx_lock`,
+`ulock_wait`, `sem_wait`) and its inheritor is the thread that holds the primitive. `owner 0` means the turnstile
+has no holder — so no lock is held, and no unlock will ever wake the waiters on it.**
+
+**That is a lost wakeup, and it explains every measurement in this record at once:**
+
+| measurement | explained |
+|---|---|
+| `TH_WAIT\|TH_UNINT`, `sc 0` | the thread is in `thread_block`, not a syscall (15.448) |
+| `block_hint = kThreadWaitNone` | turnstile waits set no block hint (15.454) |
+| `wait_event` is stale text | no wait queue is involved (15.455) |
+| **1.3% of a core over 108 s** | **a wakeup that never comes** (15.452) |
+| **frames and `x19` change** | **the loop makes progress when it is spuriously woken** (15.441/15.452) |
+| **storage idle, 0 ms ReadBlocks** | it is not I/O (15.449) |
+| the stack `prepare` → `notifyObjCInit` → `libobjc` | that is where the lock was taken (15.435) |
+
+**So the failure is: `libobjc`, inside `dyld4::prepare`'s `notifyObjCInit`, blocks on a turnstile whose owner is gone.
+The thread is parked forever, and SpringBoard never reaches `main`.**
+
+**The remaining question is *which* lock, and the answer is now a bounded search:** a turnstile is owned by exactly
+one primitive, and `thread->inheritor` (0 here) names the primitive this thread *would* block on. **The turnstile's
+address `0xfffffff52a8ba400` is in the kernel heap; walking `waitq` owners needs `lck_mtx_find_owner`, which the
+kernel exposes for the debugger (`block_hint.h:68`).**
+
+**What is NOT claimed: why the owner left.** Claimed: **the thread waits on a turnstile with no owner, which cannot be
+woken, and that is the whole of the stall.**
