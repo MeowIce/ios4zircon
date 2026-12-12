@@ -9386,3 +9386,44 @@ from the run; `XNU-RET` would be 20 bytes written at the same moment.
 **Next step, and it is a capture change rather than a kernel change:** read `pmsg-ramoops-0` **before**
 Android has booted — which means capturing during the return window, or having the loader copy `XNU-RET`
 into `host_keep` as well, where it demonstrably survives.
+
+### 15.347 THE MEASUREMENT: backboardd exists, is alive, and is waiting uninterruptibly
+
+The `ustack` instrument worked this run and delivered the answer to the question the whole session has been
+circling.
+
+```
+ustack of 15 (backboardd):
+ustack: 1 threads, the task suspended 0 time(s)
+ustack t0 state 0x9 stops 0 cpu 10+113 ms: 1a46608b0 1a4660884 1a4616e8c 1a461f22c 1a463a254
+                                              1a4663b08 1a466063c 1a4663884 1a461d704 1a4665ebc 1a4620468
+```
+
+**Read this for what it says, not what I hoped:**
+
+| field | value | meaning |
+|---|---|---|
+| the process | `15 (backboardd)` | **it exists and is named backboardd** |
+| threads | 1 | it never got past its first thread |
+| suspended | 0 | nothing is holding it |
+| **state** | **0x9** | **`TH_WAIT | TH_UNINT`** — waiting, uninterruptibly |
+| cpu | 10+113 ms | it ran 113 ms of system time, then stopped |
+| pc/lr + 9 return addresses | `0x1a46...` | a tight, contiguous call chain |
+
+**So backboardd is not dead and is not being refused by anything: it is blocked, uninterruptibly, inside a
+call chain it entered after 113 ms of kernel time.** The earlier readings — "no process called backboardd"
+(run 123), "never reaches dyld" (run 122) — were runs in which it had not got this far. **This run it did.**
+
+**`TH_UNINT` is the important half.** An uninterruptible wait is a kernel wait that ignores signals: a
+driver I/O, a lock, a VM page-in. Not a userspace condition, not a sandbox denial, not a persona lookup.
+
+**And 113 ms of system time with 10 ms of user time is the shape of a process that ran briefly and then went
+into the kernel and stayed there.**
+
+**The frames are contiguous (`...08b0`, `...0884`, `...6e8c`, `...f22c`) — a call chain inside one image,
+not a jump through several.** Naming them needs the cache's image table, which is in a split subcache this
+port's `dscsym.py` does not read; that is a small tool fix and it is the next step.
+
+**What this changes:** every theory about `xpcproxy`, sandbox profiles, personas, `CS_RESTRICT`, dyld
+insertion and the plist key was about **why backboardd does not start**. This run says it **does** start and
+**blocks in the kernel**. Those are different problems and only one of them is still open.
