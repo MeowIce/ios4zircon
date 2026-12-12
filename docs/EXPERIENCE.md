@@ -9584,3 +9584,34 @@ does not rebuild it.
 **How to make such a run more likely, from what the session has measured:** every long run (120, 123, 126,
 127, 128) had a working `ustack` or `host_keep` capture; the short ones (125, 129) did not. The difference
 has not been isolated, and this section does not claim one.
+
+### 15.352 Runs 129 and 130 both stop early, and the last line names a second core
+
+Both runs reached launchd and the display (`OPENBY:fbprobe`, `WATCH: opens 1 calls 1`), backboardd is
+mentioned 17 times in run 130, and **neither run reaches the watcher's 12 s dump**.
+
+**Run 130's last console line, before `=== end of XNU log ===`, is:**
+
+```
+GenericARMPE: the slower core started too: 1 processors running
+```
+
+**And the boot arg is `cpus=1`** (verified in the loader binary). So a second core starts despite the
+instruction, and the run ends immediately afterwards.
+
+**That is a concrete, checkable anomaly and it is new to this record.** It is also the first thing in this
+session that explains *early* termination rather than describing it.
+
+**Why it matters:** `cpus=1` exists precisely so that one core runs XNU and one is left for the loader's
+watcher (`_Static_assert(XNU_CORES >= 1 && XNU_CORES <= (XNU_WATCH_SECONDS ? 7 : 8))`, and the comment
+above `XNU_CORES` says "a watcher on a core the kernel wants is worse than none: PSCI CPU_ON answers
+'already on', the kernel counts a processor that never checks in, and every rendezvous between cores waits
+for it"). **A second core coming up under a `cpus=1` boot is exactly the condition that comment warns
+about.**
+
+**What this suggests, as a hypothesis and not a finding:** the kernel is bringing up a CPU the loader did
+not offer it, and a rendezvous with that core is where the run dies — which would also explain why runs
+differ at all.
+
+**The next measurement is one grep of the kernel's own SMP log**, which is `psci_smp.c`'s: it prints each
+`CPU_ON` and its answer. If a second core is being started, that code says so and says which.
