@@ -3420,3 +3420,40 @@ Option 1 is a one-line experiment with a clear signal, and it is what the next b
 
 **The goal is not met.** SpringBoard runs, the display driver runs with three presenter threads at
 1220x2715 depth 32, and the library that would draw into it is refused by dyld for that one process.
+
+### 15.125 Removing POSIXSpawnType makes processes open the display
+
+Dropped `POSIXSpawnType` from every job in `mkjobs.py` (so launchd uses `execve` rather than
+`posix_spawn`), rebuilt and booted. `kern.fb_client_opens` and `kern.fb_client_calls`, read from the
+launchd job over the run, now move:
+
+```
+opens 0 calls 0
+opens 0 calls 4
+opens 1 calls 0
+opens 2 calls 0
+```
+
+**Before this change the value was `opens 0 calls 0` on every boot, without exception** (15.88-15.123).
+Now the counter reaches **opens 2, calls 4** — two processes opened the display and four methods were
+called on it.
+
+That is the first time in this port's history that user space has opened `IOMobileFramebuffer` at all.
+The `posix_spawn` path was indeed the difference, exactly as 15.124 predicted.
+
+### 15.126 What is not yet proven
+
+`PROBE1` and `diag0` are still **0**, so the injected libraries are not (yet) what opened it — some
+other daemon did, most likely because dropping the key changed how everything is started. The sequence
+`calls 4` before `opens 1` also shows these reads are not ordered the way they look: the launchd job
+samples while services are still starting.
+
+So the honest statement is: **the display is now opened by something**, which it never was, and the
+injected library still is not the thing doing it. Both are progress and neither is the goal.
+
+The next step is to read the counters **later** in the boot and together with the probe tags, so that
+who opened the display can be named: the `kern.fb_diag` scratch string takes a tag from the first caller
+if the client's `start()` writes one including `current_proc()->p_comm`.
+
+**The goal is not met** — nothing is drawn — but the port has crossed a line it had never crossed: a
+user process opens the display driver.
