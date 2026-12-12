@@ -22,19 +22,33 @@
 - Ask the owner before: flashing, erasing, `--set-active`, or anything that touches `userdata`/`xnusys`.
 - No Apple files, no vendor firmware, no device dumps, no personal data in the repository or in tracker text.
 
-## Research before guessing (owner, 2026-12-11)
+## Researching (owner, 2026-12-11; renamed and tightened 2026-12-12)
 
-- **Use the web search whenever a bug is ambiguous.** It is free and unlimited here; do not sit on a
-  hypothesis and burn boot cycles when other people have already hit the same failure.
-- **Consult the official HakiOS material first:** `https://hakios-developers.com/#/port/` and its
-  port entries, `https://github.com/oosexgang/hakios-xnu-kernel` (docs under `Documentation/`,
-  `kernel/patches/`, the per-device packages), and the device repositories listed on the registry.
+**Guessing is forbidden.** Do not state a cause, a defect or a conclusion that has not been read out of
+the hardware, the binary or the source. A theory is not a finding: label it as a theory, or do not write
+it down.
+
+- **Probe the actual hardware first.** `adb` into Android and read the live tree, the real registers and
+  the real `/proc/cmdline`: `/proc/device-tree`, `/sys/class/drm`, `/sys/class/graphics`, `dmesg`,
+  `sys.boot_completed`. These are ground truth for panel mode, ramoops layout, node names and firmware
+  behaviour. This repository has already paid for skipping this step: a "misc request boot loop" claim
+  was refuted by runs 112/114 in one `grep`.
+- **Probe the actual libraries.** Read the Mach-O headers of the binary in question before theorising
+  about it: `llvm-objdump --macho --private-headers`, `--dylibs-used`, `--bind`, `nm`, and the dyld
+  shared cache itself. `strings` alone is not evidence about linkage; it finds names in data that is
+  never loaded.
+- **Use the web search for every ambiguous bug, and use it early.** It is free and unlimited here.
+  Someone has usually hit the same failure on a different SoC, and their notes name the fix. Search the
+  exact error string before reasoning about it.
+- **Consult the official HakiOS material:** `https://hakios-developers.com/#/port/`, its port entries,
+  `https://github.com/oosexgang/hakios-xnu-kernel` (`Documentation/`, `kernel/patches/`, per-device
+  packages), and the device repositories on the registry.
 - **Read GitHub source, issues and pull requests, not just READMEs.** A port's `docs/` and its commit
   history carry the measurements; an issue or PR often names the failure and the fix outright.
-- Search the exact error string before theorising about it. `Library not loaded: libSystem` and
-  `vm_shared_region_start_address() failed` each have an answer already written down elsewhere.
-- Record what was read in `docs/EXPERIENCE.md` section 14, so the next agent does not repeat the
-  search.
+  `dipa-studio/ios-sweet` (`NOTES.md`) is the closest prior art for this iOS build and is worth reading
+  end to end before any new theory about the userland.
+- **Record what was read in `docs/EXPERIENCE.md` section 14**, and state which claim each fact refutes,
+  so the next agent does not repeat the search.
 
 ## Build facts
 
