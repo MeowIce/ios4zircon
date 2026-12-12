@@ -13388,3 +13388,39 @@ fault. **Not built yet, and it is the next one.**
 
 **Recorded with the numbers, because this is the section that clears the storage driver** — which 15.363 had just
 fixed, so it was the attractive hypothesis and it is now measured and excluded.
+
+### 15.450 The kernel-stack read is withdrawn: `kstackptr` gives `0xffffffffffffffff` for EVERY thread
+
+Attempted the kernel frames three ways (runs 188, 189, 190). **All three fail, and the third tells why:**
+
+| attempt | what it did | result |
+|---|---|---|
+| `machine.kpcb` | the state of a context interrupted by a signal (`model_dep.c:1202`, cleared `:1259`) | **nothing printed** — `kpcb` is NULL for a blocked thread |
+| `kstackptr` + `copyin` | read the saved state as user memory | **`kpc: 0`** — `copyin` takes a *user* address; a kernel pointer is not one |
+| `kstackptr` direct | dereference it | **`kpc: ffffffffffffffff`** — for **every** thread, healthy and blocked alike |
+
+**The third is decisive: if it were the thread's state, healthy threads would show real PCs.** Every one shows all-ones,
+so what is at `machine.kstackptr` is **not the saved state of the parked thread.**
+
+**And the source says why:** `pcb.c:467` sets `kstackptr = stack + kernel_stack_size - sizeof(struct thread_kernel_state)`
+**once, at stack attach** — it is the *top of the kernel stack* (its comment on `arm/thread.h:118` says exactly
+"top of kernel stack"), **a constant address per thread, not a per-wait record.** `sleh.c:2084` uses it the same way:
+as an address to compute the stack bottom from.
+
+**So the frames of a blocked thread are not at `kstackptr`.** They are **inside the used part of its
+`kernel_stack`,** below the top — which is why `model_dep.c` can use `kstackptr` for the *initial* state at attach and
+never again.
+
+**What that leaves, stated honestly:**
+
+- **`kern.redwood.ustack` cannot name the object with the fields it has.** Three attempts, three different failure
+  modes, one build each.
+- **The right way is a debugger, not a sysctl.** `lldb` over the port's own debug stub would read
+  `thread->kernel_stack` and walk down from the used top; a sysctl has to guess the used extent, and that guess is
+  what failed three times.
+- **The user-space facts stand unchanged** and they are still the strongest thing in the record: `state 0x9` =
+  `TH_WAIT|TH_UNINT`, `sc 0`, 1.5% CPU, a pointer that changes, storage idle at 7850 requests.
+
+**Recorded because it is the third withdrawal of a *measurement attempt* rather than of a claim** (15.444 and this one
+are the type), and because the next session should not repeat the three modes: **`kpcb` is for signals, `kstackptr` is
+the stack top, and `copyin` cannot read kernel memory.**
