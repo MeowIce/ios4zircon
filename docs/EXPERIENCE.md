@@ -8838,3 +8838,44 @@ confirmed as the blocker and the workaround is permanent. If it still fails, the
 `usermanagerd` itself and is a different problem with its own logs.
 
 **That is the next change to make, and it is a known-good pattern in this tree rather than a guess.**
+
+### 15.331 usermanagerd starts, completes session setup, then crashes alone
+
+The change of 15.330 was made and run (run 124): `usermanagerd` is now forked and exec'd from `init` before
+the handover, as a daemon (not waited for), with a 300 ms grace.
+
+**It starts.** The log has its own line, its dyld output, and — critically — its own success message:
+
+```
+  usermanagerd: /usr/libexec/usermanagerd
+redwood: check_np [5(usermanagerd)] start_address=0x16eb63b80 region=1
+******  USERMANAGERD SESSION SETUP DONE  ****
+```
+
+**And then it dies:**
+
+```
+Failed to send exception EXC_CORPSE_NOTIFY. error code: 5 for pid 5
+Failed to send exception EXC_CORPSE_NOTIFY. error code: 5 for pid 10
+```
+
+pid 5 is `usermanagerd`. **`SESSION SETUP DONE` is the last thing it prints, and then the process crashes** —
+`EXC_CORPSE_NOTIFY` with no handler, which is what a killed process reports when nobody is registered to
+receive its exception.
+
+**So the persona is never created, and the nine `persona_find_by_type()` failures follow.** The earlier
+`usermanagerd` job through launchd was dying in `xpcproxy`; started from `init` it gets all the way through
+its own session setup and **still dies** — so the xpcproxy path was never the whole story, and this run
+proves it.
+
+**The crash is not caught by our own instruments, and that is a defect worth noting:** `REDWOOD EXIT`,
+`REDWOOD ABORT` and `REDWOOD EXECFAIL` all key on `redwood_exitname`, which is set to `backboardd`. pid 5
+produced none of them.
+
+**This run is also worse than run 123 in one respect:** there is no `PROBE1:SpringBoard` at all, so
+SpringBoard did not load its library this time. That may be the same crash taking the mobile domain earlier,
+or a separate effect of starting usermanagerd from init; it is not yet distinguished, and it is not claimed.
+
+**What is now known and was not before:** `usermanagerd` reaches `SESSION SETUP DONE` and crashes. The next
+step is to catch *that* crash — set `redwood_exitname` to `usermanagerd` for one run, or add a second name,
+so `REDWOOD EXIT`/`REDWOOD ABORT` reports its return value and reason.
