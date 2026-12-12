@@ -6624,3 +6624,44 @@ verified as writable by both a user-space process and the kernel.
 
 **The goal is not met.** The phone has not enumerated on USB since run 117, so none of the above has been
 run against a boot. What is left is one power hold.
+
+### 15.269 The watcher could have been killed with init's process group, making its silence ambiguous
+
+`WATCH` (15.265) is forked from `init`, which is pid 1. It inherits pid 1's process group, and a moment
+later `init` `execve()`s into launchd. If anything signals that group, the watcher dies — and then **no
+`WATCH:` lines would be produced**, which is exactly what "the counters never changed" also looks like.
+
+That is the same ambiguity that produced three wrong conclusions earlier in this session (15.214): an
+absence read as a negative. Fixed rather than left as a caveat: the child calls `setsid()` first.
+
+`setsid` is syscall **147** on this kernel (`bsd/kern/syscalls.master:231`) and `mini_syscall` is already
+declared in `libmini/mini.h`, so no new header is needed:
+
+```c
+	/* Leave init's process group before sampling ... setsid is syscall 147 */
+	mini_syscall(147, 0, 0, 0, 0, 0, 0);
+```
+
+Now the watcher has its own session: it survives whatever happens to init's group, and its silence means
+what it should — that the counters really did not change.
+
+**Why this matters more than it looks:** the watcher is the only instrument that can report a *success*
+(the display being opened) after launchd starts. Every other one reports a failure. If it were killed
+silently, the port could be displaying a picture with no log line anywhere saying so.
+
+### 15.270 One instrument reports success; the rest report failure
+
+| instrument | reports |
+|---|---|
+| `REDWOOD EXECFAIL` | failure |
+| `REDWOOD ABORT` | failure |
+| `REDWOOD EXIT` | exit, with a reason when there is one |
+| `userabort:` | failure |
+| `ustack of <pid>` | where it is stuck |
+| `FBDISPLAY: CreateDisplayList -> N` | the framework's view (0 would be the failure) |
+| **`WATCH: opens N calls M`** | **success** — something opened the display |
+
+The last row is the only one whose good news is a changed number rather than a new line, which is why its
+reliability had to be settled rather than assumed.
+
+**The goal is not met; the phone is off the USB bus.**
