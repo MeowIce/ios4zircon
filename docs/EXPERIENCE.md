@@ -9458,3 +9458,41 @@ command once `ipsw` is present.
 **Standing on its own, without the symbol names:** backboardd runs, enters the kernel, and waits
 uninterruptibly (`TH_WAIT | TH_UNINT`) after 113 ms of system time. **That is a kernel-side wait, and the
 frames are a chain inside one image.** The next step is the tool.
+
+### 15.349 The frame-naming attempt, closed as a tooling gap with the evidence
+
+Wrote `.work/dscname.py` to read the split cache's per-subcache image tables by scanning each header for a
+plausible `(imagesOffset, imagesCount)` pair and validating the first entry's `pathFileOffset`.
+
+**It reports 0 images.** Two findings explain why, and both are worth keeping:
+
+1. **The `imagesOffset 0x2a7f0 count 42` found in 15.348 is not an image table.** Read as entries it gives
+   `addr 0xe93058145fc6ba44, size 0x4ff189e8c5358093` — random bytes that happen to form a plausible pair.
+   The scan in 15.348 validated a pair of integers, not the table.
+2. **The main cache file is 393,216 bytes.** Forty-two image paths alone would not fit, let alone the
+   entries. So whatever that offset points at, it is not 42 `dyld_cache_image_info` records.
+
+**The subcaches are 110–187 MB each and their headers carry zero at every offset tried.** Naming an address
+in this cache needs the split-cache header layout as Apple ships it, and that is exactly what `ipsw dyld a2s`
+implements.
+
+**So this is closed as a tooling gap, with the frames preserved.** `.work/run128.pmsg` holds them, and the
+command that names them is:
+
+```
+ipsw dyld a2s dyld_shared_cache_arm64 0x1a46608b0 0x1a4660884 2>&1
+```
+
+**The `ipsw` CLI is a Go binary, not the pip package of the same name** — `pip install ipsw` installs an
+IPSW *parser* and provides no `ipsw` executable (checked: no binary in `~/.local/bin` afterwards).
+
+**What does not depend on the symbol names, and is the session's real result:**
+
+- backboardd **exists** as pid 15, named `backboardd` (`ustack of 15 (backboardd):`);
+- it is **alive**, not suspended, `stops 0`;
+- its state is **`0x9` = `TH_WAIT | TH_UNINT`** — an **uninterruptible kernel wait**;
+- it accumulated **113 ms of system time against 10 ms of user time** and then stopped;
+- its stack is a **contiguous chain inside one image**.
+
+**An uninterruptible wait is a driver I/O, a lock, or a page-in.** That is the class of the bug, and it is a
+kernel-side class, not the userspace theories of 15.322–15.347.
