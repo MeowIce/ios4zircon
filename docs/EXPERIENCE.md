@@ -13119,3 +13119,43 @@ loader, so a hook on the runtime side can print `count`.
 
 **Not claimed: which of the two.** Claimed: **the loop is live and changing, in `_objc_map_images`, which is the
 function that allocates inside dyld's read-only window.**
+
+### 15.443 SpringBoard prints NO dyld lines at all, while other processes print hundreds
+
+15.442 said the next number was `_objc_map_images`'s `count`. **A cheaper one was already in the log, because this
+port sets `DYLD_PRINT_LIBRARIES=1` and `DYLD_PRINT_ENV=1` for SpringBoard** (`mkjobs.py:127`) — and for the jobs in
+`oslog`.
+
+**Counted from run 184's console:**
+
+| process | `dyld[N]:` lines |
+|---|---|
+| pid 6 | **566** |
+| pid 29 | **490** |
+| pid 28 | **327** |
+| pid 1 | 12 |
+| pid 21, 20 | 6, 5 |
+| **pid 12 (SpringBoard)** | **0** |
+
+**SpringBoard prints not one line from dyld**, in a boot where three other processes print more than a thousand
+between them.
+
+**`DYLD_PRINT_LIBRARIES` prints each image `dyld` maps, at the point it maps it.** So SpringBoard **stalls before
+dyld maps its images** — which is *exactly* `dyld4::prepare` (15.435), the function **before** the image list is
+walked and before `main`.
+
+**And it sharpens 15.442's "changing pointer":** if SpringBoard has not mapped its own images yet, the loop is not
+walking a list of loaded images. It is **inside the part of `prepare` that runs before the first mapping is
+printed** — and `notifyObjCInit` is called for images **already in the shared cache**, which are mapped by the cache
+loader rather than by per-image `dyld[N]:` lines.
+
+**So the two facts combine:** the runtime is being notified about **shared-cache images** (no `dyld[N]:` line per
+image), and it iterates them with a pointer that keeps changing (15.442). **That is `_objc_map_images` over the
+cache's pre-optimised images, and `count` there is the number of cache images with a `+load`.**
+
+**The next measurement is therefore not a hook but a file count:** how many images in this build's cache have a
+`__DATA,__objc_init_func`-equivalent (`+load`) — **a property of the cache, readable on this machine**, and
+`objc4`'s `map_images` processes exactly those. **If that number is large or the cache's image list is malformed by
+this port's rewriting, the loop's length is explained without touching the phone.**
+
+**Recorded because it is the first time a log this port already emits answers a question for free.**
