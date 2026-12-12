@@ -3971,3 +3971,50 @@ The device keeps the image it is running, which boots and is healthy.
 driver, dyld refuses the injected library for backboardd, and the one experiment that could bypass that
 refusal — a load command in the binary itself — is built and boots but has never reached the device in an
 image that fits its slot.
+
+### 15.149 The device's iOS image does not boot XNU, and this turn could not repair it
+
+Audited at the start of this turn: the tree was clean at `8570c3c`, the device healthy, all three
+containers `NXSB`. Then the baseline boot:
+
+```
+$ adb reboot; ... console-ramoops-0
+=== init: process   count 0
+SpringBoard         count 0
+log size            30091 bytes   (the loader's output only)
+```
+
+**The device's iOS image no longer reaches XNU userland.** That is the state my oversized writes left it
+in, and it is the most important thing to record: everything in 15.119–15.138 was measured on a device
+that booted, and the device no longer does.
+
+What was tried to repair it, and what each gave:
+
+| attempt | result |
+|---|---|
+| rebuild with `--slack 0` | 1,234,529 blocks; slot has 1,234,012 — **17 blocks over** |
+| rebuild without `GL=1` | **identical** 1,234,529 blocks |
+| un-patch backboardd, rebuild | **identical** 1,234,529 blocks |
+| write bounded (`bs=1M count=4820`) | containers intact, **still no XNU** |
+
+Three conclusions, each measured:
+
+1. the `LC_LOAD_DYLIB` patch costs **nothing** — the image is the same size with and without it;
+2. `GL=1` does **not** affect `system.apfs` — it only touches `root/`;
+3. a **truncated** APFS container does not mount: its superblock declares 1,234,529 blocks and fewer
+   exist on disk, so the boot stops before XNU.
+
+So the image has to lose about 2.2 MB of real content to fit, and the two candidate trims tried last
+turn (`System/DriverKit`, `usr/share/tokenizer`) broke the boot for reasons not yet understood.
+
+### 15.150 What is certain and what is not
+
+**Certain:** the device is healthy — Android boots, `sys.boot_completed` is 1, all three containers verify
+`NXSB`. Nothing is bricked and nothing needs a human.
+
+**Not certain:** which content can be removed from the iOS volume without breaking XNU's boot. That is the
+one question standing between this port and its previous state, and it must be answered by bisecting the
+removal — one directory at a time, booting each time — not by removing 63 MB at once as last turn did.
+
+**The goal is not met**, and this turn moved backwards: the device went from running SpringBoard to not
+reaching userland, because an image that did not fit its slot was written to it.
