@@ -12767,3 +12767,45 @@ the symbol tables were empty: **`dyld`'s Mach-O is a real file in the cryptex** 
 
 **Not done yet. Recorded because the stack is now fully named end to end for the first time tonight: `dyld` →
 `libobjc` → `os_unfair_lock` in SpringBoard's heap.**
+
+### 15.435 THE NAMES: `dyld4::RuntimeState::notifyObjCInit`, and dyld is still in `prepare`
+
+15.434 said dyld's offsets could be named from its own symbol table because dyld, unlike libobjc, is a real file
+here (`rootfs/usr/lib/dyld`, 922,912 bytes, **3,255 symbols**). Done:
+
+| offset | symbol |
+|---|---|
+| **`+0x4ddc`** | **`dyld4::RuntimeState::notifyObjCInit(dyld4::Loader const*)`** |
+| `+0x3e96` | `dyld4::MachOFile::read_uleb128(...)` |
+| **`+0x161cc`** | **`dyld4::prepare(APIs&, dyld3::MachOAnalyzer const*)`** |
+| `+0x142e0` | `start` |
+
+**And the next symbol after `+0x161cc` is `dyld4::RuntimeState::RuntimeState(ProcessConfig const&, lsl::Allocator&,
+RuntimeLocks&)` — the constructor that takes the runtime's locks.**
+
+**So the stack reads, in words:**
+
+```
+dyld4::prepare(...)                                  <- 0x161cc, dyld is STILL in prepare
+  ... RuntimeState, RuntimeLocks ...
+    RuntimeState::notifyObjCInit(Loader const*)      <- 0x4ddc, dyld notifies libobjc
+      -> libobjc.A.dylib +0x8d98 / +0x10a2c          <- where it spins
+        -> os_unfair_lock on [x19], heap 0x1e...     <- 15.417/15.419
+```
+
+**`dyld4::prepare` is the function that runs before `main`: it maps the shared cache, loads inserted libraries,
+and calls the Objective-C runtime for each image.** **`notifyObjCInit` is dyld telling libobjc an image loaded —
+and libobjc takes its own lock inside that call.**
+
+**That is the whole failure, named:** SpringBoard's main thread is inside `dyld4::prepare` →
+`notifyObjCInit`, and `libobjc`'s side of that notification waits on a lock it will never get, **because
+SpringBoard has one thread** (15.408) and that thread is the one waiting.
+
+**And it explains why the port's inserted libraries matter and 15.420 did not clear them completely:** this port
+inserts **three** libraries into SpringBoard (`libredwood-probe`, `libredwood-sb`, `libredwood-backlight`), each
+one an extra image `dyld4::prepare` must map and **notify libobjc about**. 15.420 removed one of three and the
+spin persisted — **with two still inserted.** The next run should remove **all three**, which is the experiment
+15.420 only did in part.
+
+**Not claimed: that the inserted libraries cause it.** Claimed: the stack is `prepare` → `notifyObjCInit` →
+libobjc's lock, and this port inserts three images into the process where it happens.
