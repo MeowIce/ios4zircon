@@ -9021,3 +9021,48 @@ port does not have.
 **What this port needs before anything else: a way to see a process's exit status.** Nine instruments and
 none of them can answer "why did this process stop", because every one of them observes the kernel side of
 calls the process never made.
+
+### 15.335 Found the port's own record of this exact bug: `xpcproxy_idversion`
+
+Researched instead of guessing, as AGENTS.md requires. The HakiOS project's driver-review document
+(`hackios-web.vercel.app/en/docs/driver-review/policy-glue`, finding **P6**) describes the same xpcproxy
+problem and the patch that addresses it:
+
+> patch:726-742 skips `proc_setpidversion()` in `exec_handle_sugid()` when
+> `strncmp(p->p_comm, "xpcproxy", ...) == 0` ... The pid version in the audit token is what makes a daemon
+> that holds an audit token notice an exec.
+
+**This port already has that hunk** (`kern_exec.c:7159`), with a boot-arg to disable it:
+
+```c
+	static TUNABLE(uint32_t, xpcproxy_idversion, "xpcproxy_idversion", 0);
+	if (xpcproxy_idversion || strncmp(p->p_comm, "xpcproxy", sizeof(p->p_comm)) != 0) {
+```
+
+**And that is what run 126 tested: `xpcproxy_idversion=1`, i.e. the exception removed.**
+
+**Result, measured against run 125:**
+
+| | 125 | 126 |
+|---|---|---|
+| `service state: running` lines | 1 | **4** |
+| our own jobs reaching `running` | — | **`com.redwood.demo [17]`, `nullcomm [21]`, `varstore [22]`, `wifi [23]`** |
+| Apple jobs reaching `running` | 0 | 0 |
+
+**Four of this port's own LaunchDaemons now start through `xpcproxy` and reach `running`** — which they did
+not before. The `xpcproxy` path is therefore not broken in general: it works, when the pid-version exception
+is off.
+
+**But Apple's own daemons still do not reach `running`**, and backboardd is one of them. So there are two
+separate gates: one that our jobs pass and Apple's do not.
+
+**The difference worth checking next, and it is a property of the job rather than the kernel:** our plists
+carry no `MachServices` for `demo`/`nullcomm`/`varstore`/`wifi` (0, 11, 0, 0), while backboardd declares
+**18**. A job that declares Mach services must check in with launchd before it is considered `running`; one
+that declares none is `running` as soon as it is spawned.
+
+**That is a hypothesis and it is labelled one.** The measurement that would settle it is a job of ours that
+declares a Mach service and does check in.
+
+**Already built and in the image: `xpcproxy_idversion=1`.** It is a keeper — it turned the `xpcproxy` path
+from universally failing into working for four jobs.
