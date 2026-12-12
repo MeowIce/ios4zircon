@@ -12726,3 +12726,44 @@ the nearest image, and `libobjc`'s extent is unverifiable here — 15.418) and *
 addresses, printed one per line so the lossy ring cannot eat three of them — the last attempt printed five and two
 survived. **And a second probe for the same addresses through `dlopen`/`dlsym` is not needed: the image name is
 enough to look the code up in this machine's cache.**
+
+### 15.434 THE STACK, NAMED: dyld calls libobjc, and libobjc waits on a lock
+
+Two `dladdr` probes, read from run 182's console, one line each:
+
+**The spin frames (15.413):**
+```
+DL0: libobjc.A.dylib + 0x8d98 ?
+DL1: libobjc.A.dylib + 0x10a2c ?
+DL3: libobjc.A.dylib + 0x10a88 ?
+```
+
+**The call path into them (15.433):**
+```
+DL5: dyld + 0x4ddc ?
+DL7: dyld + 0x3e96 ?
+DL7: dyld + 0x161cc ?
+DL8: dyld + 0x142e0 ?
+```
+
+**So SpringBoard's one thread is inside a loop in `libobjc.A.dylib` that it reached through `dyld`.** That is the
+dynamic loader calling into the Objective-C runtime and the runtime waiting — with the `os_unfair_lock` of 15.417
+and `x19` in SpringBoard's own heap (15.419).
+
+**And that is a known shape, not a port-specific one: `dyld` calls `libobjc`'s image-load callbacks
+(`_objc_map_images`, `_objc_load_images`, `_objc_unmap_images`) while holding its own locks, and `libobjc` takes
+its own `os_unfair_lock` (the runtime's `loadMethodLock`/`runtimeLock`) inside them.** A port that has changed
+either side's locking — and this port's kernel patch *does* touch exec and the shared region — can leave the two
+disagreeing.
+
+**What this closes:** the frame names. **What it opens, and it is now one sentence:** *dyld and libobjc disagree
+about a lock during image load.*
+
+**And it gives the next measurement directly:** `dyld`'s `+0x161cc` and `+0x142e0` are in the same library at
+addresses the loader's own source names — **`dyld` is open source (`apple-oss-distributions/dyld`), and so is
+`objc4`.** **The two offsets can be looked up in the source rather than measured**, which is what 15.416 said when
+the symbol tables were empty: **`dyld`'s Mach-O is a real file in the cryptex** (unlike `libobjc`), so
+`llvm-objdump --macho --private-headers` and its symbol table can name those offsets here.
+
+**Not done yet. Recorded because the stack is now fully named end to end for the first time tonight: `dyld` →
+`libobjc` → `os_unfair_lock` in SpringBoard's heap.**
