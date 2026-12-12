@@ -14824,3 +14824,34 @@ builder that wrote the list without its count, or that copied a count from the w
 
 **Recorded because it is the first *number* that explains the stall rather than a hypothesis, and because the short
 line survived exactly as 15.495 predicted.**
+
+### 15.497 15.496 WITHDRAWN: `cnt` was the first two methods, not the count. The read was 64-bit.
+
+15.496 read `cnt = 27,388,694` and called it a corrupted list count. **The bug is in the read, not the cache:**
+
+```c
+uint64_t hdr[2] = { 0, 0 };
+copyinmap(map, mlist, hdr, sizeof(hdr));    /* 16 bytes */
+seen[count].ef  = hdr[0];                   /* u64: entsizeAndFlags AND count packed together */
+seen[count].cnt = hdr[1];                   /* u64: the FIRST TWO method_t entries */
+```
+
+**`method_list_t` is `{ u32 entsizeAndFlags; u32 count; ... }` — 8 bytes of header.** Reading it as `uint64_t[2]`
+takes **16 bytes**: `hdr[0]` holds both header words, and `hdr[1]` holds **the first two methods' bytes**.
+
+**So `ef` printed `%x` and showed the low half (`0xc000000f`), and `cnt` is `0x01a1eb16` — a *selector offset and
+flags* from the first method, not a count.**
+
+**15.496 is withdrawn. There is no corrupt count.** **`cnt` was never the count field.**
+
+**The fix is one line — read two `u32`s:**
+
+```c
+uint32_t hdr[2];
+copyinmap(map, mlist, hdr, sizeof(hdr));
+seen[count].ef  = hdr[0];    /* entsizeAndFlags */
+seen[count].cnt = hdr[1];    /* count */
+```
+
+**Recorded as the sixteenth withdrawal and the sixth instrument defect, and the second one in a row caused by reading a
+struct at the wrong width — the same class of error as 15.491's mask and 15.495's line length.**
