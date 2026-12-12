@@ -9959,3 +9959,43 @@ reach the panel's active buffer? The loader has the panel programmed (it printed
 in whether `MiniIOFB`'s published buffer is the same memory the loader's scanout points at.
 
 **Recorded because the user saw it and said it twice, and because a console line is not a picture.**
+
+### 15.362 The framebuffer handoff is correct, and the panel still does not change
+
+Checked the one thing the user's observation pointed at — whether the kernel's drawing reaches the panel.
+
+**It should. The handoff is right:**
+
+```c
+	ba->video.v_baseAddr = fb_base;                                 /* LK's framebuffer, the one the panel scans out */
+	ba->video.v_display = XNU_VERBOSE ? 0 : 1;                      /* 0: text console, 1: for iOS to draw */
+	ba->video.v_rowBytes = fb_pitch;
+	ba->video.v_width = PANEL_W;
+	ba->video.v_height = xnu_fb_height();
+	ba->video.v_depth = 32;
+```
+
+- `fb_base` is `LK_FB_BASE` — **the same buffer the panel scans out** (`mtkloader.c:633,639`), so a write
+  there *is* a visible pixel;
+- `XNU_VERBOSE` defaults to **0**, so `v_display = 1`: **"for iOS to draw"**, not the kernel's text console.
+  (The `-v` in `XNU_BOOT_ARGS` is a separate string and does not set this);
+- and `xnu_fb_height()` is careful: it grows the height only as far as the page rounding allows, so that
+  XNU's early `io_map` does not hand the last page to the next mapping.
+
+**So the kernel is given the panel's own buffer, told iOS will draw into it, with the right pitch and
+depth — and the panel keeps showing the loader's seven words.**
+
+**That means nothing writes to it after the loader's last line.** The display stack opens (the console has
+`FBDIAG: OPENBY`, `FBP:open:0`, `FBP:size:0`), publishes a mode, and **no one presents a frame.**
+
+**Which is consistent with the whole session's other finding:** every `xpcproxy` is blocked in
+`posix_spawn` (`state 0x9`, `sc 244`), so the daemons that would draw — `backboardd` first — **are the ones
+that never get started past that call.** A framebuffer with no client is a framebuffer with no frame, and
+that is exactly what the panel shows.
+
+**So the display is not a second, independent defect. It is downstream of `posix_spawn`.** The panel is the
+most visible symptom of the one bug.
+
+**This is a change of understanding worth marking:** nine sections of this record treat "the display stack
+initialises" and "the panel shows nothing" as two problems. **They are one problem and the panel is the
+honest report of it.**
