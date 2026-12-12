@@ -9925,3 +9925,37 @@ block is at or just below `1c2615f54`, in subcache `.19` at `fileoff 0x5f6d528` 
 
 **So the suspect moves from our code to the system's `posix_spawn` implementation**, and the two frames to
 read are `0x1c2615528` and `0x1c2615f54` in `dyld_shared_cache_arm64.19`.
+
+### 15.361 The panel never leaves the loader's message, and that is the user's own observation
+
+Reported from the phone, twice, during run 133: **the screen showed `loader: serving the kernel's reads,
+transfer list running` from the start and never changed.**
+
+That is direct evidence from the hardware, and it is stronger than any console capture, because it is about
+**what a person sees** rather than what a log contains.
+
+**What it means, without inference:**
+
+1. the loader prints that line at `mtkloader.c:4707`, at the **top** of `lb_serve()`, i.e. *before* the loop
+   that answers the kernel's reads;
+2. the panel kept showing it, so **nothing wrote to the framebuffer after that point**;
+3. therefore **XNU did not take the display over**, and the `MiniIOFB`/`FBDIAG` lines that earlier runs
+   produced are **not** accompanied by a visible frame on this run.
+
+**So "the display stack initialises" (15.x, run 113 onwards) has always been a statement about the console
+log, never about the panel.** The kernel's log says the framebuffer opened; **the panel says otherwise.**
+
+**That reconciles two things this session kept treating as separate:** the console shows
+`FBP:open:0`, `FBP:size:0:1125:2436`, `FBDIAG: OPENBY:fbprobe`, and the user sees a seven-word loader
+message that never changes. **Both are true at once if the kernel's framebuffer writes go somewhere the
+panel is not scanning out.**
+
+**Which is consistent with the boot arguments:** `display-scale` 3 was set to match the reference, the
+panel is 1220x2712, and the foreground buffer the kernel reports is **1125x2436** — a different geometry
+from the panel's. A buffer that is not the panel's active frame is written successfully and shown never.
+
+**This is now the most important open question, and it is checkable:** does the kernel's framebuffer write
+reach the panel's active buffer? The loader has the panel programmed (it printed the mode), so the answer is
+in whether `MiniIOFB`'s published buffer is the same memory the loader's scanout points at.
+
+**Recorded because the user saw it and said it twice, and because a console line is not a picture.**
