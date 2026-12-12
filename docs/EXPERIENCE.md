@@ -10673,3 +10673,46 @@ commpage's syscall table entry that `blr x8` lands on**, because that one pointe
 **Not claimed:** that any of the three fixes makes the Lockscreen appear. **It has not.** The user has seen the
 loader's message and nothing else (15.361), and that is still true after all three fixes. **The fixes made the
 boot last longer and the userland reach further; they did not make a frame reach the panel.**
+
+### 15.378 The persona manifest was missing; writing it cut persona failures from 34 to 6
+
+Read iDroid's `tools/fwprep/data.go` (REFS.md) as REFS.md's entry said to, and it builds the Data volume a
+restore leaves. **One of the files it writes was absent from this port:**
+
+```go
+	// The persona manifest restore leaves for usermanagerd: version 1, no users yet (it
+	// treats that as a first boot after erase install). Kept where it is.
+	persona := filepath.Join(v, "keybags/persona.kb")
+	...
+	"UsePersonaManifestVersion": 1, "UsePersonaGenerationID": 1, "UserPersonaDictionary": map[string]any{}
+```
+
+**Written into this port's build tree at `userland/var/keybags/persona.kb`**, which `build.sh` turns into a
+`var.skel` entry (`/private/var/keybags/persona.kb`) and `init` creates on the flash. The image grew from 1270
+to 1271 blocks and `root/etc/var.skel` gained the entry — both checked.
+
+**Measured effect, run 145 → 146:**
+
+| | 145 | 146 |
+|---|---|---|
+| `persona_find_by_type` failures | **34** | **6** |
+| `service state: running` | 3 | **4** |
+| `service state: xpcproxy` | 4 | 2 |
+
+**A five-fold fall in persona failures and one more job reaching `running`.** So the missing manifest was a
+real defect and this is a real fix, measured on hardware.
+
+**Two of iDroid's three Data-volume facts were already present and are therefore not defects:**
+
+- `private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist` **already exists** in `userland/var/`
+  with `SetupDone: True, SetupVersion: 11, SetupState: SetupUsingAssistant, ForceNoBuddy: True` — so the
+  Setup Assistant is **not** standing between this port and the Lockscreen, and that hypothesis is dead;
+- `/private/var/keybags` at mode 0700 was already in `var.skel`.
+
+**iDroid also records two facts this port should check but which are not yet acted on:** `SBDontLockEver` as a
+managed preference (it switches the lock screen **off**, so it is the opposite of what this objective wants and
+must not be copied), and "missing-hardware daemons disabled" in the job cache. **The second is worth a look: a
+daemon for hardware this phone does not have will fail and can take a job group with it.**
+
+**Not claimed:** that this reaches the Lockscreen. It does not; the panel still shows the loader's message
+(15.361). **It does mean the persona path — the thing every `xpcproxy` job needs — is materially healthier.**
