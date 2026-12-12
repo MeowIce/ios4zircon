@@ -11173,3 +11173,40 @@ session has never instrumented — every attempt went to `posix_spawn`.
 stack dump (`kern.redwood.ustack`), which gave `sc 244` and `sc 0` reliably when every text count failed.
 
 **Recorded as the session's most useful negative result: the exec path is fine.**
+
+### 15.391 SpringBoard is not blocked: its CPU accumulates between dumps
+
+15.376 established that the `sc 0` thread belongs to **SpringBoard**, and that a `sc 0` stack runs through a
+syscall stub. 15.381 established that **SpringBoard is running** (`running tid 196 SpringBoard` on the keeper's
+line). **Run 155 settles the remaining question in the numbers:**
+
+```
+ustack t0 state 0x9 sc 0 ... cpu 29+9356 ms: 1800c0d98 ...
+ustack t0 state 0x9 sc 0 ... cpu 30+9771 ms: 1800c0d98 ...
+```
+
+**Two dumps, same thread, same frames, and the CPU went up: 29 s → 30 s user, 9356 ms → 9771 ms system.**
+
+**A blocked thread cannot accumulate CPU.** So SpringBoard is **running**, not deadlocked — it is executing
+system calls continuously (`+415 ms` of system time between the two samples, which is a lot), and it is
+**spinning or making progress through a syscall loop**.
+
+**And the frames are identical between the two dumps** (`1800c0d98 1800c8e2c 1800d9910 1800c8a88 1800c731c`),
+which means it is in the **same loop** — not progressing past it, but not blocked either.
+
+**So the shape is a busy retry loop in SpringBoard**, which is what a daemon does when a service it needs is
+absent: it asks, gets `ENOENT`, asks again. **That is exactly what iDroid's `launchd.go` comment describes**
+("daemons whose live clients retry-loop on `bootstrap_look_up`") and exactly the class it *keeps enabled* —
+and the reason it says they must be kept is that *disabling* them makes clients loop.
+
+**So SpringBoard is likely looping on a Mach service that is not registered on this port.** `bootstrap_look_up`
+returning `BOOTSTRAP_UNKNOWN_SERVICE` in a loop gives precisely: high system CPU (the syscall), identical
+frames (same call site), no drawing (never reaches its run loop), and no crash.
+
+**The measurement that would confirm it, and it is one line:** SpringBoard's syscall number at each sample.
+`sc` reads `0` for this thread, which 15.377 showed means the field was cleared or never set — **but the
+frames are the same, so a marker on `bootstrap_look_up`'s failure path would fire every iteration and name the
+service.**
+
+**Not done.** Recorded because it is the first statement about SpringBoard that rests on measured numbers
+rather than on a stack alone.
