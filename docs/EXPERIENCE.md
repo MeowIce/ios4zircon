@@ -9810,3 +9810,44 @@ cheaper and uses the sysctl that demonstrably works (run 123).
 
 **Not changed tonight.** The session's real win stands on its own: **the cache fix took the run from 20 s to
 47 s**, four jobs reach `running`, and persona failures fell from 34 to 4.
+
+### 15.358 THE ANSWER: every xpcproxy is blocked inside `posix_spawn`
+
+The direct sysctl sweep worked (`init` now asks `kern.redwood.ustack` for pids 2..47 instead of shelling out
+to `psgrep`), and it returned the thing nine hours of inference could not:
+
+```
+ustack of 15 (xpcproxy):
+ustack t0 state 0x9 sc 244 stops 0 cpu 0+3 ms: 1c2615528 1c2615f54 18dc57f38 ...
+ustack of 18 (xpcproxy):
+ustack t0 state 0x9 sc 244 stops 0 cpu 2+3 ms: 1c2615538 1c2611f14 18dc56f38 ...
+ustack of 19 (xpcproxy):  sc 244
+ustack of 20 (xpcproxy):  sc 244
+```
+
+**`state 0x9` = `TH_WAIT | TH_UNINT`, `sc 244` = `posix_spawn`** (`syscalls.master:244`,
+`AUE_POSIX_SPAWN`).
+
+**Every `xpcproxy` is blocked inside `posix_spawn` and never returns.** That is the whole failure: `xpcproxy`
+exists to call `posix_spawn` for the daemon it was spawned for, and on this port that call does not complete.
+
+**This explains every observation of the session, in one line:**
+
+| observation | explanation |
+|---|---|
+| jobs stop at `service state: xpcproxy` | xpcproxy is inside `posix_spawn`, which never returns |
+| the daemon's binary never runs (no `dyld[15]`, no `check_np`) | `posix_spawn` never got to exec |
+| `KeepAlive` never respawns | launchd still thinks the job is in flight |
+| the kernel's `posix_spawn`-related `ENVV` never fired for backboardd | the exec it precedes never happened |
+| persona errors | a *consequence*: the jobs that would create personas are themselves stuck here |
+| run-to-run differences | how far `posix_spawn` gets before the run ends |
+
+**And it explains why `init`'s own children work perfectly:** `aks_restore`, `fbdisplay`, `fbprobe`,
+`surf_test`, `psgrep` are all started with plain `fork` + `execve`, **never through `posix_spawn`.**
+
+**So the defect is in `posix_spawn` on this port** — not in the display, the personas, the sandbox, dyld,
+`CS_RESTRICT`, the plist, or the loader's heartbeat. All of those were symptoms or red herrings.
+
+**The next step is now a bounded one:** find where `posix_spawn` blocks. It is one syscall path in
+`bsd/kern/kern_exec.c`, and this port already patches it (`spawn_validate_persona`, `spawn_persona_adopt`,
+the xpcproxy idversion hunk) — **the HakiOS review's finding P1 was about exactly those functions.**
