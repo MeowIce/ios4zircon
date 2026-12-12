@@ -3529,3 +3529,51 @@ alike. That is the boundary this session established, and it is not on the kerne
 
 **The goal is not met.** SpringBoard runs, the display driver runs, and the library that would draw into
 it is refused for the one process that owns the display.
+
+### 15.131 The dyld side, read: `PathOverrides` and `Security`
+
+With the kernel side closed (15.119-15.122), read the dyld that decides. The path is:
+
+```
+dyld::ProcessConfig::ProcessConfig(const KernelArgs *)
+    -> ProcessConfig::Process(const KernelArgs *)           0x16e28
+    -> ProcessConfig::Security(Process &, SyscallDelegate &) 0x1760c
+    -> ProcessConfig::PathOverrides(Process &, Security &, Logging &, DyldCache &, …) 0x186f8
+            -> PathOverrides::addEnvVar(…) 0x1888c, called from 0x187a4
+```
+
+`addEnvVar` is where `DYLD_INSERT_LIBRARIES` is handled (`0x18b60`), and it does two things:
+
+```asm
+18b6c  bl   PathOverrides::setString(allocator, &this->insertedDylibs, value)
+18b70  ldr  x8, [x21, #96]        ; the copied string
+18b74  ldrb w9, [x8]
+18b78  cbz  w9, 0x18ae8           ; empty -> nothing to insert
+18b7c  mov  w9, #1
+18b80  str  w9, [x21, #140]       ; "inserted dylibs were given"
+```
+
+So the flag that makes dyld insert anything is `[PathOverrides + 140]`, set only when the copied string is
+non-empty. The kernel proved the string **is** non-empty and exactly right (15.119), so this flag must be
+set — unless `addEnvVar` is never reached, and it is reached only if `PathOverrides`' constructor runs.
+
+`Security` is constructed first, from `Process` (`0x1760c`), and fills nine booleans at offsets 0–8 plus
+one at 9 (`strb` at `0x17630`, `0x17658`, `0x176a8`–`0x176e0`). Offset 0 is set from the first test
+(`cbz w0, 0x17654`), and one of these booleans is what `addEnvVar` consults for `DYLD_*`.
+
+### 15.132 What this means for the diagnosis
+
+The difference between backboardd and SpringBoard is therefore one of those booleans, and the likely
+candidate is the one about the process being restricted or platform-signed. This is now a **narrow,
+locatable question about a struct field**, not a mystery:
+
+1. read the `Security` constructor fully to name each of the nine booleans by the test that sets it;
+2. find which of them `addEnvVar`'s callers consult;
+3. compare that boolean between backboardd and SpringBoard — and the tool for that is already built: the
+   `kern.fb_diag` scratch string can carry one character per boolean from a library that runs in
+   SpringBoard (proving the values in a process where insertion works), and the same values are then
+   *implied* for backboardd by the fact that insertion does not work there.
+
+That is one more session of work on a well-defined target, not an open-ended search.
+
+**The goal is not met.**
