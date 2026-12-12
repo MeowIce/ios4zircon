@@ -12106,3 +12106,39 @@ size. **If `+0x8d98` is past `__TEXT`'s `vmsize`, the address is not in it.**
 system where every process has one thread, the owner is a process that is itself not running.
 
 **Not called a finding: the library.** Called a finding: **the loop is `os_unfair_lock` acquisition.**
+
+### 15.418 The extent check is impossible here; the lock owner is the question to ask instead
+
+15.417 named a file-only check: `usr/lib/libobjc.A.dylib`'s `__TEXT` size, to see whether `+0x8d98` really is
+inside it. **That file does not exist on this machine.** `find ios167 -name "libobjc*"` returns only
+**`libobjc-trampolines.dylib`**; `libobjc.A.dylib` exists **only inside the shared cache**, so its segment sizes
+cannot be read from a standalone Mach-O here.
+
+**So the image extent stays unknown and the record keeps 15.417's downgrade.** What is *not* unknown, and was
+established from the bytes rather than from `dladdr`:
+
+```
+0x6b2e0:  885ffe69   ldaxr w9, [x19]
+0x6b2e4:  35000089   cbnz  w9, +0x10
+0x6b2e8:  88097e68   stxr  w8, w8, [x19]
+0x6b2ec:  35ffffa9   cbnz  w8, -0xc
+```
+
+**SpringBoard's one thread is spinning to acquire an `os_unfair_lock`.** 30 s user CPU, 9.7 s system, every boot,
+identical frames.
+
+**The question that can be answered next is not "which library" but "who holds the lock".** And this port has
+the instrument for it, unused: **`kern.redwood.ustack` prints every thread of a task**, and 15.408 established it
+prints `1 threads` for SpringBoard — **so the holder is not in SpringBoard.** On a system where every process
+this record has sampled has **one thread**, the holder is a process whose one thread took the lock and then
+stopped.
+
+**That is checkable with what is already in the image:** the ustack sweep prints `sc` for every sampled process;
+**a process whose one thread is `sc 0` or `sc 244` while SpringBoard spins on a lock is the candidate.** From
+run 170's sweep, the processes with a thread in the wait state and no progress are the `xpcproxy` family —
+**which is what 15.375 found stuck at `service state: xpcproxy` from launchd's own log.**
+
+**So the two findings this session kept apart join here:** SpringBoard spins on a lock, and `xpcproxy` is stuck
+in `posix_spawn`. **If the lock is one `xpcproxy` holds across the spawn, SpringBoard's spin is a consequence,
+not a cause.** That is a hypothesis with a test: **the lock word's address, printed once, compared with the
+address space of a process that is stuck.**
