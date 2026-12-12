@@ -9999,3 +9999,56 @@ most visible symptom of the one bug.
 **This is a change of understanding worth marking:** nine sections of this record treat "the display stack
 initialises" and "the panel shows nothing" as two problems. **They are one problem and the panel is the
 honest report of it.**
+
+### 15.363 The kernel was raising UFS requests with `dmb sy` and no write-back; fixed, and the run tripled
+
+Read the shared-page handshake from both sides. The kernel's `ufs_request`
+(`bsd/dev/redwood_ufs.c:300`) wrote the request fields and then:
+
+```c
+	ufs_page->ask.request = seq;
+	__asm__ volatile ("dmb sy" ::: "memory");
+```
+
+**`dmb sy` orders stores; it does not write them back to memory.** The loader runs with the MMU off and
+reads the same physical page through a direct map, and it does invalidate before looking
+(`lb_answer_once` calls `dcache_clean_range` over `&p->ask`) — **but an invalidate cannot recover a dirty
+line of the kernel's that never reached DRAM.** So the loader reads the previous contents and never sees the
+request.
+
+**This is the same class of defect as 15.356, on the other side of the same page.** Fixed by cleaning the
+request to the point of coherency before raising it, using the function the file already calls for data:
+
+```c
+	ufs_page->ask.request = seq;
+	FlushPoC_DcacheRegion((vm_offset_t)ufs_page, sizeof(ufs_page->ask));
+	__asm__ volatile ("dmb sy" ::: "memory");
+```
+
+**Verified in the built binary, not just in the source:** `ufs_request` now has **three** `bl
+_FlushPoC_DcacheRegion` calls where it had two (`llvm-objdump -d`).
+
+**Measured effect, run 133 → 134:**
+
+| | 133 | 134 |
+|---|---|---|
+| run span | 07:00:02 → 07:00:65 (**63 s**) | 07:00:05 → 07:03:25 (**200 s**) |
+| `ufs: first read` lines | 0 | **4** |
+| `service state: running` | 4 | 3 + `spawning` 3 + `spawn` 7 |
+
+**The run more than tripled, and the storage is demonstrably in use** (`ufs: first read` four times, which
+never appeared before).
+
+**But `sc 244` is still there — 16 times, up from 10.** So the UFS handshake was **a second real defect**
+and not the one that stops `posix_spawn`. Both are now fixed and both mattered: the storage path works,
+which it did not before.
+
+**And the run's last interesting line is a code-signing fault:**
+
+```
+CODE SIGNING: cs_invalid_page(0x100830000): p=29[logd_helper] final status 0x22000000, allowing (remove VALID)
+```
+
+`allowing (remove VALID)` — the kernel is **de-validating** a page of a spawned process's own text rather
+than rejecting it. Two occurrences (`p=2[aks_restore]`, `p=29[logd_helper]`). **Not fatal by itself, but it
+is the first line in any run that touches the spawned process's pages at all**, and it is worth reading next.
