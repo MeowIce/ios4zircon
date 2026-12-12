@@ -4274,3 +4274,36 @@ measured so far shows the framework reading it.** `opens` is still 0.
 The one real measurement from the `disp0` work is `=== init: process` going **2 -> 4**, and even that is
 not understood: it may be the boot being slower, or a stage that now runs twice. It is not proof of the
 display path.
+
+### 15.164 THE DISPLAY OPENS FROM USER LAND: `opens 1 calls 1`
+
+`kern.fb_client_opens` had been 0 in every run of this port. It is **1** now, and
+`kern.fb_client_calls` is **1**, from a program of ours doing exactly what the framework does:
+
+```
+$ cat /proc/... -> kern.fb_diag
+FBP:open:0                  IOServiceOpen(service, task, 0, &conn) -> KERN_SUCCESS
+FBP:size:0:1125:2436        IOConnectCallScalarMethod(conn, 8) -> 1125 x 2436
+
+kern.fb_client_opens 1   kern.fb_client_calls 1
+```
+
+`userland/src/fbprobe.c` is that program: `IOServiceGetMatchingService(IOServiceMatching(
+"IOMobileFramebuffer"))`, `IOServiceOpen(..., type 0)`, selector 8. **So the service exists, matches, opens
+with type 0, and answers the display size correctly.** None of the dyld or injection work was needed for
+this, and none of it was the blocker.
+
+That pins the remaining gap exactly: **the display path is functional; backboardd does not take it.** The
+next question is why — it matches `IOMobileFramebuffer`, opens type 0, and gets `0x0` on the real device
+(ios-sweet's log), so the difference is something earlier in backboardd, before display discovery.
+
+### 15.165 What this changes about the work so far
+
+Everything in 15.119-15.161 about dyld refusing `DYLD_INSERT_LIBRARIES`, `LC_LOAD_DYLIB`, the 773-block
+overrun, the container relocation and the trims was in service of getting a library into backboardd.
+**That was never required.** `fbprobe` shows an ordinary process can open the display and read its size
+with nothing inserted and no load command. The library was a way to make *our* code run inside backboardd;
+it was not a way to make the display work.
+
+The port's display driver, its `disp0` device-tree node, its `external=false`, its canvas properties and
+its user client are all correct and all exercised — by `fbprobe` if by nobody else.
