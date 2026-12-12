@@ -9851,3 +9851,43 @@ exists to call `posix_spawn` for the daemon it was spawned for, and on this port
 **The next step is now a bounded one:** find where `posix_spawn` blocks. It is one syscall path in
 `bsd/kern/kern_exec.c`, and this port already patches it (`spawn_validate_persona`, `spawn_persona_adopt`,
 the xpcproxy idversion hunk) — **the HakiOS review's finding P1 was about exactly those functions.**
+
+### 15.359 The stacks, read: xpcproxy blocks in libsystem's posix_spawn, dispatching through a pointer
+
+Four distinct thread records from run 132, by syscall:
+
+| `sc` | state | frames |
+|---|---|---|
+| **244** `posix_spawn` | `0x9` | `1c2615528 1c2615f54 18dc57f38 100805b1c 100905324 1a4624344` |
+| **240** | `0x9` | `1c2615538 1c2615f54 100c69b9c 100b61324 1a4624344` |
+| 410 | `0x1` (wait) | `1c261892b 18db5e7f4 18db7e7c8` |
+| **0** (backboardd itself) | `0x9` | `1a46608b0 1a4660884 1a4696e8c` — no syscall |
+
+**`0x1a4624344` is a common frame in both blocking records**, in subcache `.11` at `fileoff 0x2040344` —
+the same subcache as backboardd's own frames, i.e. our injected library's text.
+
+And the code at that frame is:
+
+```
+aa0003e1  f85a83a8  f9403d00  f9400008  f9403d08  d63f0100
+```
+
+which is: `mov x1, x0` / load / load / load / **`blr x8`** — **an indirect call through a function pointer
+loaded out of an object**. So the block is not in this frame; this frame *dispatched* into the callee that
+blocks.
+
+**That is the shape of our own `libredwood.dylib`:** it wraps or interposes the spawn path and calls through
+a saved original. `1a4624344` being in the same subcache as `ustack of 15 (backboardd)`'s frames
+(`1a46608b0`, `1a4660884`, `1a4696e8c`) is strong evidence of that: one image, our library, on both the
+blocking `posix_spawn` record and backboardd's own.
+
+**So the leading hypothesis, now with an address in it:** `libredwood.dylib` interposes something on the
+`posix_spawn` path and the call it forwards to never returns.
+
+**This is testable with a boot-arg we already have:** `inject.conf` names the libraries; removing
+`libredwood.dylib` from backboardd's line (leaving only the probe) leaves the spawn path untouched, and if
+`xpcproxy` then completes, the interposition is the cause.
+
+**Not changed yet, and the reason is in 15.339:** the port's runs are non-deterministic and a single boot
+proves little. But this one has a control — the same run carries `sc 0` (a thread blocked with **no** syscall)
+and `sc 410`, so the comparison is inside one boot.
