@@ -6538,3 +6538,45 @@ to the console and to `redwood_host_keep_add`. `redwood_host_keep_add` needed an
 and every line goes to `kern.redwood.host_keep` where the console ring cannot lose it.
 
 **The goal is not met; the phone is off the USB bus.**
+
+### 15.265 The framebuffer counters were only ever read BEFORE launchd, when they must be zero
+
+`init.c` has a block that reads `kern.fb_client_opens`/`_calls` and prints them repeatedly — but it sits
+**after** `run_rc()`, on the non-handover path. With `handover=1`, `init` `execve()`s into launchd and never
+returns, so:
+
+```
+$ grep -c "init: done"          run113.log  ->  0
+$ grep -c "late fb counters"    run113.log  ->  0
+```
+
+**So every reading of "opens" in this port's logs was taken before launchd existed**, when the answer is
+necessarily 0. backboardd starts later (07:00:42, pid 7) and could open the display at any point after
+that with nothing watching.
+
+Added a watcher forked just before the handover: a child that samples both counters every 0.5 s for ten
+minutes and writes a line to `kern.redwood.host_keep` **whenever a value changes**:
+
+```
+WATCH: opens 1 calls 1
+```
+
+`host_keep` is 64 KB and does not wrap, so the change is recorded wherever in the run it happens, and it
+survives the handover because the child is a separate process that `init`'s `execve` does not touch.
+
+Built without `snprintf` (this file has `printf`/`dprintf` from `libmini/mini.h` and nothing else), by
+formatting the two integers by hand. Verified: `strings obj/init | grep -c "WATCH: opens"` is **1**.
+
+### 15.266 Six instruments, and this was the last one that mattered
+
+| what | instrument | before this section |
+|---|---|---|
+| exec fails | `REDWOOD EXECFAIL` | nothing (15.263) |
+| `abort()` / `os_crash()` | `REDWOOD ABORT` | nothing |
+| ordinary `exit()` | `REDWOOD EXIT` (rv + reason) | nothing |
+| killed by a signal | `userabort:` (24 frames) | nothing |
+| alive and idle | `ustack of <pid>` | nothing |
+| **display opened** | **`WATCH: opens N calls M`** | **only sampled before launchd** |
+
+The last row is the one that would have hidden a success: had backboardd opened the display in any run so
+far, no log would have said so.
