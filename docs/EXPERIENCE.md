@@ -9262,3 +9262,50 @@ The measurement that would make everything else meaningful, and that does not ne
 
 **The goal is not met.** No Lockscreen, no Homescreen. But the port is now characterised well enough to
 know that the next question is "why does the run end at 20 s", not "why is the display black".
+
+### 15.344 Run 127 ends with four daemons alive, and runningboardd at work
+
+The tail of the console, read correctly, is not a dead system:
+
+```
+(pid/13 [runningboardd]) <Notice>: uncorking exec source upfront
+(pid/11 [runningboardd]) <Notice>: created.
+=== end of XNU log ===
+host_keep: 578 bytes into pmsg, 0 lines dropped
+starting Android
+```
+
+**Four daemons are alive and logging in the last second of the run:**
+
+```
+(pid/25 [logd])
+(pid/21 [nullxpc])
+(pid/26 [notifyd])
+(pid/11 [runningboardd])
+(pid/13 [runningboardd])
+```
+
+`runningboardd` — the process manager that starts SpringBoard — is **running and doing work**
+(`uncorking exec source upfront`) when the run ends at 07:00:45.
+
+**And `startup` lower: `logd` and `notifyd` and `nullxpc` all started through launchd and are alive.** Those
+are `user=None` jobs with small MachServices counts, consistent with 15.336's rule.
+
+**So the picture at the end of a run is not "nothing started".** It is: sandbox-free and root daemons run,
+`runningboardd` runs, and the mobile-persona jobs — backboardd above all — do not.
+
+**What is still not read:** the loader's `=== XNU returned to mtkloader: reason N code M` line. It is printed
+by `xnu_returned()` and it is **not in the captured console** — the console ring began after it, or the
+`reason == 1` path skipped the block that would print `tasks`. `host_keep: 578 bytes` and
+`=== end of XNU log ===` are there, which are printed *after* that line, so the line was written to the
+console and **rotated out of the ring before the capture**.
+
+**That is why this session never saw it, and it is a fixable capture problem, not a mystery:** the loader's
+own return summary must go into `pmsg` (like `TASK`/`PROCS` already do) rather than only to the console.
+
+**The next change is therefore tiny and worth more than another instrument:** add the return reason to
+`pmsg_tag()` at `xnu_returned()`, so the reason and code survive into `pmsg-ramoops` where everything else
+already survives.
+
+**The goal is not met**, but the status is now: **four daemons running, `runningboardd` active, and one
+line of the loader's own report missing from the capture.**
