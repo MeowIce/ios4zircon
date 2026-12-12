@@ -5890,3 +5890,53 @@ wall is inside backboardd's own startup, which `ustacks=backboardd` (15.234) wil
 
 **The default build is restored** — `root.apfs` is back to the full `inject.conf` — so the repository is in
 its normal state and the experiment lives in the two boot images.
+
+### 15.237 Proof that `libredwood.dylib` never runs in backboardd, from the library's own first line
+
+`userland/src/inject.c:3102` is a constructor, and its **very first statement** is a diagnostic:
+
+```c
+__attribute__((constructor))
+static void
+redwood_init(void)
+{
+	redwood_diag("diag0");          /* line 3106 -- the first thing it does */
+	const char *name = getprogname();
+	...
+```
+
+`redwood_diag` (`inject.c:72`) **appends** to `kern.fb_diag` — it reads the string, appends `TAG;`, writes
+it back. So if the constructor ran in backboardd, `kern.fb_diag` would read:
+
+```
+ADD0:backboardd;diag0;backboardd;cache;...
+```
+
+What it actually holds, in every run measured (`grep "fb diag:" run113.log`):
+
+```
+ADD0:backboardd      <- the kernel's own mark from exec_inject_env, repeated by the poller
+```
+
+**`diag0` appears zero times in runs 105, 107 and 113.** Since it is the constructor's first statement and
+that constructor appends, its absence means the constructor never ran, which means **the library was never
+loaded into backboardd at all** — not that it loaded and failed later.
+
+That closes the injection question from the other side: `exec_inject_env` puts the variable in the
+environment (proven by `ADD0`), and dyld does not act on it (proven by the absent `diag0`). The two facts
+together are the whole story, and they were each measured separately before this.
+
+### 15.238 What that implies for the two boot images
+
+15.236 built `.work/fb-boot_a.noinject.img` to test whether injection is what stops backboardd. With
+15.237 in hand, the expected result is now clearer:
+
+- **`noinject`**: nothing is injected, so nothing changes for backboardd — but it also removes any cost
+  the loader pays trying to resolve two libraries. **`fb_client_tries` may move or not**; either way it is
+  informative.
+- **`inject`**: the library is asked for and not loaded. If a dyld that is *told* to load a library and
+  cannot is slower or less stable than one that is never told, this image will differ.
+
+The stronger reading is that **injection is not the blocker**, because the library never reaches backboardd
+in the first place — so backboardd's failure to open the display happens with or without our code in it. If
+that is right, `ustacks=backboardd` (15.234) is what will say where it stops.
