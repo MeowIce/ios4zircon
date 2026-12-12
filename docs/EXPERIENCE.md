@@ -8637,3 +8637,45 @@ check whether `prod` shows a zombie.**
 
 **What is now certain, and was not before this run:** backboardd does not get to run. Every theory about
 dyld, signatures, `CS_RESTRICT` or `POSIXSpawnType` was asking about a process that never existed.
+
+### 15.326 Correcting 15.325: backboardd starts in ONE of four runs, so it is a race
+
+The `ustacks: no process called backboardd` of run 123 was taken as the answer. **It is not the whole
+answer**, and counting across runs shows why:
+
+| run | `check_np [*(backboardd)]` | `ENVV` |
+|---|---|---|
+| 118 | 0 | 0 |
+| **120** | **1** | **present in pmsg** |
+| 122 | 0 | 0 |
+| 123 | 0 | 0 |
+
+**Run 120 has `check_np [15(backboardd)]` — the real binary started, and its dyld reached the shared
+region.** And that is the run whose pmsg carries
+
+```
+FBDIAG: ENVV:DYLD_INSERT_LIBRARIES=/redwood/lib/libredwood-probe.dylib:/redwood/lib/libredwood.dylib
+```
+
+**So the injection code DOES run for backboardd when it starts.** `redwood_env_has_dyld` wrote `ENVV`, which
+means the kernel matched the name, built the variable, and reached the point in image activation where it
+records it. The library still failed to load (`PROBE1:backboardd` is absent in run 120), but the exec
+happened.
+
+**What this corrects:** 15.325 said backboardd never starts. It starts **sometimes** — one run in four.
+15.322 said the exec never reaches the injection code. In run 120 it did.
+
+**What survives, and is now the accurate statement:**
+
+1. backboardd starts in a minority of runs (1/4 measured);
+2. when it starts, the kernel's injection code runs and writes `ENVV` (run 120);
+3. even then the library does not load — no `PROBE1:backboardd` in run 120;
+4. when it does not start, the process is gone by 12 s and launchd leaves the job at `xpcproxy`.
+
+**So there are two separate faults, not one:** an intermittent failure to start at all, and a further
+failure to load the library even when started. Conflating them is what produced the contradictory
+explanations of 15.322–15.325.
+
+**The next run needs to distinguish them, and it can:** if `check_np [*(backboardd)]` is present, read
+`ENVV` and `PROBE1`; if absent, read nothing further about dyld. A single run only ever reports on one of
+the two faults.
