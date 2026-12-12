@@ -12072,3 +12072,37 @@ image base in an arm64e iOS 16.5 build is a small offset — **inside the first 
 thing to compare is the **code bytes** at that offset (which 15.413 already read for the same library) against
 `objc4`'s `objc_msgSend` slow path and class-realization loop, which is a five-minute check against a public
 source tree rather than another boot.
+
+### 15.417 The loop is an `os_unfair_lock`-shaped CAS, and `dladdr`'s answer may be the nearest image
+
+Read the code at the frame 15.413 identified (`subcache .01` + `0x6b31c`), unaligned to any assumption:
+
+```
+0x6b2dc:  b9401ac8   ldr   w8, [x22, #0x1a8]     <- a 32-bit status word
+0x6b2e0:  885ffe69   ldaxr w9, [x19]             <- atomic load-acquire of a lock word
+0x6b2e4:  35000089   cbnz  w9, +0x10             <- if held, skip the store (retry)
+0x6b2e8:  88097e68   stxr  w8, w8, [x19]         <- try to take it
+0x6b2ec:  35ffffa9   cbnz  w8, -0xc              <- store failed: retry from ldaxr
+```
+
+**That is `os_unfair_lock`'s fast path**, exactly: `ldaxr` the lock word, if zero `stxr` to take it, retry on
+failure. `0x6b2d0: mov w9, #1` is the value it tries to store; `0x6b300: mov w1, #0x10000` is a flags argument
+to the call that follows.
+
+**So SpringBoard is not "looping in libobjc" in the sense of class realization.** It is **spinning to acquire a
+lock**, and `dladdr` named `libobjc.A.dylib` because that is the **nearest image at or below the address** — which
+is `dladdr`'s documented behaviour, and does not mean the address is inside `libobjc`'s own ranges.
+
+**So 15.415's "the loop is in the Objective-C runtime" is downgraded to what `dladdr` actually said: the address
+is at or above `libobjc.A.dylib`'s base in that image order.** The image *name* is what the tool returns; the
+image *extent* was never checked.
+
+**How to check the extent, and it is a file-only step:** `libobjc.A.dylib`'s own Mach-O in the cryptex
+(`usr/lib/libobjc.A.dylib`, a real file — the cache loader prints `/usr/lib/libobjc.A.dylib`) has `__TEXT` with a
+size. **If `+0x8d98` is past `__TEXT`'s `vmsize`, the address is not in it.**
+
+**What is certain and measured tonight, and does not depend on that:** SpringBoard's single thread spins in an
+`os_unfair_lock` acquire, 30 s of CPU, no progress, every boot. **The lock's owner is the question**, and on a
+system where every process has one thread, the owner is a process that is itself not running.
+
+**Not called a finding: the library.** Called a finding: **the loop is `os_unfair_lock` acquisition.**
