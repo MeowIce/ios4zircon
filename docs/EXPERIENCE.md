@@ -8917,3 +8917,63 @@ every instrument I add reports on one side of it or the other. The next work sho
 rather than observe it** — specifically, to stop starting usermanagerd from `init` (which is now shown to
 make things worse or at least different) and instead find why the launchd job dies at `xpcproxy`, which was
 the original configuration and is the configuration Apple ships.
+
+### 15.333 Why xpcproxy dies, and why the three programs init runs do not
+
+The two halves fit together and explain every observation at once.
+
+**`xpcproxy` cannot apply its sandbox profile.** Its own binary says what it needs:
+
+```
+$ strings -a usr/libexec/xpcproxy | grep -i sandbox
+Unable to unpack container_id
+Unable to unpack sandbox profile
+Sandbox
+com.apple.app-sandbox.read
+```
+
+**And this kernel has no Sandbox MAC policy that can answer it.** The policy that loads says so itself:
+
+```
+Security policy loaded: Seatbelt sandbox policy (stand-in) (Sandbox)
+```
+
+and `bsd/kern/kern_minimac.c` registers exactly one hook:
+
+```c
+	.mpo_vnode_check_signature = miniamfi_vnode_check_signature,
+```
+
+**No `mpo_proc_check`, no `mpo_vnode_check_exec`, no spawn-attribute handling, no profile store.** So when
+`xpcproxy` asks this kernel to apply a named profile to a spawning job, there is nothing to apply it with,
+and the job never reaches its `exec`.
+
+**That explains the divide cleanly:**
+
+| how a process is started | result |
+|---|---|
+| `init` forks + execs it directly (`aks_restore`, `fbdisplay`, `fbprobe`, `surf_test`, `psgrep`) | **works, every time** |
+| launchd → `xpcproxy` → exec | **fails, every time** — sandbox profile cannot be applied |
+
+And it explains why `SOURCE_ATTACH, code = 0` succeeded: the bootstrap port is handed over by launchd
+*before* the sandbox step, so the failure is after that and before `exec`.
+
+**It also explains the intermittency without a race.** Runs differ in whether the job shows the error
+because the kernel returns an error to `xpcproxy` (`Unable to unpack sandbox profile` is xpcproxy's own
+message when it cannot get one), and xpcproxy's handling of that error is not observable from outside. The
+"race" of 15.327 was a mis-reading of `check_np` (15.329), not a race.
+
+**What this means for the goal, stated plainly:** no launchd job can run on this port until the kernel can
+apply a sandbox profile, because every LaunchDaemon goes through `xpcproxy`. **backboardd is a
+LaunchDaemon. The window server, and therefore the Lockscreen, cannot start without this.**
+
+**Two ways forward, and they are not equivalent:**
+
+1. **Give the kernel a Sandbox policy that accepts and drops profiles** — a `mpo_vnode_check_exec` /
+   scan-attribute hook that returns 0 without storing anything. Small, and matches what the stand-in already
+   claims to be. The security trade is explicit: every job runs unsandboxed, which is the same state the
+   init-spawned programs are already in.
+2. **Run the window server outside launchd** — start backboardd from `init` directly, as a test. Cheaper and
+   cruder: it proves whether a working backboardd produces a frame, without fixing the app model at all.
+
+**1 is the correct fix; 2 is the fast experiment.** Neither has been done yet.
