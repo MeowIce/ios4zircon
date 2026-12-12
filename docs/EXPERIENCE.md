@@ -6027,3 +6027,39 @@ Every comparison and every instrument that can be built without the phone has be
 **The goal is not met and cannot be advanced further without the phone.** It has not answered `adb` or
 `fastboot` since run 117 and does not enumerate on the USB bus, so the power hold that would restore it
 cannot be issued over USB.
+
+### 15.243 A better stack trigger than the timed one: `kern.redwood.ustack=PID`
+
+`ustacks_at=20` (15.234) samples everything at one instant and depends on the run lasting 20 s. There is
+a **direct** way, and it was already built and shipped:
+
+`bsd/dev/redwood_ustack.c` — `sysctl kern.redwood.ustack=PID`:
+
+> every thread of that process by its user registers and frame pointers, **as kept lines**
+> (osfmk/kern/bsd_kern.c, `redwood_task_ustacks`). For a daemon that answers nobody and in which no
+> thread of a library of ours runs ... this asks nothing of the process itself.
+
+**kept lines** is the important part: they go through `redwood_keep` and therefore into
+`kern.redwood.host_keep`, the 64 KB buffer the loader sends over USB whole. Nothing is lost to the console
+ring, and the target process is not disturbed beyond a task reference.
+
+And `userland/src/psgrep.c -stack` already does the whole job (`psgrep.c:166`): it finds the processes whose
+path matches and writes each pid to that sysctl:
+
+```c
+	if (sysctlbyname("kern.redwood.ustack", NULL, NULL, &pid, sizeof(pid)) != 0) { ... }
+```
+
+So one line answers the last open question:
+
+```
+/redwood/bin/psgrep -stack backboardd SpringBoard
+```
+
+Added to `rc.jobs` (both copies), verified in `root.apfs` (`psgrep -stack present: True`), and the boot
+image rebuilt.
+
+**Why both triggers are kept.** `ustacks_at=20` fires whether or not the user domain ever starts, so it
+answers even if `com.redwood.demo` never runs. `psgrep -stack` runs inside the user domain, so it sees
+backboardd with the right pid and asks at the moment the job runs. One of the two will speak; if the first
+does, the second is redundant; if the second does, it names the process by path rather than by a timer.
