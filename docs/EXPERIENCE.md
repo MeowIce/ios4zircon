@@ -9615,3 +9615,42 @@ differ at all.
 
 **The next measurement is one grep of the kernel's own SMP log**, which is `psci_smp.c`'s: it prints each
 `CPU_ON` and its answer. If a second core is being started, that code says so and says which.
+
+### 15.353 The second core is by design, at 28 s — and the run ends at 20 s
+
+15.352 flagged a second core starting under `cpus=1` as an anomaly. **It is not.** The kernel starts it
+deliberately, and says so (`iokit/Kernel/GenericARMPE.cpp:332`):
+
+```c
+	/*
+	 * The slower cores (an L2 access penalty, the loader's "small-core") are started 28 seconds
+	 * later (boot-arg small_cores_after=S; 0: at once). With all seven from the start the lock
+	 * screen came 1.5 s later than with the four big ones alone (26.5-27.0 s after the kernel
+	 * began instead of 25.3-25.5 ...). With the slower cores joining once the lock screen is
+	 * there: 25.3 s and 36 s.
+	 */
+	uint32_t later = 28;
+	PE_parse_boot_argn("small_cores_after", &later, sizeof(later));
+```
+
+**And the comment contains the number this session has been missing all night: on a working port the
+Lockscreen arrives 25.3-27.0 seconds after the kernel starts.**
+
+**This port's runs end at 20 s.** So:
+
+1. the second core is *normal*, at `small_cores_after` (28 s by default);
+2. this port never reaches it, because the run ends first;
+3. and the target — a Lockscreen — is **five to seven seconds later** than where every run has stopped.
+
+**So the runs are ending ~5 s before the work they are waiting for would have finished.** That is not a
+theory: it is the port's own comment giving the timing of a successful boot, against this port's measured
+20 s.
+
+**The obvious thing to change, and it is one boot-arg: make the run last longer than the work.**
+`loader_return_after` is 350 s and does not fire; the watcher is 430 s and does not fire; the run ends at
+20 s. **So it is not any of those three timers** — which means something else ends it, and that is now the
+single question standing between this port and its own documented Lockscreen time.
+
+**Recorded as the finding it is: the port's runs stop at 20 s, a known-good boot takes 25-27 s to show a
+Lockscreen, and the mechanism that ends the 20 s run is not one of the three timers this session has
+checked.**
