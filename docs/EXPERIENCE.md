@@ -14024,3 +14024,40 @@ the first name. **Every sweep in this document before 15.469 came from a compari
 
 **Not claimed: what SpringBoard waits on.** Claimed: **the sweep is fixed, SpringBoard is swept every 40 s, and 1.3% of
 a core is confirmed over 190 s.**
+
+### 15.470 The settled picture, on an instrument that finally works
+
+With `strlen` (15.469) the kernel sweep reaches SpringBoard every 40 s. **Two samples ~190 s apart, run 208:**
+
+| field | sample 1 | sample 2 |
+|---|---|---|
+| `state` | `0x9` (`TH_WAIT\|TH_UNINT`) | `0x9` |
+| `sc` | **0** | **0** |
+| `bh` | **0 = `kThreadWaitNone`** | **0** |
+| `wq` | `fffffff2378ba6b8` | **the same value** |
+| cpu | **33+9454 = 42.454 s** | **35+9874 = 44.874 s** |
+| frames | `1e1d47f50 1e1d32830 1800c8e2c 1800d9910 1800c8a88 1800c731c 1a4614ddc 1a464e968` | **same run** |
+| `pager` | 0 waits | **0 waits** |
+| `ufs` | 7979 requests, 0 ms ReadBlocks | 8057, **0 ms** |
+
+**The wait queue address is the SAME in both samples** — `fffffff2378ba6b8`. **That is new and it matters:** 15.452
+found the *frames* move; here the **queue does not**. So the thread is enqueued on **one queue** for at least 190 s, and
+the frame differences between samples are register noise in a truncated ring, not progress.
+
+**So the settled statement, and every clause is measured on a working instrument:**
+
+> SpringBoard's only thread is enqueued on **one** kernel wait queue (`0xfffffff2378ba6b8`) for ≥190 s, in
+> `TH_WAIT|TH_UNINT` with **no syscall**, **no block hint**, **no pager wait** and **no storage traffic**, consuming
+> **1.3% of a core**.
+
+**`wq` being identical across 190 s and `bh` being `None` together say the wait is a plain `assert_wait` on a
+`thread_wakeup` that has not come** — because a mutex would set `bh = 1` (every other thread in the dump has that), and
+a port receive would set `bh = 2`.
+
+**The one thing the record still lacks is which `assert_wait` site.** And it is now a *bounded* question: the queue
+address is stable, so **the next run can print the queue's owning symbol** by resolving `0xfffffff2378ba6b8` against
+the kernel's data symbols — **`waitq` structs embedded in globals appear as `symbol + offset`, and this is one grep on
+the host, not a boot.**
+
+**Recorded as the first section whose every clause survives its own doubt, because the instrument it uses is finally
+correct.**
