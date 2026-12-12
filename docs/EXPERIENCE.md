@@ -5940,3 +5940,49 @@ together are the whole story, and they were each measured separately before this
 The stronger reading is that **injection is not the blocker**, because the library never reaches backboardd
 in the first place — so backboardd's failure to open the display happens with or without our code in it. If
 that is right, `ustacks=backboardd` (15.234) is what will say where it stops.
+
+### 15.239 The "diag0 never appears" conclusion, verified against the sysctl's own write path
+
+15.237 concluded the library never loads into backboardd, from `diag0` being absent. That inference is
+only sound if a user-space write to `kern.fb_diag` can succeed at all — otherwise the absence proves
+nothing. Checked in the kernel's own handler:
+
+```c
+int
+sysctl_io_string(struct sysctl_req *req, char *pValue, size_t valueSize, int trunc, int *changed)
+{
+	...
+	/* attempt to set read-only value */
+	if (valueSize == 0) { return EPERM; }
+	/* make sure there's room for the new string */
+	if (req->newlen >= valueSize) { return EINVAL; }
+	/* copy the string in and force nul termination */
+	error = SYSCTL_IN(req, pValue, req->newlen);
+	pValue[req->newlen] = '\0';
+```
+
+`redwood_fb_diag[256]` is declared `SYSCTL_STRING(..., CTLFLAG_RW ...)`, so `valueSize` is 256 and
+`redwood_diag` writes `newlen = strlen(buf) + 1` — a couple of dozen bytes. `newlen < 256`, so the write
+is accepted; `CTLFLAG_LOCKED` takes the sysctl lock and changes no permission.
+
+**So a write from `libredwood.dylib` would have landed, and `diag0` would have been in the string. It was
+not, in runs 105, 107 and 113.** The library never reached backboardd's constructor.
+
+### 15.240 What has actually been established this session, without a working phone
+
+| claim | how it was checked | verdict |
+|---|---|---|
+| the display service matches and opens | `fbprobe`: `open:0`, `1125x2436` | **works** |
+| the framebuffer matches the working reference | property names, `setNumber` keys, 16/16 selectors, swap ABI, registration order | **identical** |
+| `IOMFBDisplayRefresh` was missing | it was, and is now published from inside `publishModes()` | **fixed** |
+| backboardd execs and launchd reports running | `check_np [7(backboardd)]`, `service state: running` | **runs** |
+| backboardd opens the display | `opens 0`, zero selectors | **no** |
+| the injected library reaches backboardd | `diag0` absent while the write path is proven live | **never loads** |
+| launchd panics on backboardd | 0 `non-platform binary` lines after the fix | **fixed** |
+| any run panicked | `panic(cpu` count 0 in runs 110-117 | **none** |
+| the keybag chain | seven defects found and fixed, all verified in the binaries | **complete** |
+
+Two things remain, and both need the phone: whether backboardd's own startup blocks (which
+`ustacks=backboardd` at 20 s answers directly), and whether a frame ever reaches the panel.
+
+**The goal is not met.** The phone has not been on the USB bus since run 117.
