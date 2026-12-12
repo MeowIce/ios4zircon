@@ -11723,3 +11723,36 @@ hook (`redwood_exitname`) and `kern.redwood.ustack`'s neighbour in `bsd/kern/ker
 `SpringBoard` to `redwood_exitname` prints its exit reason** — it is currently `usermanagerd,backboardd`.
 
 **That is one boot-argument change and it names the reason directly.**
+
+### 15.407 The exit hook is armed and did not fire in run 165; the exit itself reproduces
+
+15.406 found SpringBoard absent from the second ustack sweep and read that as "it exited". **Run 165 reproduces
+exactly that:**
+
+```
+sweep 1 (12 s):  ustack of 5, 9, 11, 12, 13, 14, 15, 18, 19, 24, 26
+sweep 2 (40 s):  ustack of 5, 13, 14, 16, 17, 18, 19, 24, 28
+```
+
+**pid 12 is again in the first and absent from the second.** So the exit is **reproducible across two boots**,
+which is stronger than 15.406 could claim.
+
+**And `REDWOOD EXIT` did not print for it.** Checked, not assumed:
+
+- the hook's gate is `redwood_sig_wanted(p->p_comm)`, and SpringBoard's `p_comm` is `SpringBoard`;
+- the boot argument is **in the loader binary** — `strings .work/fb/mtkloader.bin` gives
+  `redwood_exitname=usermanagerd,backboardd,SpringBoard` exactly;
+- `redwood_exit_name` is `char[128]` and the string is 35 bytes, so it is not truncated;
+- `redwood_exit_note` parses the argument on first use (`redwood_exit_name_read`).
+
+**So one of these is true, and the evidence above rules out most of them:** the hook is not called on the path
+SpringBoard takes to exit, or `p_comm` at that moment is not `SpringBoard`.
+
+**The second is testable and is the likeliest:** `p_comm` is written by `exec` and truncated to 16 bytes —
+`SpringBoard` is 11, so the name is fine — **but `redwood_exit_note` runs from `exit_with_reason`, and a process
+that dies by *signal* or by `task_terminate` may not pass through it.**
+
+**What the record has, and it is enough for the next run:** SpringBoard's absence from the 40 s sweep reproduced
+in two consecutive boots, and the exit hook — armed correctly and present in the binary — did not report it.
+**The next instrument is `redwood_exit_note`'s sibling for the signal path (`psignal_internal`, where `REDWOOD
+SIGNAL` already exists and does print), which would catch a signal death the exit path misses.**
