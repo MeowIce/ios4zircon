@@ -10859,3 +10859,43 @@ useful *because* it cannot be true. `HDR: read ok` prints `resid` and the magic 
 and neither the ok nor the err line follows, that call **blocked in `vn_rdwr`**, and it is the same
 `TH_WAIT|TH_UNINT` shape as everything else. **One line per call, keyed by a sequence number rather than a pid,
 and printed to the console (which is not truncated) rather than to `host_keep`, would settle it.**
+
+### 15.383 The sequence numbers work: an `enter header read` with no `leave`, 97 markers later
+
+Moved the exec-path markers from `redwood_host_keep_add` (pmsg) to `printf` (console) and keyed them by a
+monotonic counter instead of a pid, because 15.382 showed counts from either channel are not measurements.
+
+**The console mangles the same way pmsg does** — run 149 has `M0.1: enter auuhorize si`, `M0.116: anter
+audhorize size`. **So the lossy copy is not pmsg's fault; the ring is being read with characters dropped.**
+
+**But the sequence numbers survive, and that is the whole point.** Run 149's numbers, sorted, with the gaps:
+
+```
+after 19 -> 116   (missing 96)
+after 175 -> 347  (missing 171)
+after 347 -> 467  (missing 119)
+```
+
+**And the lines that bracket the first gap are:**
+
+```
+M0.19:  enter header read
+M0.116: enter authorize size 922912
+```
+
+**So the call that printed `M0.19: enter header read` never printed its `leave header read` line, and by the
+time control came back the counter had advanced 96 places.** That is a **block inside the header read**
+(`vn_rdwr` at `mach_loader.c:3801`) — and it is the same `TH_WAIT|TH_UNINT` shape as everything else tonight.
+
+**The small gaps (1–5) are dropped lines, not blocks**, and they are distinguishable: a block consumes *many*
+sequence numbers before the next line appears, because other spawned processes keep printing. **A dropped line
+consumes none.**
+
+**So the measurement that finally works is this one**, and it took replacing the channel and the key both:
+- **channel**: `printf` to the console, not `redwood_host_keep_add` to pmsg;
+- **key**: a monotonic counter, not the pid;
+- **signal**: a `leave` line that is absent **and** a large jump in sequence numbers, not a count.
+
+**What it says about the failure: the blocked call is the Mach-O header `vn_rdwr`**, which is what
+`exec_activate_image` → `execsw[0].ex_imgact` → `mach0_imgact` reaches before anything else. **That is the
+function 15.369 named, now confirmed by a method that cannot be fooled by truncation.**
