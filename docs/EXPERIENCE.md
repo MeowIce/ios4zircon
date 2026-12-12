@@ -11756,3 +11756,33 @@ that dies by *signal* or by `task_terminate` may not pass through it.**
 in two consecutive boots, and the exit hook — armed correctly and present in the binary — did not report it.
 **The next instrument is `redwood_exit_note`'s sibling for the signal path (`psignal_internal`, where `REDWOOD
 SIGNAL` already exists and does print), which would catch a signal death the exit path misses.**
+
+### 15.408 WITHDRAWN: SpringBoard does not exit. 15.406 and 15.407 were a grep artifact
+
+15.406 read "pid 12 absent from the second sweep" as SpringBoard exiting. 15.407 said the exit reproduced across
+two boots. **Both are wrong, and the error is mine.**
+
+**`ustack of 12 (SpringBoard)` appears TWICE in run 166's pmsg.** The second one is mangled by the ring —
+`us5ack o" 12 (SpringBoard)` — and my `grep -c "ustack of 12 (SpringBoard)"` counted **1** because the ring had
+dropped the characters the pattern required.
+
+**And both dumps say `1 threads`.** So SpringBoard:
+- **is alive at 12 s and at 40 s** (and `keeper` says `running tid 195 SpringBoard` at 36.031 s);
+- **has exactly one thread at both samples.**
+
+**So 15.391 ("accumulates CPU"), 15.398 ("the main queue is not drained") and 15.402–15.405 all stand**, and the
+"it exited" turn in 15.406/15.407 is withdrawn completely. **Nothing exited.**
+
+**The lesson is the one this record keeps paying for, in a new form:** a grep that requires exact text is a
+*measurement of the ring's integrity*, not of the kernel. **`grep -c` on a lossy stream returns a number that
+looks like a count and is not one.** The correct way to count a known string here is a pattern that tolerates
+the lossy characters (`springboard)`, case-insensitive, no prefix) — which finds both at once.
+
+**State of the finding, at the strength the evidence supports:** SpringBoard runs for the whole capture with one
+thread, does Mach IPC (659 calls), burns CPU, never drains its main queue, and never draws. **Its thread count
+is 1 at 12 s and 1 at 40 s**, so the two threads seen at `create -> 0 threads now 3` (15.403) were gone **before
+the 12 s sample**, and the `THR` line's queue of 3 was momentary.
+
+**That is where the next question actually is:** a `bsdthread_create` that reports success and a queue that reads
+3 immediately, and a task that has 1 thread ten seconds later — **inside ten seconds, without an exit and
+without a signal.**
