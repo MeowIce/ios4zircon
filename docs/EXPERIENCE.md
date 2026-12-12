@@ -13081,3 +13081,41 @@ decides it with no new code.
 
 **Not claimed: what the pointer is.** Claimed: **it is a pointer, not a lock, and four hypotheses that said "lock"
 are withdrawn.**
+
+### 15.442 The pointer CHANGES between samples: the loop is live, not stuck
+
+15.441 said a pointer that changes between two samples means the loop is making progress. **Run 184 has both
+samples, and it changes — address and value both:**
+
+| sample | `x19` (address) | `[x19]` (value) | cpu |
+|---|---|---|---|
+| 12 s | `0x20d86afa8` | `0x20d86bdc8` | 28+9363 |
+| 40 s | `0x1e1d480e0` | `0x1e1d47f28` | 29+9773 |
+
+**Different address, different value, and 410 ms of new CPU between them.** (The second sample's frames are the same
+five plus one more, `1800b0d98` — a call site one level shallower.)
+
+**So SpringBoard is not stuck on one word.** It is **looping over changing heap objects**, which is the difference
+between a retry that never converges and **a walk that keeps finding new things.**
+
+**And that changes what the failure is.** 30 s of CPU with a *changing* pointer is not a lock and not a stall on one
+value: it is **`objc` doing work it never finishes** — a class-realisation or category/lazy-load walk that keeps
+finding images to process. **With `dyld4::prepare` → `notifyObjCInit` above it (15.435), that is libobjc processing
+the image notification and iterating over a list that does not terminate.**
+
+**And 15.438's read-only window is back in play, differently:** `_objc_map_images` builds a `std::vector` inside
+`withReadOnlyMemory`. **If the allocation cannot satisfy, `push_back` retries or the vector reallocates forever** —
+and a `std::vector` that keeps growing (or a retry that keeps allocating) **is a changing pointer and 30 s of CPU.**
+
+**So the two best-evidenced facts now point the same way:**
+
+1. the pointer changes → the loop is live, and it is a walk/allocation loop (this section);
+2. the walk is `_objc_map_images`, which allocates inside a read-only window (15.438-15.439).
+
+**The test that separates them and is cheap: how many images.** `_objc_map_images`'s `count` argument is the length of
+the vector. **If the port's dyld reports a count the runtime never finishes consuming — or a count that grows —
+the fix is in what dyld reports, not in the runtime.** That is one number, and `notifyObjCInit`'s `info` carries the
+loader, so a hook on the runtime side can print `count`.
+
+**Not claimed: which of the two.** Claimed: **the loop is live and changing, in `_objc_map_images`, which is the
+function that allocates inside dyld's read-only window.**
