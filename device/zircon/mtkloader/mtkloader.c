@@ -263,6 +263,7 @@ static void lb_serve(uint64_t seconds);
 static int lb_answer_once(void);
 static uint64_t lb_ms(void);
 static int ufs_read10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize);
+static int ufs_write10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize);
 static int ufs_find_part(const char *name, uint32_t bsize);
 
 static int lb_serve_armed;
@@ -4521,16 +4522,13 @@ misc_requested(uint32_t bsize)
 	blocks = ufs_xnu_blocks;
 	ufs_xnu_lba = saved_lba;
 	ufs_xnu_blocks = saved_blocks;
-	/* the block that holds offset 1 MB, and the one after it, in case the line straddles them */
 	uint64_t at_lba = lba + 0x100000 / bsize;
+	uint32_t found_at = 0;
+	int found = 0;
+
 	if (blocks < 0x100000 / bsize + 2 || ufs_read10(2, (uint32_t)at_lba, 2, bsize)) {
 		return 0;
 	}
-	/*
-	 * One megabyte in: the first kilobytes of misc are Android's bootloader control block and
-	 * its command structs, which the bootloader rewrites (measured: a request at 2048 came back
-	 * with the first eleven bytes replaced by the BCB). The rest of the 4 MB partition is zeros.
-	 */
 	for (uint32_t at = 0x100000 % bsize; at + sizeof(want) - 1 <= 2 * bsize; at++) {
 		uint32_t k = 0;
 
@@ -4538,13 +4536,33 @@ misc_requested(uint32_t bsize)
 			k++;
 		}
 		if (k == sizeof(want) - 1) {
-			out("  misc asks for XNU\n");
-			return 1;
+			found = 1;
+			found_at = at;
+			break;
 		}
 	}
-	return 0;
+	if (!found) {
+		return 0;
+	}
+	out("  misc asks for XNU\n");
+	/*
+	 * Consume the request. Without this the line in misc survives every boot, so a single
+	 * request re-armed XNU on every reset -- and because loader_return_after is 0, XNU has no
+	 * timed return, so the phone bootlooped with no way back to Android but a power key.
+	 *
+	 * pmsg_take() already consumes its flag by overwriting it; this is misc's equivalent. The
+	 * block is written back with the match zeroed, which leaves the rest of misc untouched.
+	 */
+	for (uint32_t k = 0; k < sizeof(want) - 1; k++) {
+		ufs_buf[found_at + k] = 0;
+	}
+	if (!ufs_write10(2, (uint32_t)at_lba, 2, bsize)) {
+		out("  request cleared\n");
+	} else {
+		out("  the request could not be cleared\n");
+	}
+	return 1;
 }
-
 
 static uint32_t lb_served;              /* requests answered since the jump */
 
@@ -4816,6 +4834,38 @@ static int ufs_flag(uint8_t opcode, uint8_t idn, uint32_t *value)
 	return 0;
 }
 
+/*
+ * SCSI WRITE(10): 0x2A, and the data moves the other way. ufs_scsi() is read-only in two places --
+ * the UPIU's flags byte (0x40 is "device to host") and the transfer direction -- so the write path
+ * is its own short function rather than a flag threaded through the tested read one.
+ */
+static int ufs_write_scsi(uint8_t lun, const uint8_t *cdb, unsigned cdb_len, uint32_t len)
+{
+	volatile uint8_t *u = ufs_upiu(0x01), *r = ufs_ucd + UFS_UCD_RSP;
+
+	u[1] = 0x20;                                    /* host to device, simple task */
+	u[2] = lun;
+	u[12] = (uint8_t)(len >> 24);
+	u[13] = (uint8_t)(len >> 16);
+	u[14] = (uint8_t)(len >> 8);
+	u[15] = (uint8_t)len;
+	for (unsigned i = 0; i < cdb_len; i++) {
+		u[16 + i] = cdb[i];
+	}
+	if (ufs_xfer(1, len, 2000)) {                   /* 1: host to device */
+		return -1;
+	}
+	if (r[0] != 0x21 || (r[6] && !r[7])) {
+		out("  write answer: type ");
+		out_hex(r[0]);
+		out(", response ");
+		out_hex(r[6]);
+		out("\n");
+		return -1;
+	}
+	return 0;
+}
+
 /* a SCSI command reading len bytes (or none); the SCSI status (0 good, 2 check condition, sense printed), -1 if no answer */
 static int ufs_scsi(uint8_t lun, const uint8_t *cdb, unsigned cdb_len, uint32_t len, int quiet)
 {
@@ -4860,6 +4910,15 @@ static int ufs_read10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize
 			    (uint8_t)(blocks >> 8), (uint8_t)blocks, 0 };
 
 	return ufs_scsi(lun, cdb, sizeof(cdb), blocks * bsize, 0);
+}
+
+/* the only write this program makes: consume a misc request */
+static int ufs_write10(uint8_t lun, uint32_t lba, uint16_t blocks, uint32_t bsize)
+{
+	uint8_t cdb[10] = { 0x2a, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba, 0,
+			    (uint8_t)(blocks >> 8), (uint8_t)blocks, 0 };
+
+	return ufs_write_scsi(lun, cdb, sizeof(cdb), blocks * bsize);
 }
 
 static void ufs_gpt_print(uint8_t lun, uint32_t bsize)

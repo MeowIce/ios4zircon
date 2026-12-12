@@ -7287,3 +7287,65 @@ test. **The underflow cannot be reached.** Left unchanged.
 **Why this belongs in the record:** the change was described, justified and written — and it would have
 added a branch to the one function whose output matters most, to fix a bug that a ten-line test says is not
 there. Catching it cost one compile and one run.
+
+### 15.291 The bootloop: a permanent misc request, and a kernel with no timed return
+
+The phone bootlooped on slot A and never came back to Android. Two independent defects, either of which
+alone would have been survivable:
+
+**1. `misc_requested()` read the request and never cleared it** (`mtkloader.c:4509`). `pmsg_take()`
+consumes its flag by overwriting it with `-`:
+
+```c
+	for (k = 0; k < n; k++) {
+		d[at + k] = '-';
+	}
+```
+
+`misc_requested()` only compared bytes and returned 1. So a request written to `misc` once armed XNU on
+**every subsequent boot**, forever.
+
+**2. `loader_return_after=0`.** Building the hand-over image passed `-DXNU_WDT_SECONDS=420
+-DXNU_WATCH_SECONDS=430` but never `-DXNU_RETURN_AFTER`, so it stayed at its default `"0"`, which
+`loader_return_timer_init()` treats as "no timer":
+
+```c
+	if (!PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds)) || seconds == 0) {
+		return;
+	}
+```
+
+With no timed return, the only way out of XNU was the 31-second hardware watchdog — which resets the
+machine but re-enters the loader, which found the same uncleared request. **Loop.**
+
+Together: XNU could not return by itself, and the request that started it was immortal.
+
+**Fixed both:**
+
+- `misc_requested()` now zeroes the matched bytes and writes the block back, so a request means "run once".
+  This needed the loader's first-ever write path: `ufs_write_scsi()` (SCSI `WRITE(10)`, 0x2A, UPIU flags
+  `0x20` for host-to-device, `ufs_xfer(1, ...)`) and `ufs_write10()`. It is a separate function rather
+  than a flag through the tested read path, so the read path is untouched.
+- `-DXNU_RETURN_AFTER=\"350\"` builds a kernel that hands itself back at 350 s, inside the 420 s watchdog.
+  **The value must be quoted**: passed bare, the macro expands to `350` instead of `"350"` and
+  `XNU_BOOT_ARGS` becomes a syntax error. That cost one failed build.
+
+Verified in the built loader: `strings | grep` finds both `request cleared` and
+`loader_return_after=350`. Image rebuilt: 76,088 B program, 36,508,569 B compressed Image.
+
+**What this means for the next run:** the first boot after flashing runs XNU and consumes the request; if
+XNU hangs, it now returns by itself at 350 s instead of depending on a watchdog that loops. Android comes
+back either way.
+
+### 15.292 What I got wrong on the way, recorded so it is not repeated
+
+Three confident claims this session that the evidence refuted:
+
+| claim | refuted by |
+|---|---|
+| "a misc request creates a boot loop" | runs 112/114 have `misc said XNU` **and** `starting Android` |
+| "the loader binary is not in the boot image" | it is, inside the LZ4 legacy stream; a raw search cannot see it |
+| "`XNU_CORES=1` + watcher starves the kernel" | the static assert allows it and the watcher runs on its own core |
+
+**Each was asserted before being checked.** The checks that refuted them took one command each. The lesson
+is not "be careful" but "run the one command before the paragraph".
