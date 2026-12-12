@@ -10716,3 +10716,31 @@ daemon for hardware this phone does not have will fail and can take a job group 
 
 **Not claimed:** that this reaches the Lockscreen. It does not; the panel still shows the loader's message
 (15.361). **It does mean the persona path — the thing every `xpcproxy` job needs — is materially healthier.**
+
+### 15.379 Dropping `chronod` and `analyticsd` made it worse; reverted
+
+iDroid's `tools/fwprep/launchd.go` carries a curated list of daemons that **"spin-loop or stall backboardd"**
+when the hardware behind them is absent. Cross-referencing it against this port's job list found exactly two
+in common: **`com.apple.analyticsd`** and **`com.apple.chronod`**. `build.sh` already had a `DROP_JOBS`
+mechanism, and its own comment recorded a past finding (`com.apple.chronod: no widget extensions, run 326`).
+
+Dropped both (the image went 1271 → 1270 blocks and neither appears in run 147's console at all, which is the
+check that the drop took effect). **Measured result, three runs, same image otherwise:**
+
+| run | change | `service state: running` | stuck at `xpcproxy` |
+|---|---|---|---|
+| 145 | — | 3 | 4 |
+| 146 | + persona manifest | **4** | **2** |
+| 147 | + drop chronod/analyticsd | **3** | **4** |
+
+**So the drop undid the previous run's gain.** 4 → 3 running, and `xpcproxy` 2 → 4: two more jobs back to being
+stuck. **iDroid's list is right for iDroid and wrong here**, at least for these two labels — this port starts
+its jobs differently (`launchd` from `mkjobs.py`, no AppExtensions table), and `chronod` is the timeline daemon
+SpringBoard's widgets and the lock screen's clock ask for.
+
+**Reverted: the two labels are back on the list, and only the persona manifest stays.**
+
+**The lesson, recorded because it is the third time tonight:** a reference that works elsewhere is a
+**hypothesis** until measured here. iDroid's `persona.kb` finding was a real defect (34 → 6 failures); its
+`disabled.plist` finding is real for iDroid's job set and a regression for this one. **Both came from the same
+file and only measurement separated them.**
