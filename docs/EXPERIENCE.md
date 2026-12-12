@@ -13736,3 +13736,35 @@ are one-line changes and neither needs a boot argument.
 
 **Recorded because the tracer is now proven to work, and the failure is in its gate rather than in the instrument —
 which is the first time tonight that has been true.**
+
+### 15.461 The tracer's gate is now right, and the boot has drifted: run 201 reaches launchd but never sweeps
+
+15.460 found `p_pid == 12` was a pid collision. **Re-gated on the process name (`redwood_is_springboard`,
+`strncmp(p_comm, "SpringBoard")`) and rebuilt with `INJECT=""`, as runs 195-197 were. Run 201:**
+
+| check | result |
+|---|---|
+| boot reaches launchd | **yes** — `handover: giving` ×4, 265,813 bytes of console |
+| `BLK` lines | **3**, all `caller fffffff007302af8` = `_task_wait_to_return + 0x80` |
+| **real `ustack of` sweeps** | **0** |
+
+**So the name gate did not catch SpringBoard either, and the sweeps stopped.**
+
+**Three things are now entangled and should be separated before another run:**
+
+1. **the tracer fires only for a task-exit wait** — `_task_wait_to_return`, both with the pid gate and the name gate.
+   **That is `launchd`'s orphan reap, not SpringBoard.** So either SpringBoard never calls `thread_block_reason`
+   (it blocks through a path that does not go there — `assert_wait` + `thread_block` variants), **or it does and the
+   20-line cap was already spent on the reap**;
+2. **the sweeps did not run in run 201** while they did in 195-197, and the only difference is the tracer. **A
+   `thread_block_reason` that walks `current_task()` on every block is called on every context switch** — that is a
+   hot path, and `redwood_is_springboard` does a `get_bsdtask_info` + `strncmp` **on every block in the system**;
+3. **so the instrument is plausibly the reason the sweeps stopped.**
+
+**That is the honest read and it is testable in one boot:** raise the cap from 20 to 200 and remove the name gate
+entirely, printing only when `redwood_blk_count < 4` **on a timer**, or better — **gate on `current_thread()->block_hint
+== kThreadWaitNone && reason == 0`**, which costs no name lookup and is exactly the state 15.454 measured.
+
+**Not claimed: that the tracer broke the sweeps.** Claimed: **the sweep ran in 195-197 without the tracer and not in
+201 with it, the tracer's gate runs `get_bsdtask_info` on every block in the system, and the first blocks it caught are
+launchd reaping, not SpringBoard.**
