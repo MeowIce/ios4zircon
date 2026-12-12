@@ -13424,3 +13424,32 @@ never again.
 **Recorded because it is the third withdrawal of a *measurement attempt* rather than of a claim** (15.444 and this one
 are the type), and because the next session should not repeat the three modes: **`kpcb` is for signals, `kstackptr` is
 the stack top, and `copyin` cannot read kernel memory.**
+
+### 15.451 The rate, corrected twice: SpringBoard does ~7.9% of a CPU, and the sweeps cannot see past 40 s
+
+15.447 said 411 ms in 28 s (1.5%); 15.450 withdrew it. **Read the same two samples again, all fields:**
+
+```
+cpu 35+9673   ->   cpu 37+9889
+```
+
+**2 s user + 216 ms system = ~2.2 s of CPU across 28 s = 7.9% of one core.** Not 1.5% and not 100%. **So SpringBoard
+is neither blocked nor spinning: it is a live loop doing a little work per iteration**, which is what a walk that
+faults, waits, and continues looks like.
+
+**And the total says more than the rate:** 35 s user + 9.7 s system by the 40 s sample. **SpringBoard had already done
+45 s of CPU work in 40 s of wall** — more than one core's worth, across its threads. **So it is not starved and not
+early in its work: it has done a great deal and has not finished.**
+
+**The obvious next question — "does it ever finish?" — cannot be answered with the sweeps as configured.**
+`ustacks_at=20` fires once, and the second series is the port's own second sweep; **nothing fires after 40 s**, and
+run 190's 12-minute attempt produced **zero** new `ustack of 12` (the phone was healthy, `adb get-state` = `device`,
+the pmsg was the same 34,632 bytes).
+
+**So the measurement that is missing is a LATER sweep, and it is one boot arg:** `ustacks_at` takes a list. **The
+next run should sweep at 12 s, 60 s and 300 s** — then "still at the same PC at 300 s" and "moved on" are
+distinguishable, and the answer to "does the walk finish" becomes a measurement instead of a guess.
+
+**Recorded because it is the third correction of the same number (15.419 said 30 s CPU, 15.447 said 1.5%, this says
+7.9%), and because the arithmetic that fixes it — total CPU against wall time, and a sweep schedule — is the part that
+should survive.**
