@@ -3668,3 +3668,71 @@ platform-signing bit, the kernel already has the hook to clear it (`redwood_inje
 
 **The goal is not met.** SpringBoard runs and is injectable; the display driver runs; backboardd is the
 one process that is never given its library, and the reason is now one field of one struct.
+
+### 15.138 `Security` read fully: two fields, and neither can differ
+
+Read `ProcessConfig::Security` (`0x1760c`) instruction by instruction:
+
+```asm
+1762c  bl   SyscallDelegate::internalInstall()
+17630  strb w0, [x19]              ; security[0] = internalInstall
+17638  ldr  x0, [x20, #104]        ; Process::envp
+17644  bl   __simple_getenv(envp, "DYLD_SKIP_MAIN")
+1764c  cset w8, ne
+17658  strb w8, [x19, #9]          ; security[9] = DYLD_SKIP_MAIN present
+1765c  ldr  w8, [x20, #144]
+17660  cmp  w8, #1                 ; some Process flag == 1
+17668  ldrb w8, [x19]
+1766c  cbz  w8, 0x17690            ; only if security[0]
+17670  ldr  x0, [x20, #112]
+1767c  bl   __simple_getenv(envp2, "dyld_flags")
+17688  bl   hexToUInt64
+1768c  str  w0, [x20, #128]
+```
+
+so `Security` has **two** interesting fields and neither can separate the two daemons:
+
+- `security[0]` = `SyscallDelegate::internalInstall()`, which is
+
+  ```asm
+  2f408  mov  x8, #68719411200
+  2f40c  movk x8, #16516          ; 0x10D0000000
+  2f410  ldr  w8, [x8]
+  2f414  and  w0, w8, #0x1
+  ```
+
+  — a read of the **commpage**, filled once by `commpage_update_dyld_flags` from the kernel global
+  `dyld_flags` and identical in every process;
+- `security[9]` = `__simple_getenv(Process::envp, "DYLD_SKIP_MAIN")`, and no `DYLD_SKIP_MAIN` is set
+  anywhere on this system.
+
+**So `Security` is identical for backboardd and SpringBoard, and cannot be the difference.** 15.136's
+hypothesis is disproved by reading it, and that is recorded rather than left standing.
+
+### 15.139 Where the search stands after reading everything
+
+Everything that has been *read* is now accounted for:
+
+| read | conclusion |
+|---|---|
+| `kern_exec.c` injection path | correct, measured end to end (`SEEN`/`ADD0`/`ENV1`, right value) |
+| `PathOverrides` constructor | walks `Process::envp` unconditionally; no gate |
+| `PathOverrides::addEnvVar` | sets `[+140]` when the string is non-empty |
+| `ProcessConfig::Security` | two relevant fields; both identical across processes |
+| `SyscallDelegate::internalInstall` | a commpage bit, shared by all processes |
+
+and the device says:
+
+| experiment | result |
+|---|---|
+| probe library for SpringBoard | **loads**, `environ` has the variable |
+| probe library for backboardd | does not load |
+| the window-server library for backboardd | does not load |
+
+So the difference is **not** in the code paths read so far. What has not been read is
+`PathOverrides`' use of `Security`, and the `Process` struct's field at `+144` — the one compared to 1 at
+`0x17660`. That comparison gates the `dyld_flags` read, and it is the only remaining branch in this
+constructor that depends on the process rather than on a shared value.
+
+**The goal is not met.** The port runs SpringBoard, runs the display driver, and cannot get a library into
+backboardd for a reason that has now been narrowed to a single field of `Process`.
