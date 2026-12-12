@@ -12649,3 +12649,35 @@ chronod up, SpringBoard does not draw — **the chain has another link this port
 
 **Not claimed: that chronod is the last link.** Claimed: with it running, the spin persists; so the next link is
 between SpringBoard's request and its reply, and it is not chronod's absence.
+
+### 15.432 Apple's own launchd is PID 1, so the demand path is not a bootstrap-registration gap
+
+15.431 said the demand path (launchd starting a job because a Mach service it advertises is looked up) is the
+defect, and that the next question was `stage0`'s bootstrap registration. **Checked and it is not that:**
+
+- `stage0.c` mounts `/dev/md1` on `/redwood` and **`execve`s `/redwood/sbin/init`**, replacing itself;
+- `init.c`'s own header says it hands over with **`exec /sbin/launchd.ios`**, "which turns process 1 into the iOS
+  launchd";
+- **and on this port's `flash` root there is no `launchd.ios` at all** — `build.sh:39`: "the root is the iOS
+  volume: its `/sbin/launchd` is Apple's, there is no launchd.ios", and `find` over `/home/meowice/k/hk` returns
+  **no file by that name**. `ios167/rootfs/sbin/launchd` is 541,600 bytes and is Apple's.
+
+**So `init` execs Apple's `/sbin/launchd`, which becomes PID 1 and owns its own bootstrap port.** There is no
+gap between `stage0` and the bootstrap namespace: **the process registering `com.apple.chronoservices` is Apple's
+launchd, and the process asking for it is SpringBoard.**
+
+**Which means the demand path is *inside Apple's launchd* and should simply work** — and run 181 shows `chronod`
+spawning at load but **not on demand**, with SpringBoard still spinning. **So the request is not being made, or is
+made and not answered, and the answer is on the client side, not launchd's.**
+
+**And 15.424-15.425 already showed what is on the client side: `SpringBoard` waits for something that no one
+answers, with one thread and a lock.** So the two findings are the same finding from opposite ends: **SpringBoard
+makes a synchronous request and never gets a reply, and the service it asks for runs and is not asked.**
+
+**The next measurement is therefore on the request itself:** `kern.redwood.ustack` on SpringBoard shows the frames
+of the thread at the lock (15.413), and what is needed now is the frames *after* the lock is acquired — which the
+same dump has, further down: `1a4614ddc 1a464e968 1a46261cc 1a46242e0`. **Those four frames have not been
+resolved.** They are the call path that leads into the lock, and they name the request.
+
+**Not done.** Recorded with the routing question closed: it is not `stage0`, not the bootstrap port, and not
+launchd's ability to start the job.
