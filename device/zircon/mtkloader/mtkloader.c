@@ -937,7 +937,18 @@ static uint32_t build_device_tree(uint64_t dt_pa, uint64_t rd_pa, uint64_t rd_si
 	dt_prop_u64(&w, "dram-base", XNU_PHYS_BASE);
 	dt_prop_u64(&w, "dram-size", XNU_MEM_SIZE);
 	dt_prop_u32(&w, "debug-enabled", 1);
-	dt_prop_u32(&w, "display-scale", 2);
+	/*
+	 * What MobileGestalt answers "main screen scale" from: 2 device pixels per point for 720px,
+	 * 3 for the larger panels. The framework's FBSDisplayMode validity check reads it, and an
+	 * iPhone X surface (1125x2436) at 3 gives 375x812 pt while at 2 it gives 562.5x1218 -- a
+	 * non-integer width, which is the shape of the "FBSDisplayMode cannot be configured as
+	 * requested" failure recorded on sibling ports.
+	 *
+	 * `refs/hakios-xnu-kernel/xnuloader/loader.c:3083` computes exactly this:
+	 *     dt_prop_u32(&w, "display-scale", (PHONE_WIDTH == 720) ? 2 : 3);
+	 * This panel is 1220 wide, so the rule gives 3. The value here was hard-coded to 2.
+	 */
+	dt_prop_u32(&w, "display-scale", (PANEL_W == 720u) ? 2 : 3);
 	dt_prop_u32(&w, "display-rotation", 0);
 	dt_prop_str(&w, "psci-method", "smc");
 	static const uint8_t wifi_address[6] = { 0x02, 0x52, 0x44, 0x57, 0x00, 0x01 };

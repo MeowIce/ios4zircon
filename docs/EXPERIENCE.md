@@ -7509,3 +7509,44 @@ downstream is backboardd. If it returns 0, one of the three facts above is wrong
 `fbdisplay` output will name which, because it prints the count and the first entry's properties.
 
 **Not verified:** the runtime value. Everything above is the code path and the tree, read statically.
+
+
+### 15.297 `display-scale` was 2; the rule every working port uses gives 3
+
+Found by reading the reference source rather than reasoning, per AGENTS.md.
+
+`refs/hakios-xnu-kernel/xnuloader/loader.c:3083` computes the value:
+
+```c
+	/* what MobileGestalt answers "main screen scale" from: 2 device pixels per point for 720x1640 */
+	dt_prop_u32(&w, "display-scale", (PHONE_WIDTH == 720) ? 2 : 3);
+```
+
+`refs/ruby-ios-bringup/docs/en/04-display.md:14` states the same rule from a port that reached a live
+lock screen:
+
+| Stage | Value | Note |
+|---|---|---|
+| iOS surface | 1125×2436 logical | `display-scale=3`, offsets 22/18 |
+
+**This port's `mtkloader.c:940` had `dt_prop_u32(&w, "display-scale", 2);` hard-coded.** With a
+1125x2436 surface that gives **562.5 x 1218 pt** — a non-integer width. At 3 it gives **375 x 812 pt**,
+which is exactly an iPhone X and is what `FBSDisplayMode`'s validity check expects.
+
+Changed to the same expression the reference uses, so the value follows the panel:
+
+```c
+	dt_prop_u32(&w, "display-scale", (PANEL_W == 720u) ? 2 : 3);
+```
+
+`PANEL_W` is 1220, so this port now publishes **3**.
+
+**Scope of the claim:** `display-scale` is read by userspace (MobileGestalt, then `FBSDisplayMode`), not
+by the kernel — grepping `MiniIOMobileFramebuffer.cpp` shows it read at `:585` only as a property source
+for user space, so this cannot disturb the framebuffer path. It is verified as *built*, not as *effective*:
+the value it should produce, and the failure shape it addresses, are both documented on ports that hit
+it, but this port has not yet run with it.
+
+Also checked and **not** a defect: the driver's `1125x2436` against the panel's `1220x2712` is a
+deliberate render-at-iPhone-size-then-scale-bilinearly design (`MiniIOMobileFramebuffer.cpp:209`,
+tunable `fb_filter`), and Android's own DSI mode confirms the panel really is `1220x2712`.
