@@ -14301,3 +14301,57 @@ is the next thing to name** — `assert_wait_deadline`'s caller, which the choke
 
 **Recorded because the record has now measured the same loop from four angles and every angle says "alive, waiting on
 a condition", never "deadlocked".**
+
+### 15.480 `cpu_idle_latency` is 0, so every delay BLOCKS instead of spinning — which explains the CPU, not the stall
+
+15.479 said the thread is in a 541 µs retry loop. **Read why it blocks rather than spins** (`clock.c:1585`):
+
+```c
+if (ml_delay_should_spin(interval) || get_preemption_level() != 0 || ml_get_interrupts_enabled() == FALSE) {
+    machine_delay_until(interval, deadline);            /* spin */
+} else {
+    assert_wait_deadline((event_t)clock_delay_until, THREAD_UNINT, deadline);   /* block */
+    thread_block(THREAD_CONTINUE_NULL);
+}
+```
+
+**And `ml_delay_should_spin` (`machine_routines.c:2445`):**
+
+```c
+if (cdp->cpu_idle_latency) {
+    return (interval < cdp->cpu_idle_latency) ? TRUE : FALSE;
+} else {
+    /* Early boot, latency is unknown. Err on the side of blocking, which should always be safe, even if slow */
+    return FALSE;
+}
+```
+
+**`cpu_idle_latency` is 0** — `cpu.c:807` zeroes it, and it is only set from
+`in_processor_info->powergate_latency` (`machine_routines.c:1501`), which this port's platform code does not fill.
+
+**So EVERY `clock_delay_until` on this port takes the blocking path, even for 541 µs.** XNU's own comment calls that
+"slow" but "safe".
+
+**What that explains, exactly:**
+
+| measurement | explained? |
+|---|---|
+| **1.3% of a core** | **yes** — a 541 µs `thread_block` per iteration instead of a spin |
+| the thread is `TH_WAIT\|TH_UNINT` in `clock_delay_until` | **yes** — the blocking path |
+| `WQT_QUEUE`, `bh = None`, no pager/storage/mutex | **yes** — it is a deadline wait, always |
+| **a 36-hour stall where SpringBoard never reaches `main`** | **NO** |
+
+**Withdrawn, precisely: this makes every delay slow, not endless.** The thread wakes, re-blocks, 4,431 times — **and
+that is a live loop that would finish, however slowly.** **A 541 µs nap cannot stall a process for hours.**
+
+**So 15.479's "polling loop" is right about the mechanism and wrong about it being the cause of the stall.** The loop
+is the *shape* of the CPU consumption; **the reason it never finishes must be that it is called an unbounded number of
+times — which is a caller that never reaches its exit condition.**
+
+**And that caller is the one thing still unnamed.** `clock_delay_until` is called from `cpu.c:624` only in the `wfi ==
+2` debug path (not enabled), so **the loop's caller is reached through the public `clock_delay_until` symbol from code
+the grep did not cover** — most likely **this port's own `redwood_*` code or a vendor driver**, and that is `grep
+redwood_` in `osfmk/` and `bsd/`, not a boot.
+
+**Recorded because `cpu_idle_latency = 0` is a real, fixable defect in this port** (every delay blocks), **and because
+saying it does NOT explain the stall is the honest half.**
