@@ -11493,3 +11493,35 @@ the two-second block never runs, and the main queue is not being drained.
 **And it sharpens what to look for:** SpringBoard spawns successfully and its main queue does not run a block two
 seconds later, so **it is a live process whose `main()` has not reached the point where the run loop starts
 draining** — or it is draining a different loop than `dispatch_get_main_queue()` feeds.
+
+### 15.400 THE ANSWER: the main queue is not drained at all, and the constructor runs first
+
+Added a `dispatch_async` beside the 2-second `dispatch_after`, both posting to `dispatch_get_main_queue()` from
+the constructor. **Run 164, with the library confirmed loaded (`PROBE3yes:SpringBoard` twice):**
+
+```
+RLOOP: install 0828045d2c0     <- printed
+RLOOP: async:  (0)             <- never
+RLOOP: inside: (0)             <- never
+```
+
+**Neither block ran.** A `dispatch_async` needs only the queue to be drained; a `dispatch_after` additionally
+needs the run loop to service its timer. **Neither fired, so the main queue is not being drained at all.**
+
+**And the constructor demonstrably ran** — `RLOOP: install` is printed from inside `watch_main_loop()`, which is
+called from the constructor's thread, and `PROBE1`/`PROBE3yes` come from the same constructor.
+
+**So the sequence in SpringBoard is: dyld loads the inserted library, the constructor runs and reaches
+`watch_main_loop()`, and then the main queue never services a single block for the rest of the boot.**
+
+**That is a narrow and specific state.** It is not a deadlock (CPU accumulates, 15.391), not a blocked syscall
+(Mach IPC works, 15.392), and not a missing service. **It is a process whose `main` does not get to the point
+where libdispatch drains the main queue** — i.e. **SpringBoard is still inside its start-up, after the
+constructors and before `UIApplicationMain`'s run loop.**
+
+**What is between those two points, in order:** `SpringBoard`'s `main()` → `UIApplicationMain` → the run loop's
+first drain. **Anything that blocks there blocks exactly this way**: no queue, no observer, no wallpaper, no
+lock screen, no frame — and a process that is alive and has burned CPU.
+
+**That is where the search belongs now**, and it is the first time this session has pointed at a specific
+interval in a specific process rather than at a mechanism.
