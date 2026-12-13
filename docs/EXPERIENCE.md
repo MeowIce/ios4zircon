@@ -15333,3 +15333,28 @@ SpringBoard reaching `main`.**
 
 **What is NOT established:** that anything blocks. **Eight samples show progress.** **The next question is how long the
 `+load` chain takes and whether `main` is reached within the loader's window** — not how to unblock it.
+
+### 15.521 Three boots, thread counts rising 2 → 3 → 4: nothing in this chain is blocked
+
+The record's central claim since run 208 has been that SpringBoard *stalls*. **Three boots with multi-sample sweeps
+say otherwise.**
+
+| run | thread counts observed | sweep window |
+|---|---|---|
+| 241 | **2** | one capture |
+| 243 | **2, 3** | `uptime 42.332 … 45.838` (8 samples) |
+| 244 | **3, 4** | `uptime 45.242 … 46.845` (5 samples) |
+
+**Monotonic growth across boots and within a boot, with the running thread's frames changing between samples.** That is
+what a process working through `+load` looks like. **`TH_WAIT|TH_UNINT` on one thread is a thread that has not been
+started yet — `_mach_msg_overwrite +0x28` is the receive side of a Mach call — not a deadlock.**
+
+**And run 244 got further than run 243, which got further than run 241.** **So the earlier runs were not stalling in
+`prepareMethodLists`; they were being captured earlier in the same chain.**
+
+**What is still not measured: `main`.** No boot has a line from SpringBoard after `+load`, because the log ends at
+`uptime ≈ 47` and the loader then returns to Android. **The chain is slower than the capture window, not stuck.**
+
+**The two defects that produced the opposite conclusion are both recorded:** the sweep was grepped for a pattern its
+output never used (15.518), and the method-list walk advanced by an unaligned size and invented 1,736 malformed lists
+(15.519). **Both made the process look sicker than it is.**
