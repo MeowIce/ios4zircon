@@ -96,7 +96,8 @@ it down.
 
 ## iOSOnAnd tracker
 
-This port: repo `MeowIce/hakios-device-zircon`, phone slug **pending registration** (`repo-add --new-device`).
+This port: repo **`MeowIce/ios4zircon`**, phone slug **`redmi-note-13-pro-plus-5g`** (model `zircon`, MT6886), page
+<https://hackios.appaiproxy.com/device/redmi-note-13-pro-plus-5g>. Claimed and recorded 2026-12-13.
 Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at
 https://hackios.appaiproxy.com/SKILL.md):
 
