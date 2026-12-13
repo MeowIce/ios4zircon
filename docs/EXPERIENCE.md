@@ -14997,3 +14997,49 @@ the Metal patch is a candidate for this one** because `+load` methods and image 
 
 **The next two actions, both reads:** (a) does `mkjobs.py` generate jobs for `profiled`, `tccd`, `NanoRegistry`, and why
 do they not start; (b) apply iDroid's two QuartzCore patches and see whether `notifyObjCInit` returns.
+
+### 15.504 THE SEARCH NAMES THE MECHANISM VERBATIM, AND THIS PORT IS MISSING THE DAEMONS
+
+`tiann/iDroid`'s `tools/fwprep/launchd.go:250-253` says it in a comment, and it is issue #43:
+
+> **`com.apple.nanoregistryd`, `com.apple.nanoregistrylaunchd`: NanoRegistry. On the first boot of a Data volume
+> `profiled` sets TCC overrides while SpringBoard waits for its migration, and `tccd` asks NanoRegistry for the paired
+> devices: with the daemon gone `tccd` never answers, and the boot stays on the Apple logo (issue #43).**
+
+**"The boot stays on the Apple logo"** — **this port's symptom exactly.**
+
+**And this port has 28 LaunchDaemons, none of them `tccd`, `profiled` or either NanoRegistry job:**
+
+```
+com.apple.SpringBoard  com.apple.backboardd  com.apple.logd  com.apple.containermanagerd
+com.apple.usermanagerd  com.apple.powerd  com.apple.fseventsd  com.apple.distnoted
+com.apple.notifyd  com.apple.syslogd  com.apple.cfprefsd  com.apple.lsd  ...
+```
+
+**iDroid's `launchdCoreKeepLabels` — the set whose jobs stay completely untouched — includes seven of these that this
+port does not run:**
+
+| missing | iDroid's reason |
+|---|---|
+| **`com.apple.tccd`** | **the daemon in the issue-#43 chain** |
+| `com.apple.securityd` | code signing / trust evaluation |
+| `com.apple.trustd` | certificate trust |
+| `com.apple.configd` | network configuration |
+| `com.apple.timed` | system clock — **`deadline` arithmetic depends on it** |
+| `com.apple.powerexceptionsd` | power assertions |
+| `com.apple.MobileFileIntegrity` | AMFI's userland side |
+
+**And `launchdReenabledLabels` has 15 more this port lacks**, including `com.apple.dasd` (wallpaper store),
+`com.apple.assistantd`, `com.apple.locationd`, `com.apple.mobile.lockdown`.
+
+**So the record now has a concrete, sourced gap:** the userland is missing the daemons iDroid found necessary, **starting
+with `tccd` and NanoRegistry, which its own comment says leaves the boot on the Apple logo.**
+
+**What is NOT yet established: that adding them fixes SpringBoard's stall.** The stall is inside `dyld::prepare`
+(15.435-15.486), **which runs before `main`** — **but `profiled` setting TCC overrides "while SpringBoard waits for its
+migration" is a wait that could be what `+load` is doing.**
+
+**The next action is a read of `mkjobs.py` to see how the 28 were chosen, then add `tccd` and the NanoRegistry pair.**
+
+**Recorded because the search produced a mechanism, a quoted cause, and a list — the first time this session has had all
+three from an external source.**
