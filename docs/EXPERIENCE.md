@@ -15221,3 +15221,35 @@ not change (the `redwood_sellock` address was set before its run, and `ustacks=S
 
 **Not claimed: that the sweep now works.** Claimed: **the sweep's silence in runs 235/236 was a 60-second deadline, not a
 parse failure, and the loader is now rebuilt.**
+
+### 15.518 WITHDRAWN, and `ustacks` was never silent: the sweep works, its line was grepped wrong
+
+**Two of this record's own instruments were misread, and both changed conclusions.**
+
+**First, the sweep.** Runs 232-240 were reported as *"sweep = 0"* because the check was `grep -c "ustack of 12"`.
+**`ustacks_task` prints `ustacks: SpringBoard[17] 2 threads, shared cache slide 0x0, uptime 52.238, at 42238111`
+(`user_exception_trace.c:252`).** The sweep fired in every one of those runs. **The `ustacks_at=20 → 60 → 25` changes,
+the stale-loader theory, and 15.515/15.516's "the parse fails" were all chasing a pattern that never matched the output.**
+
+**Second, the timebase.** 15.517 read `UTF 13000000` as `1300000` and concluded a tenfold mismatch. **The raw bytes say
+seven digits, so the value is 1,300,000, and `CNTFRQ_EL0` reads `13000000` — thirteen million.** The two disagree by
+exactly ten, and **`rtclock_sec_divisor` is 13,000,000**, taking its value from `clock_timebase_init`, not from
+`gPEClockFrequencyInfo`.
+
+**And the deadline arithmetic is exact.** Two probe calls armed in `ustacks_init`:
+
+| probe | interval | fired | `fire − arm` |
+|---|---|---|---|
+| 1 s | `UTP10 237082503` | — | — |
+| 25 s | `UTP25 549082504` | **`UTFIRE25 549096408`** | 13,904 ticks = 1.07 ms |
+
+With `UTNOW 224082583`: **`UTP10 − UTNOW = 12,999,920`** and **`UTP25 − UTNOW = 324,999,921`**. At 13 MHz those are
+**0.99999 s and 24.99999 s**. **`clock_interval_to_deadline` is correct, `thread_call_enter_delayed` runs a delayed call,
+and the sweep fires after the process exists.**
+
+**`timebase_frequency_hz` being ten times low is real but harmless:** `machine_routines.c:2411` is its only consumer, the
+WFE event-stream bit index. **It does not feed any deadline.**
+
+**So every timer hypothesis in 15.476/15.479/15.517 is dead, and `ustacks` is a working instrument.** The stall it
+reports is real: **`ustacks: thread 0xec: 0x1c26114f0 …` is still in `libobjc`'s `prepareMethodLists` at uptime 52 s,
+long after the process started.**
