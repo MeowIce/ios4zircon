@@ -1777,6 +1777,19 @@ static void rescue_state(void)
 		out(" heartbeat ");
 		out_dec(*(volatile uint64_t *)kva_to_pa(xsyms.live + 8));
 	}
+	/* 15.523: the reset reason from the SoC s own register, instead of inferring it from four
+	 * disarmed watchdogs. +0x0c is the watchdog status word (fbdiag.c reads the same one),
+	 * +0x20 the software reset, +0x24 the last reset source on this chip. */
+	{
+		uint32_t st = rd32(TOPRGU_BASE + 0x0c), sr = rd32(TOPRGU_BASE + 0x20), ls = rd32(TOPRGU_BASE + 0x24);
+
+		out(" wdt_status ");
+		out_hex(st);
+		out(" sw_reset ");
+		out_hex(sr);
+		out(" last_src ");
+		out_hex(ls);
+	}
 	out("\n");
 	show_panic_string(&xsyms);
 	if (!xsyms.msgbufp || !xnu_fp[3]) {

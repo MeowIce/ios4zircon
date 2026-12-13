@@ -15386,3 +15386,22 @@ only Android's own boot files (dated Sep 24), not the XNU run.**
 
 **The `HALT` prints are correct but in the wrong function** — they instrument a path this boot never takes. **They should
 move to the panic path, or the reset source should be read from the SoC's own reset-reason register.**
+
+### 15.523 The reset is NOT from the kernel, and `hv_wdt_pet` does not extend the run
+
+Two instruments were added to the halt path and **neither printed in any run**:
+
+| print | placed in | appeared? |
+|---|---|---|
+| `HALT caller/fp/reboot` | `halt_all_cpus()` | **no** |
+| `PR type/caller/now` | `PEHaltRestartInternal()`, the single funnel every halt and restart goes through, panic path included | **no** |
+
+**So the kernel never asks to reset.** The reset arrives from outside it.
+
+**And the SoC register agrees that nothing is a hardware watchdog timeout:** `wdt_status 0x0`, `sw_reset 0x0`. `last_src 0x40002000` has **bit 30** set, which `coreboot`'s `wdt_common.h` names `MTK_WDT_STA_SW_RST` — **a software reset**. But **that value is byte-identical across four separate runs** (`0x40002000` every time), so it is most likely **the previous Android boot's residue**, read before anything this run updated it. **Not a live record of this run's cause.**
+
+**`hv_wdt_pet=1` was tried and made no difference** — the run ended at `07:00:37` instead of `07:00:47`, which is *earlier*, and no sweep fired. **That mechanism belongs to Qualcomm Haven** (`loader_return.c` calls it *"the Qualcomm hypervisor's virtual watchdog"*; the search confirms Gunyah's `gh_virt_wdt.c` is the implementation and crosvm's GenieZone page lists no virtual watchdog). **MediaTek GenieZone does not expose it, so the `smc #0` is a no-op here.**
+
+**What is left, and it is outside the kernel:** the SoC's own watchdog armed by something the kernel started, or the firmware's power-management. **The port's `MiniWatchdog.cpp` header records that `watchdogd` crashes without a fake `IOWatchdog` service** — so *something* in this stack expects a watchdog to exist.
+
+**Also measured and worth keeping:** **boot timing varies by more than the sweep margin.** Run 248 reached handover and printed 20 SpringBoard lines but **no sweep at all** (`ustacks_at=28`), while run 243 got 8 sweeps from `uptime 42.332`. **A single capture per boot is not a reliable sample; the sweep has to start earlier or repeat on a fixed kernel-clock grid.**
