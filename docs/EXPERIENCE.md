@@ -15102,3 +15102,36 @@ multiple of ARM_PGBYTES, and we don't want to leave a ragged non-PAGE_SIZE-align
 
 **Recorded because it is the strongest external lead of the session: a sibling SoC, the same iOS build, reaching the goal,
 with a page-table granularity bug documented to the leaf index.**
+
+### 15.507 The 16K page bug does NOT apply here: this loader builds no page tables
+
+15.506's lead was `hakios-xaga`'s page-granularity bug, and the question it left was whether this port's loader steps 4K
+where the kernel steps 16K. **Read the loader, and the answer is no — it has no page-table loop at all:**
+
+```
+device/zircon/mtkloader/mtkloader.c:46    #define PAGE_SIZE_MAX 0x4000ULL    /* 16K, correct */
+```
+
+**and nothing in the file steps a page table.** A grep for `>> 12`, `>> 14`, `PAGE_SIZE`, `0x1000`, `0x4000` over
+`*.[ch]` returns **`PAGE_SIZE_MAX`, one `0x1000` for a UART register window, GIC frame offsets, and the chain header** —
+**no mapping loop, no leaf index.**
+
+**`xaga`'s bug is in *its* `load_firmware()`, a loader that builds its own tables with `pt_map()`.** **This port's
+loader does not:** it is entered with the MMU configured by the platform, uses `PAGE_SIZE_MAX` for its own allocations,
+and hands memory to XNU through the device tree.
+
+**So 15.506's question is answered, negatively, and with a read rather than a boot.** **The 16K lead is closed.**
+
+**What `xaga` still gives, and it is more valuable than the bug:** **a sibling SoC (MT6895, same MT68xx family), the same
+iOS build 20F66, the same XNU 8796.121.2, reaching the Home Screen from `boot_a` with APFS over UFS.** **That is a
+differentiated comparison this port has never had**, and **its `docs/` directory has the rest of the bring-up record:**
+
+```
+docs/BREAKTHROUGH-16K-PAGE-BUG.md   docs/BRINGUP-LOG.md   docs/DEBUGGING.md
+docs/BOARD.md   docs/DISPLAY.md   docs/GPU-HISTORY.md   docs/AUDIO.md
+```
+
+**`docs/BRINGUP-LOG.md` is the document that answers "what did a sibling part have to fix that this one has not."**
+
+**Recorded because the lead was chased to a measured negative in one read, and because the remaining value in that
+repository is its bring-up log, not its page bug.**
