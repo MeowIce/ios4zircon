@@ -15441,3 +15441,32 @@ v + XNU_SLIDE` is a linear assumption, and it does not hold for these addresses.
 compares as text** (`R253`) or a **number whose expected value is bounded and checked** (`ML`'s counts). **Every bare
 64-bit read through `kva_to_pa` in this record is suspect and must be re-measured with `xnu_va_to_pa`, the page-table walk
 `show_backtrace` already uses correctly.**
+
+### 15.514 CORRECTED: SpringBoard IS a system-domain job, and 15.513 reverted a correct change
+
+15.513 exempted `POSIXSpawnType: App` jobs from the session default and called changing SpringBoard's plist *"a mistake"*.
+**The search says that reading was wrong:**
+
+- **`aosm/launchd`, `src/core.c`:** *"SpringBoard is a special embedded launchd job: it runs as a non-root user but has
+  selected root privileges, and is marked as responsible for drawing the home screen."*
+- ***The Alpha and the Omega* (Ch. 7):** *"On iOS, there is only one, system-wide `launchd` instance — no per-user login
+  instance."*
+- **`tiann/iDroid`, `fwprep/launchd.go`:** *"The code explicitly preserves `com.apple.SpringBoard`,
+  `com.apple.runningboardd`, and `com.apple.mobile.usermanagerd` in the launchd cache. Their launchd definitions —
+  including `RunAtLoad`, `KeepAlive`, and `LaunchEvents` — are left untouched."
+
+**So `SpringBoard` is a system job that drops to `mobile`.** `POSIXSpawnType: App` describes how it is spawned, **not
+which launchd domain loads it**, and **15.513's exemption was made on that false premise.** The count went 7 → 5 for no
+reason.
+
+**What is still true from 15.512:** setting `System` on the omitted-key jobs took the started system jobs from **2 to
+7**, and `backboardd` was among them. **That change was right.**
+
+**And the sweep's absence is explained, not mysterious.** `init.c`'s own comment is stale: it says *"12 s, 2 min,
+10 min"* for `i == 240 || 960 || 2400`, but the loop steps 0.25 s, so those are **60 s, 4 min and 10 min**. **The kernel's
+`ustacks_at=20` fires at 20 s**, before SpringBoard is up; **`init`'s first sweep is now at 60 s**, and runs 232/233
+waited 120–150 s, so it should have fired. **It did not, which means `init`'s watcher died again (15.467) or the sweep
+found no pid 12.**
+
+**Recorded because two of this session's own last three changes rested on a premise the search refutes, and because the
+stale comment in `init.c` made a schedule look like it fired when it did not.**
