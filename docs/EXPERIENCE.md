@@ -15001,3 +15001,29 @@ which `mkjobs.py` does not do, and `darwin26-boot.md` says to.
 
 **Recorded because it converts "the daemons do not start" from a mystery into two named causes, one of which is a step
 this port skipped.**
+
+### 15.510 The cache is bypassed by design; the directory IS read, and two jobs load
+
+15.509 said the job cache might explain the missing daemons. **Read the build and `init`, and it does not:**
+
+- `build.sh` copies **only `extensions.plist`** into `root/xpc/` and deliberately leaves `launchd.plist` out — its own
+  comment says *"launchd would read that list of all of iOS's jobs instead of LaunchDaemons"*;
+- `init.c` binds that directory over `/flash/System/Library/xpc`;
+- **so `launchd_cache_loader` finds no `launchd.plist` and launchd globs `LaunchDaemons/`**, which `init.c` binds to
+  this port's 30 jobs.
+
+**And the image's `System/Library/xpc/launchd.plist` — 532 entries keyed by absolute plist path, each carrying the whole
+job — does list `com.apple.tccd` and `com.apple.timed`, and the cached `timed` entry still carries
+`_LimitLoadFromBootMode: fvunlock`.** So the cache is present in the system image, is not the file launchd reads here,
+and would have blocked `timed` anyway.
+
+**What that leaves, and it is narrower than 15.509:** the directory is bound and read, `logd` and `notifyd` load from
+it, **`tccd` and `timed` do not**, and the one difference 15.509 found — `timed` gated to `fvunlock` — was removed from
+the directory plist in run 231 with no change.
+
+**Not claimed: that the gate removal failed.** Claimed: **run 231's built plist no longer carries
+`_LimitLoadFromBootMode` (checked in the file), and `timed` still did not start — so either the bind is not what launchd
+reads, or the job loads and fails after exec.**
+
+**The next measurement is direct:** the job's `StandardErrorPath` is `/dev/console`, so a job that loads and then fails
+would say so; and `launchctl print system/com.apple.timed` from inside the boot would say whether it loaded at all.
