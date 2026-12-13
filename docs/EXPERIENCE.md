@@ -15156,3 +15156,40 @@ found no pid 12.**
 
 **Recorded because two of this session's own last three changes rested on a premise the search refutes, and because the
 stale comment in `init.c` made a schedule look like it fired when it did not.**
+
+### 15.515 The sweep is silent because `ustacks_init` returns before its own print, and the boot-arg parse is the only return before it
+
+15.514 ended with three candidates for the sweep's silence. **One build settled it, and it is not the deadline and not
+the ring.**
+
+The first statement after `clock_interval_to_deadline` in `ustacks_init` is now:
+
+```c
+printf("UST at %u now %llx dl %llx ok %d\n", at, mach_absolute_time(), deadline,
+    deadline != ~0ULL && deadline > mach_absolute_time());
+```
+
+**It printed zero times in run 236's 264,837-byte console**, and the edit is in the built kernel (timestamp 12:12:20,
+`grep -c "UST at"` = 1, and the boot args carry `ustacks_at=25`).
+
+**So `ustacks_init` returns before that line, and there is exactly one `return` before it:**
+
+```c
+if (!PE_parse_boot_argn("ustacks", ustacks_name, sizeof(ustacks_name)) ||
+    !PE_parse_boot_argn("ustacks_at", &at, sizeof(at)) || at == 0) {
+    return;
+}
+```
+
+**`PE_parse_boot_argn("ustacks_at", &at, sizeof(at))` is failing with `ustacks_at=25` present in the command line.**
+
+**That is consistent with everything this record has seen about `ustacks` and inconsistent with `ustacks` ever having
+worked**: 15.469 fixed the *name comparison* (`sizeof` → `strlen`) and SpringBoard was then swept — **twice, in run
+208** — so the call did fire then, with `ustacks_at=20`. **The only thing changed since is the value: 20 → 60 → 25.**
+
+**`PE_parse_boot_argn` on a `uint32_t` with `sizeof(at)` = 4 should accept 25.** **Unless the value is being read into a
+different width, or the parse stops at the next argument.** **The measured fact is the failure; the cause is one
+inspection away** — and the inspection is to print the parse result *before* the guard, not after it.
+
+**Recorded because it converts "the sweep is silent" into "one boot-argument parse fails", which is a two-line
+diagnosis rather than an instrument problem.**
