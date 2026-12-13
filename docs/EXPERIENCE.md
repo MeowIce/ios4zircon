@@ -15127,3 +15127,32 @@ was present in both, so it is not caused by the session type.**
 last reliable statement about the stall is still run 208's (`TH_WAIT|TH_UNINT`, `WQT_QUEUE`, 541 µs × 4,431, 1.3 % of a
 core). **The plist work has not been shown to help or hurt it, and the sweep needs to come back before any further
 claim about the stall.**
+
+### 15.514 CORRECTED: SpringBoard IS a system-domain job, and 15.513 reverted a correct change
+
+15.513 exempted `POSIXSpawnType: App` jobs from the session default and called changing SpringBoard's plist *"a mistake"*.
+**The search says that reading was wrong:**
+
+- **`aosm/launchd`, `src/core.c`:** *"SpringBoard is a special embedded launchd job: it runs as a non-root user but has
+  selected root privileges, and is marked as responsible for drawing the home screen."*
+- ***The Alpha and the Omega* (Ch. 7):** *"On iOS, there is only one, system-wide `launchd` instance — no per-user login
+  instance."*
+- **`tiann/iDroid`, `fwprep/launchd.go`:** *"The code explicitly preserves `com.apple.SpringBoard`,
+  `com.apple.runningboardd`, and `com.apple.mobile.usermanagerd` in the launchd cache. Their launchd definitions —
+  including `RunAtLoad`, `KeepAlive`, and `LaunchEvents` — are left untouched."*
+
+**So `SpringBoard` is a system job that drops to `mobile`.** `POSIXSpawnType: App` describes how it is spawned, **not
+which launchd domain loads it**, and **15.513's exemption was made on that false premise.** The count went 7 → 5 for no
+reason.
+
+**What is still true from 15.512:** setting `System` on the omitted-key jobs took the started system jobs from **2 to
+7**, and `backboardd` was among them. **That change was right.**
+
+**And the sweep's absence is explained, not mysterious.** `init.c`'s own comment is stale: it says *"12 s, 2 min,
+10 min"* for `i == 240 || 960 || 2400`, but the loop steps 0.25 s, so those are **60 s, 4 min and 10 min**. **The kernel's
+`ustacks_at=20` fires at 20 s**, before SpringBoard is up; **`init`'s first sweep is now at 60 s**, and runs 232/233
+waited 120–150 s, so it should have fired. **It did not, which means `init`'s watcher died again (15.467) or the sweep
+found no pid 12.**
+
+**Recorded because two of this session's own last three changes rested on a premise the search refutes, and because the
+stale comment in `init.c` made a schedule look like it fired when it did not.**
