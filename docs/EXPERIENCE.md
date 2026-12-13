@@ -15089,3 +15089,41 @@ about *agents* and this port's jobs are daemons.**
 **`timed` and `tccd` still absent, so the session key was not their blocker** — 15.509's `fvunlock` gate was removed
 from `timed` and it still does not load, and `tccd` never had a gate. **Something else still refuses those two, and it
 is not the session type.**
+
+### 15.513 SpringBoard's session type is back to none; the five-job gain stays, the stall does not move
+
+15.512 set `LimitLoadToSessionType: System` on every job that omitted it, which took the started system jobs from 2 to 7
+and **also changed `SpringBoard`'s plist** — and SpringBoard is `POSIXSpawnType: App` under `UserName: mobile`, a *user*
+job, while 15.123-15.127 records that launchd passes the persona through `posix_spawn`. **Changing the one process under
+measurement without a measurement was a mistake, and 15.513 undoes it.**
+
+`mkjobs.py` now skips the default for `POSIXSpawnType: App`, so **SpringBoard's `LimitLoadToSessionType` is `None` again**
+(checked in the built plist) **and 25 of 30 jobs still declare one.**
+
+**Run 233 against run 232:**
+
+| | 232 (`System` on SpringBoard) | 233 (`None` again) |
+|---|---|---|
+| distinct `system/com.apple.*` jobs | 7 | **5** |
+| SpringBoard captured by `ustack` | **no** | **no** |
+| `persona_find_by_type() failed` | present | **present** |
+| boot reaches handover | yes | yes |
+
+**So the exemption changed the job count back and changed nothing about the stall** — and **`persona_find_by_type() failed`
+was present in both, so it is not caused by the session type.**
+
+**What is now established about the two daemons that still do not load, each checked and excluded:**
+
+| candidate | ruled out by |
+|---|---|
+| the job cache | `build.sh` leaves `launchd.plist` out of the bound `xpc/`, so launchd globs the directory |
+| `_LimitLoadFromBootMode` | removed for `timed`, no change (run 231) |
+| `LimitLoadToSessionType` | set to `System` on both, still absent (run 232) |
+| the binary | `/usr/libexec/timed` and `TCC.framework/Support/tccd` both present |
+| the account | `_timed` is in `etc/passwd` |
+| the path form | `/usr/libexec/timed` is the form `logd` uses and `logd` runs |
+
+**And a negative that matters for the objective:** **SpringBoard's sweep has not appeared in runs 232 or 233**, so the
+last reliable statement about the stall is still run 208's (`TH_WAIT|TH_UNINT`, `WQT_QUEUE`, 541 µs × 4,431, 1.3 % of a
+core). **The plist work has not been shown to help or hurt it, and the sweep needs to come back before any further
+claim about the stall.**
