@@ -15067,3 +15067,38 @@ and the 541 µs deadline (15.476/15.479) are timer arithmetic**, and **`timed` i
 
 **Recorded because it converts a search result into a measured exclusion in one grep**, and because
 `OBJC_PRINT_INITIALIZE_METHODS` was already on and had been for many runs.
+
+### 15.506 THE CLOSEST REFERENCE PORT IS ONE SEARCH AWAY, AND ITS KEY BUG IS 16K PAGES
+
+`lizi600jin/hakios-xaga` and `ShuiLan114514/SLNeko-XNU`: **Redmi Note 11T Pro / POCO X4 GT, MediaTek MT6895** — **the same
+MT68xx family as this phone, the same iOS 16.5 (20F66), the same XNU 8796.121.2, booting from `boot_a`, APFS from UFS,
+and reaching the SpringBoard Home Screen.** **Screenshots of the lock screen and home screen are in their repository.**
+
+**And `docs/BREAKTHROUGH-16K-PAGE-BUG.md` is their central finding:**
+
+```c
+for (va = va_start; va < va_end; va += PAGE_SIZE)     // PAGE_SIZE = 16384
+    pt_map(..., (va >> 12) & 0x1ffu, leaf);           // 4K index
+```
+**One 4K leaf per 16K step: 25% coverage.** Their table shows `sec1 25%`, `sec2 25.8%`, `sec5 25%`, `sec6 25.8%`,
+`sec9 25%` — **they measured it per section.**
+
+**And the chain they established is in this tree:**
+
+| their claim | this tree |
+|---|---|
+| `dram-size` published by the loader | **`arm_init.c:660` reads it from `/chosen`** |
+| `if (memSize > 1GB) PAGE_SHIFT_CONST = PAGE_MAX_SHIFT` | **`arm_init.c:413-417`, verbatim** |
+| `PAGE_MAX_SHIFT = 14` → 16K | **`vm_param.h:100`, verbatim** |
+
+**So this port uses 16K pages** (4.26 GB DRAM > 1 GB), **exactly as theirs does.**
+
+**But the bug is in their LOADER's `load_firmware()`, not in XNU:** `arm_vm_init.c:1030-1032` says *"PAGE_SIZE may be a
+multiple of ARM_PGBYTES, and we don't want to leave a ragged non-PAGE_SIZE-aligned edge"* — **Apple's code is 16K-aware.**
+
+**So the question for this port is not "are pages 16K" (they are) but whether this port's loader and its `kva_to_pa` /
+`pmap` paths step 4K where the kernel steps 16K.** **The reference gives the exact form of the check
+(`va += PAGE_SIZE` vs `(va >> 12)`) and the exact symptom (a write accepted, nothing executed).**
+
+**Recorded because it is the strongest external lead of the session: a sibling SoC, the same iOS build, reaching the goal,
+with a page-table granularity bug documented to the leaf index.**
