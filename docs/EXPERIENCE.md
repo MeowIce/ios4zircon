@@ -15027,3 +15027,30 @@ reads, or the job loads and fails after exec.**
 
 **The next measurement is direct:** the job's `StandardErrorPath` is `/dev/console`, so a job that loads and then fails
 would say so; and `launchctl print system/com.apple.timed` from inside the boot would say whether it loaded at all.
+
+### 15.511 The two jobs that load are the two that get DEMANDED
+
+15.510 left two possibilities: the bind is not what launchd reads, or the job loads and fails.
+
+**`svc_test.c`s
+
+### 15.511 The two jobs that load are the two that get DEMANDED
+
+15.510 left two possibilities: the bind is not what launchd reads, or the job loads and fails.
+
+**`svc_test.c`'s own header names the jobs it proves:** `notifyd`, `cfprefsd`, `logd` — *"each call below is answered by
+a daemon that launchd starts on demand."*
+
+**And the two system jobs that appear in every run are exactly `logd` and `notifyd`.** Both are Mach services that other
+programs ask for; `timed` and `tccd` are not asked for by anything running here.
+
+**`mkjobs.py:19` states the general policy in its own words:** *"itself (RunAtLoad, KeepAlive) is taken out, so that
+launchd runs one only when a program asks."* **That is the port's design — every job on demand** — and it is why 30 jobs
+is not 30 running daemons.
+
+**But `timed` kept `RunAtLoad=True`** (verified in the built plist, 15.509), **so that policy does not cover it and it
+should have started eagerly.**
+
+**Unless launchd never read the file.** The next check is not a boot: **compare the two that load against the two that do
+not, field by field.** `logd` and `notifyd` both carry `LimitLoadToSessionType: System` and neither carries
+`_LimitLoadFromBootMode`; `tccd` and `timed` differ on both.
