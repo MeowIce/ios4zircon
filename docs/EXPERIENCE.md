@@ -14958,3 +14958,42 @@ event is `(event_t)clock_delay_until`** (15.476) — a *timed* wait, not a mutex
 
 **Recorded because it converts a reopened hypothesis into a measured exclusion**, and because the `ok` field is the part
 that makes the zero trustworthy.
+
+### 15.503 THE SEARCH FINDS TWO THINGS: `profiled`/`tccd`/`NanoRegistry` never start, and QuartzCore waits 30 s for a Metal device
+
+`AGENTS.md` was updated (commit `1532dc3`) to say the search must be used early and freely. **Used it, and it returned
+two concrete defects from `tiann/iDroid`, a port that reaches the Home Screen.**
+
+**1. The daemon chain of iDroid issue #43.** That issue reports *this port's symptom* — SpringBoard hang on first boot —
+and traces it to:
+
+```
+SpringBoard waits for profiled -> which waits for tccd -> which waits for NanoRegistry
+```
+
+**Fixed in iDroid v0.2 (`27fed84`).** **And this port never starts any of them:** zero mentions of `profiled`, `tccd`
+or `NanoRegistry` in `pmsg` of runs 223 and 229. **They are not in `mkjobs.py`'s `DENY` list either**, so they are
+supposed to run and do not.
+
+**2. `fwprep/cache.go` patches QuartzCore with two code patches, and both are about the missing GPU:**
+
+```go
+// QuartzCore: no Metal device exists, so the window server composites in software.
+{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
+// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
+{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+```
+
+**`CAMetalContextCreate()` blocks for 30 seconds when no `IOAcceleratorES` service exists.** **This port has no such
+service** (its GPU work is `redwood_adreno.c`, in bring-up), **and it does not carry these patches.**
+
+**And the 541 µs × 4,431 wait with event `(event_t)clock_delay_until`** (15.476/15.479) **is the shape a Metal-context
+retry loop would take** — a short delay, repeated, while waiting for a service that never appears.
+
+**What that does NOT explain, stated plainly:** SpringBoard is stuck **inside `dyld::prepare` → `notifyObjCInit`**,
+which runs **before `main` and before any daemon wait.** **So the daemon chain explains a later hang, not this one;
+the Metal patch is a candidate for this one** because `+load` methods and image initialisers **do** run inside
+`notifyObjCInit`.
+
+**The next two actions, both reads:** (a) does `mkjobs.py` generate jobs for `profiled`, `tccd`, `NanoRegistry`, and why
+do they not start; (b) apply iDroid's two QuartzCore patches and see whether `notifyObjCInit` returns.
