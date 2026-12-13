@@ -427,6 +427,7 @@ struct xnu_syms {
 	    cpu_data_entries, threads, threads_count, kernel_stack_size, proc_struct_size;
 };
 
+static void save_host_keep2(const struct xnu_syms *s, uint64_t reason_head, uint64_t code_head);
 static struct xnu_syms xsyms; /* of the kernel that was started; kept for when it comes back */
 static const uint8_t *xkernel;  /* its Mach-O file, for symbols */
 /* XNU's x29, x30, TCR_EL1 and TTBR1_EL1 when it came back (start.S) */
@@ -1237,7 +1238,7 @@ static void save_log(const struct span *sp, int nsp)
  * zone, whole: Android shows them as /sys/fs/pstore/pmsg-ramoops-0, and tools/xnu-cycle.sh appends them
  * to the run's log. Called on each way back from XNU, after the boot request in that zone was taken.
  */
-static void save_host_keep(const struct xnu_syms *s)
+static void save_host_keep2(const struct xnu_syms *s, uint64_t reason_head, uint64_t code_head)
 {
 	static const char head[] = "=== kept for the host by the kernel: ";
 	volatile struct ramoops_hdr *h = (volatile struct ramoops_hdr *)RAMOOPS_PMSG;
@@ -1279,6 +1280,21 @@ static void save_host_keep(const struct xnu_syms *s)
 	const volatile char *keep = (const volatile char *)kva_to_pa(keep_va);
 	for (uint32_t i = 0; i < len && at < cap; i++) {
 		d[at++] = keep[i];
+	}
+	/* 15.524: the return reason goes at the END of the window Linux reads, because pmsg_put
+	 * after the save appends past h->size, and Linux reads data[start..size) then
+	 * data[0..start): an appended line lands outside the window and is never seen. */
+	{
+		char rb[64], *rp = rb;
+
+		rp = put_str(rp, "XNU-RET r=");
+		rp = put_num(rp, reason_head);
+		rp = put_str(rp, " c=");
+		rp = put_num(rp, code_head);
+		*rp++ = 10;
+		for (char *c = rb; c < rp && at < cap; c++) {
+			d[at++] = *c;
+		}
 	}
 	h->sig = RAMOOPS_SIG;
 	h->start = at;          /* not wrapped: Linux takes data[start..size) then data[0..start) */
@@ -1735,7 +1751,7 @@ void xnu_returned(uint64_t log_pa, uint64_t len, uint64_t reason, uint64_t code,
 	save_log(&sp, 1);
 	dbg_puts("=== end of XNU log ===\n");
 	gk_replay();
-	save_host_keep(&xsyms);
+	save_host_keep2(&xsyms, reason, code);   /* 15.524: the reason rides in the window Linux reads */
 	/*
 	 * The return reason, again, AFTER the save. The first copy went to the console before save_log()
 	 * replaced the ring (mtkloader.c:1721), which is why no capture has ever contained it. This one
@@ -1874,7 +1890,7 @@ static void rescue_log(void)
 	dbg_puts("=== XNU log (from DRAM; a few bits may have flipped in the reset) ===\n");
 	save_log(sp, n);
 	dbg_puts("=== end of XNU log ===\n");
-	save_host_keep(&s);
+	save_host_keep2(&s, 0, 0);
 	show_log_tail(40);
 }
 
@@ -3153,7 +3169,7 @@ void watcher_main(void)
 			save_log(tail, k);
 		}
 	}
-	save_host_keep(&xsyms);
+	save_host_keep2(&xsyms, 0, 0);
 	dbg_puts("=== end of watcher snapshot ===\n");
 	plog_flush();
 	psci_system_reset();
