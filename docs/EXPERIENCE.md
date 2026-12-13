@@ -14958,3 +14958,46 @@ event is `(event_t)clock_delay_until`** (15.476) — a *timed* wait, not a mutex
 
 **Recorded because it converts a reopened hypothesis into a measured exclusion**, and because the `ok` field is the part
 that makes the zero trustworthy.
+
+### 15.509 `timed` is gated to a boot mode that never happens, and launchd may read a cache, not the directory
+
+Two defects, both found by reading a plist and a search.
+
+**1. `com.apple.timed` carries `_LimitLoadFromBootMode: fvunlock`.** It is the only job in the built
+`LaunchDaemons/` with that key. `fvunlock` is the FileVault-unlock boot mode, which this port never enters, so
+launchd refuses to load the job however eager `RunAtLoad` and `KeepAlive` are. Its `ProgramArguments` is
+`/usr/libexec/timed`, the same form `logd` uses and `logd` runs, so the path is not the problem.
+
+**2. Apples
+
+### 15.509 `timed` is gated to a boot mode that never happens, and launchd may read a cache, not the directory
+
+Two defects, both found by reading a plist and a search.
+
+**1. `com.apple.timed` carries `_LimitLoadFromBootMode: fvunlock`.** It is the only job in the built `LaunchDaemons/`
+with that key. `fvunlock` is the FileVault-unlock boot mode, which this port never enters, so launchd refuses to load
+the job however eager `RunAtLoad` and `KeepAlive` are. Its `ProgramArguments` is `/usr/libexec/timed`, the same form
+`logd` uses and `logd` runs, so the path is not the problem.
+
+**2. Apple's own `launchctl.c` says the directory may not be read at all.** From `apple-opensource/launchd`,
+`support/launchctl.c`: *"On embedded Apple platforms, `launchctl` may enumerate LaunchDaemons from a cached property
+list instead of globbing directories. The cache is read from `xpcd_cache.dylib`, under the `LaunchDaemons` key."*
+
+**That is the "generating a job cache" step in the HakiOS `Documentation/darwin26-boot.md` list of what reaching
+SpringBoard needed** — a document this session read but did not act on. **`init.c` binds a directory over
+`/flash/System/Library/LaunchDaemons` and nothing generates the cache**, so on iOS 16.5 the binding may be ignored for
+any job the cache does not already name.
+
+**What that explains and what it does not:**
+
+| job | state | why |
+|---|---|---|
+| `notifyd`, `logd`, `SpringBoard` | run | **in the cache the image ships** |
+| `tccd`, `timed` | do not run | **added to the directory, not to the cache** |
+| `com.redwood.*` | run | they are **user-domain** jobs, not system ones |
+
+**So the fix for the daemon gap is not another plist: it is regenerating the job cache after changing the list** —
+which `mkjobs.py` does not do, and `darwin26-boot.md` says to.
+
+**Recorded because it converts "the daemons do not start" from a mystery into two named causes, one of which is a step
+this port skipped.**
