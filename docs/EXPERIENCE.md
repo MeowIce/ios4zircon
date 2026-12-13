@@ -15358,3 +15358,31 @@ started yet — `_mach_msg_overwrite +0x28` is the receive side of a Mach call �
 **The two defects that produced the opposite conclusion are both recorded:** the sweep was grepped for a pattern its
 output never used (15.518), and the method-list walk advanced by an unaligned size and invented 1,736 malformed lists
 (15.519). **Both made the process look sicker than it is.**
+
+### 15.522 The reset is a watchdog, and none of the four candidates is armed
+
+The boot ends with the loader's own words: **`=== mtkloader: XNU ran until the watchdog reset ===`**, and
+`ro.boot.bootreason` on the Android side reads `reboot`. **So it is a watchdog reset, not `halt_all_cpus` — the `HALT`
+prints added in 15.522 never appeared because `halt_all_cpus()` is never reached.**
+
+**Every watchdog candidate in the tree is disarmed:**
+
+| candidate | setting | armed? |
+|---|---|---|
+| `XNU_WDT_SECONDS` (loader hardware watchdog) | `0` | **no** |
+| `XNU_WATCH_SECONDS` (second-core snapshot) | `0` | **no** |
+| `hv_wdt_pet` (hypervisor virtual watchdog, `smc #0`) | not in boot args | **no** |
+| `loader_return_after` (timed hand-back) | not in boot args | **no** |
+
+**And `sleepWakeDebugTrig`, the one watchdog callback that looked promising, is `takeStackshot(wdogTrigger)` and nothing
+else** (`IOPMrootDomain.cpp:11745`) — no reset path in it. **`IOServicePM.cpp:5833`'s timer calls exactly that.**
+
+**So the reset comes from something outside the kernel's own watchdogs** — the ARM generic-timer watchdog, a running
+`watchdogd`, or the firmware. **Not established which.**
+
+**What IS established about the window:** the console ends between `uptime 46.845` and `47` in every run. **`loader_live`
+has no field for a reset reason, so the loader cannot say who reset it, and `/sys/fs/pstore/` on the Android side holds
+only Android's own boot files (dated Sep 24), not the XNU run.**
+
+**The `HALT` prints are correct but in the wrong function** — they instrument a path this boot never takes. **They should
+move to the panic path, or the reset source should be read from the SoC's own reset-reason register.**
