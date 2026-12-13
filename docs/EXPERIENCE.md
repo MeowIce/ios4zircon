@@ -14924,3 +14924,37 @@ core looks like.**
 
 **Recorded because it is the correction that reopens the search, and because it follows from one line in the scheduler
 rather than from any new measurement.**
+
+### 15.501 `_selLock` reads FREE (`owner 0`, and the read is proven good) — it is not the lock
+
+15.500 printed `LK owner 0 state 0` for every thread, which was ambiguous: the buffer starts zeroed, so a failed
+`copyinmap` looks the same as a free lock. **Four fixes made it decisive** (a third word, a fourth word, both `copyinmap`
+and `copyin` tried, and a `kern_return_t` carried out):
+
+```
+LK ok 1 owner 0 state 0 w2 0
+```
+
+| field | value | meaning |
+|---|---|---|
+| `ok` | **1** | **the read succeeded** — the zero is data, not a failure |
+| `owner` | **0** | **the mutex is unheld** |
+| `state` | `0` | no waiters recorded in the state word |
+| `w2` | `0` | the third word is zero too |
+
+**A held `lck_mtx_t` carries the owner's thread pointer in its first word**; a self-deadlock would show the blocked
+thread's own address. **`owner 0` with a verified read means `_selLock` is free.**
+
+**And the slide is `0x0`** — run 208's own console printed `slide 0x0` (15.472), and `dladdr` in run 216 gave
+`libobjc.A.dylib +0x8d98` for `0x1800c0d98`, i.e. libobjc's base `0x1800b8000`. **So the symbol table's `_selLock`
+value `0x1e1d338c8` is the runtime address, not a pre-slide one.**
+
+**So 15.499's reopened candidate is closed again, and this time by a positive measurement rather than by reading a
+default.** `fixupMethodList` does take `selLock`, **and that lock is not held while SpringBoard is stuck.**
+
+**What that leaves, unchanged and now the strongest statement in the record:** the thread is `TH_WAIT|TH_UNINT` on a
+`WQT_QUEUE` with a **541 µs deadline**, 4,431 times, at **1.3% of a core**, **on the `assert_wait_deadline` path whose
+event is `(event_t)clock_delay_until`** (15.476) — a *timed* wait, not a mutex and not a plain event.
+
+**Recorded because it converts a reopened hypothesis into a measured exclusion**, and because the `ok` field is the part
+that makes the zero trustworthy.
