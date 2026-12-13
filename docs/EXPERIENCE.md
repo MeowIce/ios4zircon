@@ -15135,3 +15135,42 @@ docs/BOARD.md   docs/DISPLAY.md   docs/GPU-HISTORY.md   docs/AUDIO.md
 
 **Recorded because the lead was chased to a measured negative in one read, and because the remaining value in that
 repository is its bring-up log, not its page bug.**
+
+### 15.508 THE SIBLING'S `BRINGUP-LOG.md` NAMES THREE DEFECTS, AND THIS PORT HAS THE SAME BLIND SPOT
+
+`hakios-xaga`'s `docs/BRINGUP-LOG.md` is a measured bring-up record, and its first entry is **this port's symptom with a
+sibling's name on it**:
+
+> **Data Migration deadlock:** `36 checks 0 failed`, `Early boot complete`, **SpringBoard and backboardd all spawn**, but
+> the screen stays on the BootUI overlay and **`Main will unblank` never appears.**
+
+**Its cause, in their words:** `datamigrator` decides whether to migrate from
+`/private/var/mobile/Library/Preferences/com.apple.migration.plist`. **The file is in the source tree, but the part of
+`userland/build.sh` that writes it into `var.skel` sits inside `if [ -d $DARWIN/rootfs/usr/lib ]` — when that directory is
+missing the whole block is skipped, `/private/var` is empty every boot, and it migrates over and over.**
+
+**And the same `if` swallowed `cp obj/init root/sbin/launchd`, the dyld-cache alias, and `libhakios*.dylib`** — they moved
+all of it after the `fi` and made it unconditional.
+
+**What this port has instead, checked:**
+
+| check | this port |
+|---|---|
+| `com.apple.migration.plist` in `var.skel` | **absent** |
+| `datamigrator` in `mkjobs.py` | **in `DENY` — so it never runs** |
+| dyld cache reachable | **yes** — SpringBoard maps 65 images from `0x18005C000` (15.445), so this one is *not* the defect here |
+| `synthetic_dir` exists | **yes** (`init.c:106`), used for `/flash/redwood`, not for `/System/Library/Caches` |
+
+**So this port removes `datamigrator` in order not to have the deadlock, and never gives `profiled`/`tccd` the migrations
+they wait for.** **That is the same blind spot the sibling fixed by *running* the migrator with the plist present, not by
+denying it.**
+
+**And it matches iDroid issue #43 from 15.504 exactly:** `profiled` sets TCC overrides **"while SpringBoard waits for its
+migration"** — **the migration this port has denied.**
+
+**What is NOT established: that SpringBoard's stall is that wait.** **SpringBoard is inside `dyld::prepare` before
+`main`** (15.505), **so it cannot yet be waiting on `profiled`.** **But `+load` in a framework could be, and
+`OBJC_PRINT_INITIALIZE_METHODS` proved only that no `+initialize` starts — not that no `+load` blocks.**
+
+**The next action is a read of `mkjobs.py`'s `DENY` entry for `datamigrator` and a decision: give it the plist and let it
+run, or leave it denied.** **The sibling's record says the former reached the Home Screen.**
