@@ -646,6 +646,31 @@ completed when this section was written.
 - site-scoped `raw.githubusercontent.com` fetches were faster than browsing GitHub's UI for
   READMEs and docs.
 
+### 14.7 SpringBoard's Objective-C trampoline library (run 262)
+
+- [Apple objc4](https://github.com/apple-oss-distributions/objc4/blob/main/runtime/objc-block-trampolines.mm) calls
+  `dlopen("/usr/lib/libobjc-trampolines.dylib", …)` and aborts if it fails. The library is deliberately outside the dyld
+  cache; remapping that cache cannot supply this file.
+- [ios-sweet](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md) made missing cryptex files visible at their
+  root paths on the same iOS build. [Trogdor-ipadOS](https://github.com/chiba233/Trogdor-ipadOS/blob/main/AGENTS.md)
+  passed the same library-load failure after exposing SystemOS files, then hit a separate display failure.
+- Run 262 launched `system/com.apple.SpringBoard`, then logged `OS_REASON_OBJC` (namespace 8, code 1) for this missing
+  path. The host `System` image matching the logged cryptex offset has no entry at that path; the OS cryptex has a
+  68,080-byte compressed entry. The packed ramdisk already assigns SpringBoard to `System` and retains
+  `POSIXSpawnType: App`. Changing the launchd session again does not address this failure.
+
+### 14.8 Widget startup and the hardware watchdog
+
+- [`ipsw dyld a2s`](https://blacktop.github.io/ipsw/docs/guides/dyld/) resolves the split-cache addresses once the host
+  decodes the two empty `dyldlinkedit` extraction placeholders and the `.symbols` file. The two linkedit files in the
+  booted cryptex are already nonempty. The missing host symbols were not a phone boot failure.
+- [iDroid PR 356](https://github.com/tiann/iDroid/pull/356) records a counter-test: starting `chronod` eagerly did not
+  change that port's widget traps. Zircon already sets `RunAtLoad` and the kernel logged exec of `chronod` as PID 18.
+  Process startup alone does not show that its Mach service finished starting.
+- [The vendor Linux watchdog driver](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/watchdog/mtk_wdt.c)
+  limits the TOPRGU timeout to 31 seconds. The live Android tree binds `mtk-wdt` at the same `0x1c007000` base as the
+  loader. A 420-second build setting does not program a 420-second hardware timeout.
+
 ---
 
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
@@ -15442,7 +15467,7 @@ compares as text** (`R253`) or a **number whose expected value is bounded and ch
 64-bit read through `kva_to_pa` in this record is suspect and must be re-measured with `xnu_va_to_pa`, the page-table walk
 `show_backtrace` already uses correctly.**
 
-### 15.514 CORRECTED: SpringBoard IS a system-domain job, and 15.513 reverted a correct change
+### 15.525 CORRECTED: SpringBoard IS a system-domain job, and 15.513 reverted a correct change
 
 15.513 exempted `POSIXSpawnType: App` jobs from the session default and called changing SpringBoard's plist *"a mistake"*.
 **The search says that reading was wrong:**
@@ -15470,3 +15495,122 @@ found no pid 12.**
 
 **Recorded because two of this session's own last three changes rested on a premise the search refutes, and because the
 stale comment in `init.c` made a schedule look like it fired when it did not.**
+
+### 15.526 The root-path alias gets SpringBoard past the trampoline load
+
+The iOS 16.7.16 (`20H392`) System image now exposes `/usr/lib/libobjc-trampolines.dylib` as a symlink to
+`/System/Cryptexes/OS/usr/lib/libobjc-trampolines.dylib`. The target's 68,080 bytes matched the arm64 Mach-O
+extracted from the firmware. The rebuilt System container kept its exact size; the OS and App cryptex headers
+still matched their host images at both original offsets.
+
+Only the System container on `xnusys` was replaced. The first transfer truncated at 18,059,416 bytes, at a
+`0x1a` byte in the input. An encoded transfer passed a 64 MiB hash test, then wrote the full 5,056,630,784 bytes.
+The device's full System SHA-256 matched the host image before reboot.
+
+On the next boot, `init` mounted the iOS volume read-only and handed PID 1 to `launchd`. `runningboardd`
+reached `service state: running`. The `dyld[17]` image trace shows the trampoline library loading from the OS
+cryptex. The kernel sampled `SpringBoard[17]` with 9 threads at 44.177 seconds and 6 at 44.978 seconds.
+The previous `OS_REASON_OBJC` trampoline abort did not appear in the recovered console.
+
+The loader reported a reset and Android returned on slot A. The reset cause and the Lock Screen and Home
+Screen were not verified. Neither `boot_a`, slot B, `userdata`, nor the GPT was written.
+
+### 15.527 SpringBoard waits in ChronoServices; Android records a watchdog reset
+
+The sampled SpringBoard main thread waits in `kevent_id` → `__dispatch_sync_f_slow` →
+`-[CHSChronoServicesConnection cachedDescriptorsByIdentifier]` → `-[CHSWidgetDescriptorProvider init]` →
+`SBSystemAppMain`. A second thread is inside `_imp_implementationWithBlock` and dyld's
+`Atlas::ProcessSnapshot::Serializer::serialize()` while BoardServices creates the ChronoServices proxy.
+This is later than dyld's `+load` chain. A sampled wait does not show a deadlock, and the kernel had already
+started `chronod`; the samples do not prove whether it finished publishing its service.
+
+Additional symbols put the ChronoServices worker in `dyld4::APIs::dlopen_from()` →
+`RuntimeState::notifyDebuggerLoad()` while it creates the proxy. That worker was not in a synchronous XPC
+reply wait at the sampled instant. A different SpringBoard thread was waiting for an XPC reply in
+`-[RBSConnection _handshake]`; that wait is for RunningBoard, not evidence of a stalled chronod request.
+
+Android's `ro.boot.bootreason` and `ro.boot.crash_reason` both report `Watchdog`. The matching loader build,
+reproduced byte for byte, requests `XNU_WDT_SECONDS=420`, which `run_xnu()` clamps to 31. It also requests
+a 350-second kernel return and a 430-second watcher snapshot. The 31-second watchdog is armed in this image;
+the previous table of disabled timers does not describe it. The watchdog classification does not identify
+which timer fired, and the console's last timestamp is not a reset timestamp.
+
+An 8-second comparison image was built but not flashed. Unpacking matched the Android kernel, XNU payload,
+signature, AVB metadata, and partition size against the control. Neither screen was verified.
+
+### 15.528 The 8-second watchdog cuts the boot short before launchd
+
+The first attempt filled the 65,524-byte pmsg buffer and never requested XNU. On the second attempt, the
+verified one-shot request in `misc` was consumed and both affected blocks matched their pre-probe hash after boot.
+
+The loader printed `watchdog: back to Android in 8 s`. XNU reached the read-only iOS root, but its log ends
+around `aks_restore` and `fbdisplay`, before handing PID 1 to `launchd`. Android reported `Watchdog`.
+The 31-second control with the same XNU payload reached SpringBoard. Lowering the hardware timeout cuts the
+boot earlier; it does not prove that it was the only reset source in the control. The control `boot_a` was
+restored and matched its original SHA-256 on the phone.
+
+### 15.529 Without the short watchdog, the phone shows the Apple logo and progress bar
+
+The test used a 90-second XNU return and a separate 120-second loader watcher, with the short hardware
+watchdog off. The Android kernel and XNU payload matched the control. The owner saw the Apple logo and
+progress bar on the phone. The recovered pmsg contains `com.apple.datamigrator`, both UI processes, and a
+fresh `XNU-RET r=0 c=0`. Android reported `Normal`, not `Watchdog`. Both `misc` blocks and the restored
+`boot_a` matched their pre-test hashes.
+
+At the final stack sample, SpringBoard's main thread waited in `BKSDisplayGetMainScreenInfo`. The
+`backboardd` main thread waited for an XPC reply in `container_xpc_send_sync_message` from
+`container_query_execute`. The kernel logged exec of `containermanagerd`, but no reply is shown.
+
+[ios-sweet](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md) saw the same on-screen boot
+milestone during data migration on iOS 16.7.16. Its separate missing-container error had a different
+signature: a lookup returned null and `backboardd` threw. Here the sample shows a pending reply, not a
+null result or a proven ACL failure. Neither the Lock Screen nor the Home Screen was confirmed.
+
+### 15.530 The progress bar advances to about 60% in the eight-minute run
+
+Only `/etc/var.skel` changed in the small APFS ramdisk: three root-owned directories were added under
+`/private/var/containers`: `Data/System`, `Shared/SystemGroup`, and `Temp`. The image check matched all
+115 entries' paths and ownership, and all other contents. The short hardware watchdog stayed off.
+The automatic XNU return was set to 480 seconds and the loader watcher to 510 seconds.
+
+The owner saw the Apple logo and progress bar advance to about 60%, then a brief yellow overlay.
+The recovered log contains `XNU-RET r=0 c=0`, and Android reported a normal reboot. The overlay is
+consistent with the loader's yellow return report; its text was not captured. The experiment changed
+both the directories and the time limit, so it does not isolate the cause of the progress.
+
+The restored `boot_a` and both `misc` blocks matched their pre-test SHA-256. No Lock Screen or Home
+Screen was observed. The writable `/private/var` is in RAM, so another test cannot count on resuming
+at 60%.
+
+### 15.531 The 18-minute test panics before its return timer
+
+The test reused the eight-minute kernel and ramdisk payload. Only the loader's time limits changed.
+The current console records an ARM64 kernel data abort while `init` was running, near 88 seconds
+on the kernel clock, followed by a nested panic. The loader watcher reported a stopped heartbeat
+and started Android before the 18-minute deadline.
+
+The panic PC resolves to `redwood_task_ustacks`, called by `ustack_of` during `init`'s
+`kern.redwood.ustack` request. The faulting instruction loads the saved kernel-frame pointer and
+link register from `thread->machine.kstackptr + 0x50`. `machine.kstackptr` was non-null but pointed
+to unmapped address `0xfffffff673747fd8`; the read at `0xfffffff673748028` faulted. The debug dumper
+checks only for null before dereferencing this per-thread stack pointer. This identifies the
+debug-stack snapshot path as the panic site; the capture does not prove why the pointer was invalid.
+
+The original `boot_a` and both `misc` blocks matched their pre-test SHA-256. The eight-minute run
+remains the best visual result: about 60% on the progress bar, with neither iOS screen confirmed.
+
+### 15.532 The diagnostic-free 18-minute run reaches about 90%
+
+This run kept the same XNU kernel, timer settings, and three container directories as the prior test. Its
+only image change removed `/redwood/bin/psgrep -stack backboardd SpringBoard` and its comments from
+`/etc/rc.jobs`. A full APFS comparison verified that this was the only changed file.
+
+The owner saw the Apple logo progress bar reach about 90%, then a screen described as a kernel panic
+before Android returned. The captured XNU log contains no panic string. The pmsg records `XNU-RET r=0 c=0`
+after 108 keeper beats, matching the configured 1080-second return; Android reported `Normal`.
+The OCR-derived panic text and addresses are not reliable. The evidence fits a scheduled return, but
+does not conclusively explain the screen the owner saw.
+
+Removing the stack snapshot also avoids the earlier `redwood_task_ustacks` panic path. This run still
+did not reach the Lock Screen or Home Screen. `boot_a` and both `misc` marker blocks were restored and
+matched their pre-test hashes.

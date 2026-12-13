@@ -1,6 +1,6 @@
 <img width="1920" height="1173" alt="ios4zircon" src="https://github.com/user-attachments/assets/0b7f2484-7e79-4269-a7db-246ffeaca681" />
 
-XNU (Darwin, iOS 16.5 user space) on the Mediatek **MT6886** (Dimensity 7200-Ultra), Mali-G610 MC4, with Android kept
+XNU (Darwin, iOS 16.7.16 user space) on the Mediatek **MT6886** (Dimensity 7200-Ultra), Mali-G610 MC4, with Android kept
 on slot B.
 
 - Design: [`docs/superpowers/specs/2026-12-11-ios-on-zircon-design.md`](docs/superpowers/specs/2026-12-11-ios-on-zircon-design.md)
@@ -13,8 +13,8 @@ dumps.
 
 ## Status
 
-XNU boots on the phone and reaches the iOS user space. `launchd` is PID 1, it spawns system jobs, and SpringBoard maps
-its 841 shared-cache images and works through its `+load` chain. **The lock screen is not reached.**
+XNU boots on the phone and hands PID 1 to `launchd`. On iOS 16.7.16 (20H392), the Apple logo and progress bar
+reached about 90% during an 18-minute test. **The Lock Screen and Home Screen remain unverified.**
 
 | Area | State | Evidence |
 |---|---|---|
@@ -23,11 +23,12 @@ its 841 shared-cache images and works through its `+load` chain. **The lock scre
 | Loader in `boot_a` (chain) | **done** | XNU boots; `=== handover: giving process 1 to launchd ===` |
 | XNU | **boots, keeps time** | `Darwin Kernel Version 22.5.0`; CNTFRQ 13 MHz, deadlines exact to 80 ticks |
 | iOS user space | **launchd is PID 1** | `system/com.apple.logd`, `backboardd`, `notifyd`, `logd_helper[31]` |
-| SpringBoard | **loads, does not reach the lock screen** | `SpringBoard[17]`, 841 images, 120,528 method lists checked, 0 bad; thread count 2 → 3 → 4 across boots |
+| SpringBoard | **runs; UI not verified** | `dyld[17]` loads `libobjc-trampolines.dylib`; `ustacks: SpringBoard[17]` at 44.978 s |
 
 Detailed record, including every withdrawn claim: [`docs/EXPERIENCE.md`](docs/EXPERIENCE.md).
 
 ## Trackers
 
-Device page: [redmi-note-13-pro-plus-5g](https://hackios.appaiproxy.com) on the iOSOnAnd tracker, `boot: in-progress`.
+Device page: [Redmi Note 13 Pro+ 5G](https://hackios.appaiproxy.com/device/redmi-note-13-pro-plus-5g) on the iOSOnAnd tracker, `boot: in-progress`.
 See `AGENTS.md`.
+
