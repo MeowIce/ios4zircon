@@ -15193,3 +15193,31 @@ inspection away** — and the inspection is to print the parse result *before* t
 
 **Recorded because it converts "the sweep is silent" into "one boot-argument parse fails", which is a two-line
 diagnosis rather than an instrument problem.**
+
+### 15.516 15.515 WITHDRAWN: the loader was stale, and the deadline was 60 s after all
+
+15.515 concluded from a missing `UST` line that `PE_parse_boot_argn("ustacks_at", …)` fails. **It does not. The loader
+binary carried `ustacks_at=60`, not the 25 the build script had been edited to:**
+
+```
+WORK/fb/mtkloader.bin   built 12:04:46   strings -> ustacks_at=60
+build-handover.sh                        ARGS     -> ustacks_at=25
+```
+
+**The `sed` that changed 60 → 25 ran after the loader was built, and `mkpayload.py` packaged the old loader.** So runs
+235 and 236 ran with `ustacks_at=60`, and **a 60-second deadline inside a capture whose console ring stops at 36 seconds
+never fires.** That is the whole of the silence.
+
+**Corrected and rebuilt: `strings WORK/fb/mtkloader.bin` now reports `ustacks_at=25`.**
+
+**The rule this costs, and it belongs in the record:** **the boot arguments live in the LOADER, not the kernel.** Changing
+`build-handover.sh` does nothing until `build-handover.sh` is re-run **and** `mkpayload.py` picks the new
+`.work/fb/mtkloader.bin`. **This session has edited `ARGS` and re-flashed without re-building the loader more than once,
+and every such run measured the previous configuration.**
+
+**What that means for the earlier runs:** any run whose conclusion depended on a *changed* boot argument is suspect unless
+the loader was rebuilt after the edit. **The ones this session can still vouch for** are those where the argument did
+not change (the `redwood_sellock` address was set before its run, and `ustacks=SpringBoard` before run 208).
+
+**Not claimed: that the sweep now works.** Claimed: **the sweep's silence in runs 235/236 was a 60-second deadline, not a
+parse failure, and the loader is now rebuilt.**
