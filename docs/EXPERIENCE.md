@@ -15294,3 +15294,42 @@ notifyObjCInit +0xa0
 **So SpringBoard is inside dyld's `+load` chain, registering UIKit scene-component classes, and its thread count rises
 from 2 to 3 across the window.** **It is slow, not deadlocked** — and `0x1c26114f0` is an idle second thread waiting on a
 Mach message, which is what a newly spawned thread looks like before it does anything.
+
+### 15.520 Where SpringBoard actually is at 45 s: past its constructor, still in `+load`, and the constructor did nothing
+
+Run 243 ran eight sweeps from `uptime 42.332` to `45.838` — the first multi-sample capture this record has from a boot
+that also reached `+load`.
+
+**SpringBoard's own constructor has already run, and it reported its own failure:**
+
+```
+redwood: SpringBoard: activation NOT replaced, setup assistant NOT replaced, ...
+```
+
+**That is 15.506/15.507's limit measured again on a working instrument: a constructor that runs during `dyld::prepare`
+cannot use `objc_getClass`, so every `replace_method` returns NULL and every replacement is a no-op.** **Nothing in the
+injected library's method-replacement path is active in this boot.**
+
+**And the process is past that point and inside dyld's `+load` chain**, resolving to
+
+```
+_load_images +0x348
+notifyObjCInit +0xa0
++[ACUISActivitySceneComponent load] +0x70
++[UIScene _registerSceneComponentClass:withKey:predicate:] +0x60
++[NSObject conformsToProtocol:] +0x2c
+```
+
+with the thread count rising **2 → 3** and the running frame changing between samples.
+
+**The boot's last lines are launchd spawning `logd_helper[31]` and one
+`CODE SIGNING: cs_invalid_page(0x100b50000): p=31[logd_helper] … allowing (remove VALID)`.** **`allowing` is not fatal**;
+`aks_restore` gets the same line earlier. **The log then ends and the loader returns to Android.**
+
+**So the state is:** **XNU boots, `init` hands process 1 to launchd, launchd spawns jobs, SpringBoard maps 841 images
+whose method lists are all sound, and SpringBoard is working through UIView's scene-component `+load` registration when
+the log ends.** **No lockscreen and no homescreen have been observed, and the record contains no measurement of
+SpringBoard reaching `main`.**
+
+**What is NOT established:** that anything blocks. **Eight samples show progress.** **The next question is how long the
+`+load` chain takes and whether `main` is reached within the loader's window** — not how to unblock it.
