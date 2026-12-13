@@ -15043,3 +15043,27 @@ migration" is a wait that could be what `+load` is doing.**
 
 **Recorded because the search produced a mechanism, a quoted cause, and a list — the first time this session has had all
 three from an external source.**
+
+### 15.505 The daemon chain is NOT this stall: SpringBoard never reaches `+initialize`
+
+`mkjobs.py:131` already sets `OBJC_PRINT_INITIALIZE_METHODS=YES` for SpringBoard, and `objc4` prints **every class
+initialiser it begins** when that is set.
+
+**Zero such lines in runs 223, 226 and 229** — not in `pmsg`, not in the console.
+
+**So SpringBoard never begins a `+initialize`.** **It is stuck in `map_images` before initialisers run** — which is
+exactly where `prepareMethodLists` lives (15.486).
+
+**That rules the daemon chain out as the cause of THIS stall, with evidence:** `SpringBoard → profiled → tccd →
+NanoRegistry` is a wait that happens **after** `main`, and **this process has not reached `main`.**
+
+**15.504's gap is real and still worth fixing** — `tccd`, `securityd`, `trustd`, `configd`, `timed`,
+`powerexceptionsd` and `MobileFileIntegrity` are missing and iDroid keeps them — **but it is not what is blocking this
+boot.**
+
+**One thing the daemon list does explain, and it matters for `deadline`:** `com.apple.timed` is absent. **`clock_delay_until`
+and the 541 µs deadline (15.476/15.479) are timer arithmetic**, and **`timed` is what keeps the wall clock** — though
+`mach_absolute_time` is independent of it, so this is a candidate only for a *later* failure.
+
+**Recorded because it converts a search result into a measured exclusion in one grep**, and because
+`OBJC_PRINT_INITIALIZE_METHODS` was already on and had been for many runs.
