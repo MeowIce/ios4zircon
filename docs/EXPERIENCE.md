@@ -15405,3 +15405,39 @@ Two instruments were added to the halt path and **neither printed in any run**:
 **What is left, and it is outside the kernel:** the SoC's own watchdog armed by something the kernel started, or the firmware's power-management. **The port's `MiniWatchdog.cpp` header records that `watchdogd` crashes without a fake `IOWatchdog` service** — so *something* in this stack expects a watchdog to exist.
 
 **Also measured and worth keeping:** **boot timing varies by more than the sweep margin.** Run 248 reached handover and printed 20 SpringBoard lines but **no sweep at all** (`ustacks_at=28`), while run 243 got 8 sweeps from `uptime 42.332`. **A single capture per boot is not a reliable sample; the sweep has to start earlier or repeat on a fixed kernel-clock grid.**
+
+### 15.524 CORRECTED: the `loader_live` reads are unreliable, and two conclusions rested on them
+
+Runs 251-258 tried to name what ends each run by reading the kernel's own record out of DRAM. **The reads do not work,
+and the proof is arithmetic that cannot be argued with:**
+
+**`hv_wdt_pet` runs once per boot and does `++loader_live.heartbeat`.** Run 258's console carries **`MSG2: 0` exactly
+once**, so one increment happened. **The loader read that same field as `beats 200000003`.** One increment cannot produce
+two hundred million.
+
+**And the three values this field has shown are `3`, `200000003`, and `0` (for the neighbouring `lr_caller`).** A field
+that is written once and read as three unrelated numbers is being read from the wrong memory. **`kva_to_pa(v) =
+v + XNU_SLIDE` is a linear assumption, and it does not hold for these addresses.**
+
+**Withdrawn, because each depended on that read:**
+
+| claim | why it dies |
+|---|---|
+| "`RUN beats 3` proves the line is fresh" | **the number is a misread**; only the `R253` string is real evidence |
+| "`XNU-RET r=0` is fresh, so the kernel really returned" | the string is fresh, **the reason value came through the same path** |
+| "`lr_caller` is 0, therefore `loader_return()` never ran" | 0 is one of three impossible values |
+
+**What still stands, because it does not go through that read:**
+
+- **`ML: 841 images with __objc_methlist, 120528 lists checked, 0 bad`** — the corrected walk (15.519), and the bad count
+  it replaced (1,736 of 3,134) was measured the same way on both sides;
+- **eight consecutive sweeps** from `uptime 42.332` to `45.838` showing the thread count rise 2 → 3, and three boots
+  rising 2 → 3 → 4;
+- **`ustacks: SpringBoard[17]`** — the process exists and is inside dyld's `+load` chain, resolved to
+  `_load_images` / `notifyObjCInit` / `+[UIScene _registerSceneComponentClass:…]`;
+- **the handover** and the system jobs spawning.
+
+**The rule this costs:** a value read out of kernel memory by the loader is evidence only when it is a **string the loader
+compares as text** (`R253`) or a **number whose expected value is bounded and checked** (`ML`'s counts). **Every bare
+64-bit read through `kva_to_pa` in this record is suspect and must be re-measured with `xnu_va_to_pa`, the page-table walk
+`show_backtrace` already uses correctly.**
