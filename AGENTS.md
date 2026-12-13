@@ -19,6 +19,30 @@
 
 - **Always answer in English**, whatever language the prompt is written in.
 
+## Commit messages (owner's style)
+
+**Subject line: `type(scope): lowercase imperative summary`.** Conventional Commits, but the summary is a
+**sentence fragment with no capital letter and no full stop**, and it says what changed and why in the same breath.
+
+- Types in use: `fix`, `feat`, `docs`, `test`, `chore`, `revert`, `refactor`.
+- Scope names the module, subsystem or file group, and **two are allowed when the change spans them**:
+  `fix(moduleA, moduleB): ...`. A change with no single scope drops the parentheses: `fix: ...`.
+- A scope is spelled **as the code spells it** (camelCase if the identifier is), never invented.
+- The subject may carry **two clauses joined by a semicolon** when the change has two halves.
+- **No emoji, no trailing issue number, no "update" or "improve" as the whole verb.**
+
+**Body: prose paragraphs, separated by a blank line, wrapped at about 100 columns.** It says **what was wrong, what
+the measurement was, and what the change does** — in that order, in complete sentences, with the real numbers,
+identifiers and paths quoted exactly.
+
+- **Lead with the defect, not the fix.** State the wrong behaviour first, then what happens now.
+- **Quote the measurement** the defect was found by — the count, the limit, the address, the log line.
+- **Name code spellings**, in backticks, when they are this repository's own symbols.
+- **No bullet lists, no headings, no "Fixes #N".** Plain paragraphs only.
+- **No emoji, no excited adjectives, no summary line.** The last paragraph states what is now true.
+- A commit that is only a record (`docs(...)`) may be one short body sentence or no body at all.
+- **Never mention the agent, the session, or that a tool wrote it.**
+
 ## Device safety
 
 - Never write any `*_b` partition. `boot_a` only, and only after `docs/rescue.md` is re-checked.
