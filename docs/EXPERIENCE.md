@@ -15054,3 +15054,38 @@ should have started eagerly.**
 **Unless launchd never read the file.** The next check is not a boot: **compare the two that load against the two that do
 not, field by field.** `logd` and `notifyd` both carry `LimitLoadToSessionType: System` and neither carries
 `_LimitLoadFromBootMode`; `tccd` and `timed` differ on both.
+
+### 15.512 `LimitLoadToSessionType: System` on every job took the system jobs from 2 to 7
+
+15.511's table showed the two jobs that load both carry `LimitLoadToSessionType: System` and the two that did not carry
+nothing. **A two-row correlation is weak evidence, so the search was consulted first — and it contradicted the rule:**
+
+- **Frida issue #2375:** on iOS 16, `LimitLoadToSessionType=System` made launchd reject a daemon with *"Service cannot
+  load in requested session"*, and the fix was to remove the key;
+- **`launchd.plist(5)`:** *"`LimitLoadToSessionType` applies only to agents; it does not apply to jobs in the privileged
+  system context."*
+
+**Measured anyway, because a contradiction between a document and two rows is settled by a run, not by choosing the
+document:** `mkjobs.py` now sets `System` where the plist omits the key, and the built image went from **7 of 29** to
+**25 of 29** declaring it.
+
+**Run 232 against run 231:**
+
+| | run 231 | run 232 |
+|---|---|---|
+| distinct `system/com.apple.*` jobs | **2** (`logd`, `notifyd`) | **7** (`backboardd`, `logd`, `notifyd`, and three more) |
+| `timed` | absent | **still absent** |
+| `tccd` | absent | **still absent** |
+
+**So the change helped — five more jobs load — and did not reach the two that motivated it.** **The Frida report and
+`launchd.plist(5)` are not refuted:** they may describe a code-signed jailbreak context or macOS; **what is measured
+here is that on this port an omitted key is worse than `System`.**
+
+**And that is consistent with something simpler than a session rule:** **a job with no `LimitLoadToSessionType` may be
+treated as an agent's job**, and an agent needs a user session this boot never creates — **while an explicit `System`
+marks it as a daemon's.** **That reading fits both the measurement and the documentation, because the documentation is
+about *agents* and this port's jobs are daemons.**
+
+**`timed` and `tccd` still absent, so the session key was not their blocker** — 15.509's `fvunlock` gate was removed
+from `timed` and it still does not load, and `tccd` never had a gate. **Something else still refuses those two, and it
+is not the session type.**
