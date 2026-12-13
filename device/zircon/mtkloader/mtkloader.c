@@ -423,11 +423,13 @@ struct xnu_syms {
 	    msgbufp, cpu_ttep, live, uart_tx_ready, uart_tx_data, uart_rx_ready, uart_putc, uart_putc_options, log_putc,
 	    nprocs, tasks_count, initproc, gic_cpu_init,
 	    gic_unhandled_count, gic_last_unhandled, gic_active_iar, host_keep, host_keep_len, host_keep_dropped,
+	    lr_caller,
 	    hk_keep, hk_keep_len, hk_keep_dropped, mt6577_putc, mt6577_puts,
 	    cpu_data_entries, threads, threads_count, kernel_stack_size, proc_struct_size;
 };
 
 static void save_host_keep2(const struct xnu_syms *s, uint64_t reason_head, uint64_t code_head);
+static uint64_t xnu_va_to_pa(uint64_t va);
 static struct xnu_syms xsyms; /* of the kernel that was started; kept for when it comes back */
 static const uint8_t *xkernel;  /* its Mach-O file, for symbols */
 /* XNU's x29, x30, TCR_EL1 and TTBR1_EL1 when it came back (start.S) */
@@ -596,6 +598,21 @@ static void out_dec(uint64_t v)
 /* ---- run state ---- */
 
 static uint32_t marker_keep;      /* the last mark a caller asked for */
+/* 15.527: a run counter, in DRAM so it survives the reset between runs. The page is the
+ * one the loader keeps its own state in; a wrong value there only means a wrong stamp. */
+#define RUN_SERIAL_PA 0x4f000000ULL
+static uint32_t run_serial;
+static void run_serial_bump(void)
+{
+	volatile uint32_t *p = (volatile uint32_t *)RUN_SERIAL_PA;
+	uint32_t v = *p;
+
+	if (v == 0 || v > 100000) {
+		v = 0;
+	}
+	*p = v + 1;
+	run_serial = v + 1;
+}
 
 static void marker_set(uint32_t v)
 {
@@ -759,6 +776,7 @@ static void find_syms(const uint8_t *kernel, struct xnu_syms *s)
 		"_nprocs", "_tasks_count", "_initproc", "_gic_v3_irq_cpu_init",
 		"_gic_unhandled_count", "_gic_last_unhandled", "_gic_active_iar",
 		"_redwood_host_keep", "_redwood_host_keep_len", "_redwood_host_keep_dropped",
+		"_redwood_lr_caller",
 		/* (the same in a kernel of the common tree, hakios-xnu-kernel's mtk/mt6768/drivers/gpu/hakios.mali.c) */
 		"_hakios_host_keep", "_hakios_host_keep_len", "_hakios_host_keep_dropped",
 		"_mt6577_uart_putc", "_mt6577_uart_puts",
@@ -1285,13 +1303,46 @@ static void save_host_keep2(const struct xnu_syms *s, uint64_t reason_head, uint
 	 * after the save appends past h->size, and Linux reads data[start..size) then
 	 * data[0..start): an appended line lands outside the window and is never seen. */
 	{
-		char rb[64], *rp = rb;
+		char rb[160], *rp = rb;
 
 		rp = put_str(rp, "XNU-RET r=");
 		rp = put_num(rp, reason_head);
 		rp = put_str(rp, " c=");
 		rp = put_num(rp, code_head);
 		*rp++ = 10;
+		/* 15.526: the kernel s own record of who called loader_return, in the channel that
+		 * survives; the console line it also prints is overwritten by a 40 KB log. */
+		/* 15.529: the caller now rides in loader_live.sound (struct offset 9 * 8), which the
+		 * loader reads correctly for the heartbeat right next to it. */
+		/* 15.530: magic, heartbeat, log, log_len, log_ring_at, log_wrapped, log_head, log_ring,
+		 * recording, stop, magic2, sound -- sound is the twelfth field, offset 88. 15.529 used
+		 * 9*8 = 72, which is stop, an unrelated field, and read back a value that made no sense. */
+		/* 15.525: through the page-table walk, not the fixed slide. 15.524 measured that
+		 * kva_to_pa does not address this structure: the heartbeat, written once, read back
+		 * as two hundred million. xnu_va_to_pa is what show_backtrace uses and it returns 0
+		 * rather than a wrong page, so the caller is reported only when it resolves. */
+		uint64_t lr_sha = s->live + 12 * 8;
+		uint64_t lr_pa = s->live ? xnu_va_to_pa(lr_sha) : 0;
+		uint64_t lr_caller_head = lr_pa ? *(volatile uint64_t *)lr_pa : 0;
+		/* 15.527: pmsg survives boots, so a bare reason line cannot be told from the previous
+		 * run s. The heartbeat only moves while a kernel is alive, and the loader s own counter
+		 * goes up once per run: together they date the line. */
+		uint64_t beats_pa = s->live ? xnu_va_to_pa(s->live + 8) : 0;
+		uint64_t beats = beats_pa ? *(volatile uint64_t *)beats_pa : 0;
+
+		/* 15.532: a tag unique to this build. If the line appears, the write is live; if the
+		 * zone only ever shows an older tag, every reason line so far was residue. */
+		rp = put_str(rp, "R259 ");
+		rp = put_str(rp, "RUN beats ");
+		rp = put_num(rp, beats);
+		rp = put_str(rp, " boot ");
+		rp = put_num(rp, run_serial);
+		*rp++ = 10;
+		if (lr_caller_head) {
+			rp = put_str(rp, "LR caller ");
+			rp = put_num(rp, lr_caller_head);
+			*rp++ = 10;
+		}
 		for (char *c = rb; c < rp && at < cap; c++) {
 			d[at++] = *c;
 		}
@@ -3826,6 +3877,10 @@ static void __attribute__((noreturn)) run_xnu(void)
 	out("\n");
 	display_alpha_off();
 
+	run_serial_bump();   /* 15.527: before XNU starts, so every run has its own stamp */
+	out("run ");
+	out_dec(run_serial);
+	out("\n");
 	if (XNU_WDT_SECONDS) {
 		uint32_t t = XNU_WDT_SECONDS > 31 ? 31 : XNU_WDT_SECONDS;
 		marker_set(MARK_RUNNING);
