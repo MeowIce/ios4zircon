@@ -15253,3 +15253,44 @@ WFE event-stream bit index. **It does not feed any deadline.**
 **So every timer hypothesis in 15.476/15.479/15.517 is dead, and `ustacks` is a working instrument.** The stall it
 reports is real: **`ustacks: thread 0xec: 0x1c26114f0 …` is still in `libobjc`'s `prepareMethodLists` at uptime 52 s,
 long after the process started.**
+
+### 15.519 The method-list walk was misaligned; it now checks 120,528 lists with zero bad
+
+`check_methlists` (`inject_sb.c`) walks an image's `__objc_methlist` by advancing `base` the size of each list it reads.
+**That is wrong for a relative list:** `method_list_t` is `8 + 12n` bytes, which is **4 mod 8 for odd `n`**, while every
+`method_list_t` is **8-byte aligned**. After the first odd-count list the walk reads half a header and invents a size.
+
+**Measured before and after:**
+
+| | images | lists checked | bad |
+|---|---|---|---|
+| run 241 (by `need`) | 841 | 3,134 | **1,736** |
+| run 243 (by `(need+7) & ~7`) | 841 | **120,528** | **0** |
+
+**The 3,134 is also explained: the broken walk bailed out of each image after a few lists.** The corrected step checks
+**38 times more lists and finds none malformed** — so **the shared cache's method lists are sound**, which agrees with
+run 208's `ML3 ef c000000f cnt 11`.
+
+**And it removes a false lead this record carried from 15.488 onward: "1736 bad method lists" was the instrument.**
+
+**The frames at the same time settle a second thing.** Eight consecutive sweeps from `uptime 42.332` to `45.838`:
+
+```
+ustacks: SpringBoard[17] 2 threads ... uptime 42.332 … 45.838
+ustacks: SpringBoard[17] 2 threads ... uptime 45.838  → 3 threads
+ustacks: thread 0xed: 0x1c26114f0   (identical in all eight: _mach_msg_overwrite +0x28, an IPC receive)
+```
+
+and the running thread resolves to:
+
+```
+_load_images +0x348
+notifyObjCInit +0xa0
++[ACUISActivitySceneComponent load] +0x70
++[UIScene _registerSceneComponentClass:withKey:predicate:] +0x60
++[NSObject conformsToProtocol:] +0x2c
+```
+
+**So SpringBoard is inside dyld's `+load` chain, registering UIKit scene-component classes, and its thread count rises
+from 2 to 3 across the window.** **It is slow, not deadlocked** — and `0x1c26114f0` is an idle second thread waiting on a
+Mach message, which is what a newly spawned thread looks like before it does anything.
