@@ -139,7 +139,7 @@ static void mtk_usb_console_init(void)
         return;
     }
     mtu3_write_reg(NULL, MTU3_EPIESR, MTU3_EP0ISR | MTU3_SETUPENDISR);
-    mtu3_write_reg(NULL, MTU3_LV1IESR, MTU3_EP_CTRL_INTR);
+    mtu3_write_reg(NULL, MTU3_LV1IESR, MTU3_BMU_INTR);
     if (!mtu3_ep0_connect(&mtu3_io, NULL)) {
         gic_v3_spi_mask(MTU3_GIC_SPI);
     }

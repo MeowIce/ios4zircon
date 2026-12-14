@@ -33,13 +33,14 @@ static void test_windows_descriptors(void)
     setup(request, 0x80, 0x06, 0x0f00, 0, sizeof(output));
     length = usb_console_control_request(&state, request, output, sizeof(output));
     assert(length == 33);
-    assert(output[9] == 0xd8 && output[10] == 0xdd);
+    assert(memcmp(output + 9, "\xdf\x60\xdd\xd8\x89\x45\xc7\x4c\x9c\xd2\x65\x9d\x9e\x64\x8a\x9f", 16) == 0);
+    assert(output[29] == 30 && output[30] == 0);
 
     setup(request, 0xc0, 0x20, 0, 7, sizeof(output));
     length = usb_console_control_request(&state, request, output, sizeof(output));
-    assert(length == 46);
-    assert(output[14] == 1);
-    assert(memcmp(output + 30, "WINUSB", 6) == 0);
+    assert(length == 30);
+    assert(output[8] == 30 && output[9] == 0);
+    assert(memcmp(output + 14, "WINUSB", 6) == 0);
 }
 
 static void test_standard_configuration_requests(void)

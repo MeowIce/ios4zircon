@@ -39,7 +39,7 @@ enum {
     MTU3_RXCOUNT0 = 0x0108,
     MTU3_FIFO0 = 0x0300,
     MTU3_DEVICE_CONF = 0x0800,
-    MTU3_EP_CTRL_INTR = 1u << 5,
+    MTU3_BMU_INTR = 1u << 0, /* EP0; EP_CTRL_INTR is the link-change source. */
 };
 
 enum {
@@ -69,6 +69,7 @@ typedef struct {
     usb_console_state_t control;
     usb_log_ring_t *ring;
     uint8_t stage;
+    uint8_t tx_pending;
 } mtu3_ep0_t;
 
 void mtu3_ep0_init(mtu3_ep0_t *ep0, usb_log_ring_t *ring, uint8_t stage);

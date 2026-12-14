@@ -62,6 +62,7 @@ void mtu3_ep0_init(mtu3_ep0_t *ep0, usb_log_ring_t *ring, uint8_t stage)
 {
     ep0->ring = ring;
     ep0->stage = stage;
+    ep0->tx_pending = 0;
     usb_console_state_init(&ep0->control, ring, stage);
 }
 
@@ -92,10 +93,12 @@ int mtu3_ep0_service(mtu3_ep0_t *ep0, const mtu3_ep0_io_t *io, void *context)
 
     device_conf = io->read_reg(context, MTU3_DEVICE_CONF);
     if ((device_conf & 7u) == 0) {
+        ep0->tx_pending = 0;
         usb_console_state_init(&ep0->control, ep0->ring, ep0->stage);
     }
 
     if (csr & MTU3_EP0_SETUPPKTRDY) {
+        ep0->tx_pending = 0;
         if (io->read_reg(context, MTU3_RXCOUNT0) != sizeof(setup) ||
             io->read_fifo(context, setup, sizeof(setup)) != sizeof(setup)) {
             mtu3_ep0_stall(io, context, csr, 0);
@@ -129,7 +132,16 @@ int mtu3_ep0_service(mtu3_ep0_t *ep0, const mtu3_ep0_io_t *io, void *context)
         io->write_fifo(context, response, (size_t)length);
         csr = io->read_reg(context, MTU3_EP0CSR);
         io->write_reg(context, MTU3_EP0CSR,
-                      (csr & MTU3_EP0_W1C_MASK) | MTU3_EP0_TXPKTRDY | MTU3_EP0_DATAEND);
+                      (csr & MTU3_EP0_W1C_MASK) | MTU3_EP0_TXPKTRDY);
+        ep0->tx_pending = 1;
+        return 1;
+    }
+
+    if (status & MTU3_SETUPENDISR) {
+        ep0->tx_pending = 0;
+    } else if (ep0->tx_pending && (status & MTU3_EP0ISR) && !(csr & MTU3_EP0_TXPKTRDY)) {
+        ep0->tx_pending = 0;
+        io->write_reg(context, MTU3_EP0CSR, (csr & MTU3_EP0_W1C_MASK) | MTU3_EP0_DATAEND);
         return 1;
     }
 

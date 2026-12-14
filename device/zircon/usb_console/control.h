@@ -24,7 +24,7 @@ static const uint8_t usb_log_device_descriptor[] = {
     18, USB_DESC_DEVICE, 0x10, 0x02, 0x00, 0x00, 0x00, 64,
     (uint8_t)USB_LOG_DEVICE_VENDOR_ID, (uint8_t)(USB_LOG_DEVICE_VENDOR_ID >> 8),
     (uint8_t)USB_LOG_DEVICE_PRODUCT_ID, (uint8_t)(USB_LOG_DEVICE_PRODUCT_ID >> 8),
-    0x00, 0x01, 1, 2, 3, 1
+    0x02, 0x01, 1, 2, 3, 1
 };
 
 static const uint8_t usb_log_configuration_descriptor[] = {
@@ -35,16 +35,14 @@ static const uint8_t usb_log_configuration_descriptor[] = {
 static const uint8_t usb_log_bos_descriptor[] = {
     5, USB_DESC_BOS, 33, 0, 1,
     28, 0x10, 0x05, 0x00,
-    0xd8, 0xdd, 0x60, 0xdf, 0x45, 0x89, 0x4c, 0x4c,
+    0xdf, 0x60, 0xdd, 0xd8, 0x89, 0x45, 0xc7, 0x4c,
     0x9c, 0xd2, 0x65, 0x9d, 0x9e, 0x64, 0x8a, 0x9f,
-    0x00, 0x00, 0x03, 0x06, 46, 0,
+    0x00, 0x00, 0x03, 0x06, 30, 0,
     USB_LOG_MS_OS_20_VENDOR_REQUEST, 0
 };
 
 static const uint8_t usb_log_ms_os_20_descriptor[] = {
-    10, 0, 0, 0, 0x00, 0x00, 0x03, 0x06, 46, 0,
-    8, 0, 1, 0, 1, 0, 36, 0,
-    8, 0, 2, 0, 0, 0, 28, 0,
+    10, 0, 0, 0, 0x00, 0x00, 0x03, 0x06, 30, 0,
     20, 0, 3, 0, 'W', 'I', 'N', 'U', 'S', 'B', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0
 };

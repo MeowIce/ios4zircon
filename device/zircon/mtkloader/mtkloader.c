@@ -3587,6 +3587,8 @@ static uint32_t xnu_fb_height(void)
 #include "mtkgpu.h"           /* the Mali-G615 and its GPUEB: what is powered, read only */
 #endif
 
+extern void usb_console_handoff(void);
+
 static void __attribute__((noreturn)) run_xnu(void)
 {
 	struct payload_info pi;
@@ -3950,6 +3952,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 		__asm__ volatile("dc cvac, %0" : : "r"(at));
 	}
 	__asm__ volatile("dsb sy");
+	usb_console_handoff();
 	if (boot_core != 0) {
 		boot_core_jump(kva_to_pa(entry_va), ba_pa);
 	}
