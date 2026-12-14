@@ -8,7 +8,7 @@
 /* MT6886 DT: android_kernel_xiaomi_zircon b012af2, arch/arm64/boot/dts/mediatek/mt6886.dts. */
 #define MTU3_MAC_PHYS_BASE 0x11201000ULL
 #define MTU3_IPPC_PHYS_BASE 0x11203e00ULL
-#define MTU3_GIC_SPI 160u
+#define MTU3_GIC_SPI (32u + 160u) /* XNU takes absolute INTID, not the DT SPI index. */
 
 
 enum {
