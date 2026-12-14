@@ -1,0 +1,13 @@
+diff --git a/userland/mkjobs.py b/userland/mkjobs.py
+--- a/userland/mkjobs.py
++++ b/userland/mkjobs.py
+@@ -74,6 +74,9 @@ for label in labels:
+     # started only when its Mach service is asked for
+     angel = not os.path.isfile(f'{src}/{label}.plist') and os.path.isfile(f'{angels}/{label}.plist')
+     with open(f'{angels if angel else src}/{label}.plist', 'rb') as f:
+         job = plistlib.load(f)
++    # Zircon's system-domain clients cannot look up distributed notifications in user/501.
++    if label == 'com.apple.distnoted.xpc.daemon':
++        job['LimitLoadToSessionType'] = 'System'
+     if angel:
+         for key in ('RunAtLoad', 'KeepAlive'):
