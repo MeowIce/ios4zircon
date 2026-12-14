@@ -276,12 +276,17 @@ static inline void fbcon_putc(char c)
 	fbc.x += cw;
 }
 
+extern void usb_console_log_putc(char c);
+extern void usb_console_poll(void);
+
 /* ---- both ---- */
 
 static inline void dbg_putc(char c)
 {
-	plog_putc(c);
-	fbcon_putc(c);
+    plog_putc(c);
+    fbcon_putc(c);
+    usb_console_log_putc(c);
+    usb_console_poll();
 }
 
 static inline void dbg_puts(const char *s)

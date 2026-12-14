@@ -43,7 +43,7 @@ static const uint8_t usb_log_bos_descriptor[] = {
 
 static const uint8_t usb_log_ms_os_20_descriptor[] = {
     10, 0, 0, 0, 0x00, 0x00, 0x03, 0x06, 46, 0,
-    8, 0, 1, 0, 0, 0, 36, 0,
+    8, 0, 1, 0, 1, 0, 36, 0,
     8, 0, 2, 0, 0, 0, 28, 0,
     20, 0, 3, 0, 'W', 'I', 'N', 'U', 'S', 'B', 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0
@@ -200,7 +200,7 @@ static inline int usb_console_control_request(usb_console_state_t *state,
         output[0] = state->configuration;
         return 1;
     }
-    if ((type == 0x80 || type == 0x81) && request == USB_REQ_GET_STATUS &&
+    if ((type == 0x80 || type == 0x81 || type == 0x82) && request == USB_REQ_GET_STATUS &&
         value == 0 && index == 0 && length >= 2 && output != NULL && capacity >= 2) {
         output[0] = 0;
         output[1] = 0;

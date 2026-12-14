@@ -38,6 +38,7 @@ static void test_windows_descriptors(void)
     setup(request, 0xc0, 0x20, 0, 7, sizeof(output));
     length = usb_console_control_request(&state, request, output, sizeof(output));
     assert(length == 46);
+    assert(output[14] == 1);
     assert(memcmp(output + 30, "WINUSB", 6) == 0);
 }
 
@@ -58,6 +59,9 @@ static void test_standard_configuration_requests(void)
     setup(request, 0x80, 0x08, 0, 0, 1);
     assert(usb_console_control_request(&state, request, output, sizeof(output)) == 1);
     assert(output[0] == 1);
+    setup(request, 0x82, USB_REQ_GET_STATUS, 0, 0, 2);
+    assert(usb_console_control_request(&state, request, output, sizeof(output)) == 2);
+    assert(output[0] == 0 && output[1] == 0);
 }
 
 static void test_get_log_returns_versioned_ring_bytes(void)

@@ -34,5 +34,7 @@ fi
 
 clang $CFLAGS "$@" -c "$HERE/start.S" -o "$HERE/start.o"
 clang $CFLAGS -I "$HAKIOS_ROOT/xnuloader" "$@" -c "$HERE/mtkloader.c" -o "$HERE/mtkloader.o"
-$LLD -T "$HERE/link.ld" --oformat binary "$HERE/start.o" "$HERE/mtkloader.o" -o "$HERE/mtkloader.bin"
+clang $CFLAGS "$@" -c "$HERE/usb_console.c" -o "$HERE/usb_console.o"
+clang $CFLAGS "$@" -c "$HERE/../usb_console/mtu3_ep0.c" -o "$HERE/mtu3_ep0.o"
+$LLD -T "$HERE/link.ld" --oformat binary "$HERE/start.o" "$HERE/mtkloader.o" "$HERE/usb_console.o" "$HERE/mtu3_ep0.o" -o "$HERE/mtkloader.bin"
 ls -la "$HERE/mtkloader.bin"

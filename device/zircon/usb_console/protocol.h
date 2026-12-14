@@ -24,7 +24,10 @@ typedef struct {
     uint32_t next_sequence;
 } usb_log_ring_t;
 
-/* Callers serialize append and read; log output must never wait for USB. */
+/*
+ * Callers serialize append and read; log output must never wait for USB.
+ * shortcut: lock contention drops bytes; use per-CPU rings if measured.
+ */
 static inline void usb_log_ring_init(usb_log_ring_t *ring, uint8_t *storage, size_t capacity)
 {
     ring->storage = storage;

@@ -6,7 +6,7 @@ on slot B.
 - Design: [`docs/superpowers/specs/2026-12-11-ios-on-zircon-design.md`](docs/superpowers/specs/2026-12-11-ios-on-zircon-design.md)
 - Plan: [`docs/superpowers/plans/2026-12-11-ios-on-zircon.md`](docs/superpowers/plans/2026-12-11-ios-on-zircon.md)
 - Reference set: [`REFS.md`](REFS.md)
-- Debug entry point: `tools/zircontool` (`cargo run -- boot-log`)
+- Debug entry point: `tools/zircontool` (`cargo run -- boot-log`; live capture: `cargo run -- usb-log --output xnu-usb.log`).
 
 Slot A is the experiment; slot B stays HyperOS. No Apple or vendor files are kept here: no IPSW, no firmware, no device
 dumps.
@@ -20,6 +20,7 @@ reached about 90% during an 18-minute test. **The Lock Screen and Home Screen re
 |---|---|---|
 | Device read (model, codename, SoC, slot, lock state) | done | `docs/bringup/device.md` |
 | Debug tool (`zircontool boot-log`) | done (host) | `cargo test` in `tools/zircontool` |
+| USB-C live log | implemented; hardware unverified | `zircontool usb-log --output xnu-usb.log`; needs MTU3 clocks, device IP and U2 PHY/port active in device mode |
 | Loader in `boot_a` (chain) | **done** | XNU boots; `=== handover: giving process 1 to launchd ===` |
 | XNU | **boots, keeps time** | `Darwin Kernel Version 22.5.0`; CNTFRQ 13 MHz, deadlines exact to 80 ticks |
 | iOS user space | **launchd is PID 1** | `system/com.apple.logd`, `backboardd`, `notifyd`, `logd_helper[31]` |
