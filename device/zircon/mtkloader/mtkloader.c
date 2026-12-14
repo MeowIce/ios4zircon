@@ -51,7 +51,7 @@
 #endif
 /* Seconds after which the second core takes a snapshot of XNU and resets; 0: no watcher. */
 #ifndef XNU_WATCH_SECONDS
-#define XNU_WATCH_SECONDS   0
+#define XNU_WATCH_SECONDS   1800
 #endif
 /*
  * How many processors the device tree offers the kernel. It takes them from the head of
@@ -288,7 +288,7 @@ lb_heartbeat(void)
 	return lb_live[1];
 }
 #ifndef XNU_SERVE_SECONDS
-#define XNU_SERVE_SECONDS   600
+#define XNU_SERVE_SECONDS   1800
 #endif
 static uint64_t ufs_page_pa;
 #define UFS_PAGE_PA  (XNU_PHYS_BASE + 0x06000000ULL)    /* inside the XNU window, below SYSTEM_PA */
