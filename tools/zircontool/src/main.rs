@@ -1,6 +1,8 @@
 use std::env;
-use zircontool::ramoops::decode;
+use std::path::Path;
 use std::process::{exit, Command};
+use zircontool::ramoops::decode;
+use zircontool::usb_console;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -8,6 +10,7 @@ fn main() {
     match cmd {
         "--help" | "-h" | "help" => help(),
         "boot-log" | "panic" => boot_log(&args[1..], cmd == "panic"),
+        "usb-log" => usb_log(&args[1..]),
         "doctor" => doctor(),
         "image" => image(&args[1..]),
         other => {
@@ -21,10 +24,11 @@ fn main() {
 fn help() {
     println!(
         "zircontool: this port's debug entry point\n\n\
-         usage: zircontool <command> [--serial S]\n\n\
+         usage: zircontool <command> [options]\n\n\
          commands:\n  \
          boot-log   read and decode the loader/XNU console from ramoops (root adb)\n  \
          panic      boot-log, filtered to the last panic\n  \
+         usb-log    stream boot logs over WinUSB into an append-only file\n  \
          doctor     check platform.h values against the live device tree\n  \
          image      pack a loader in front of Android's kernel (header v4) or unpack a boot image\n"
     );
@@ -126,6 +130,39 @@ fn image(args: &[String]) {
     eprintln!("zircontool: no python3 on PATH; image packing needs it");
     exit(1);
 }
+fn usb_log(args: &[String]) {
+    let usage = "usage: zircontool usb-log --output <file>";
+    let mut output = None;
+    let mut it = args.iter();
+
+    while let Some(arg) = it.next() {
+        let value = match it.next() {
+            Some(value) if !value.is_empty() => value.as_str(),
+            _ => {
+                eprintln!("{usage}");
+                exit(2);
+            }
+        };
+        match arg.as_str() {
+            "--output" => output = Some(value),
+            other => {
+                eprintln!("zircontool: usb-log: unknown option {other:?}");
+                eprintln!("{usage}");
+                exit(2);
+            }
+        }
+    }
+
+    let Some(output) = output else {
+        eprintln!("{usage}");
+        exit(2);
+    };
+    if let Err(error) = usb_console::capture(Path::new(output)) {
+        eprintln!("zircontool: usb-log: {error}");
+        exit(1);
+    }
+}
+
 
 /// Print every platform value this build knows, and whether the live tree agrees. Filled in once `platform.h` exists;
 /// until then it reports the four values already measured from the DT source and the phone.

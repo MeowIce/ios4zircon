@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+nusb = "0.2.9"
 
 [[bin]]
 name = "zircontool"
