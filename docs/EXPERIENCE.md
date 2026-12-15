@@ -870,6 +870,19 @@ completed when this section was written.
   this boot. The 20H392 manager code still stores the 32-bit state and 64-bit setup reason at
   offset 8 in their respective objects. The device patch keeps the slide and address checks.
 
+### 14.21 Home Screen verified on Zircon (2026-12-15)
+
+The owner visually confirmed the Home Screen on the Redmi Note 13 Pro+ 5G running iOS 16.7.16
+(20H392). The test used the `9ea669a` method guards with the same exception tracer as the previous
+boot. Of 116 entries in the `redwood` ramdisk, only `libredwood-sb.dylib` changed.
+
+SpringBoard reported `activation answered here, setup assistant refused` and then
+`SpringBoard wants the setup assistant (reason 1); not here`. Through `07:14:37` on the launchd
+clock, the capture contained no PurpleBuddy submission, `appLayouts` assertion or SpringBoard exit.
+The prior boot first threw at `07:14:08`. The framebuffer reported 46% nonblack pixels; the owner,
+not that figure, identified the Home Screen. Other app submissions still logged error 134.
+This confirms Home Screen display, not touch, app launching, Lock Screen operation or GPU acceleration.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
