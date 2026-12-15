@@ -55,6 +55,15 @@ aligns both build fields in the disposable `/private/var` migration seed with `2
 Use this seed only for the fresh debug volume, never to skip migration of persistent data.
 Keep `DROP_JOBS` clear of `com.apple.medialibraryd`. Repack the payload with the rebuilt ramdisk.
 
+## Boot profiles
+
+Apply `patches/0009-boot-profile.patch` after `0008` in the HakiOS checkout. Set
+`ZIRCON_PROFILE=fast` on the existing `userland/build.sh` command and repack `root.apfs`.
+Fast boots omit `com.redwood.demo` (including `rc.jobs` benchmarks and scheduled stack samples)
+while removing `DYLD_PRINT_LIBRARIES` and `DYLD_PRINT_ENV` from generated jobs. Do not use fast
+mode when testing a custom `RC_JOBS` script. USB console, crash diagnostics and CPU selection
+are unchanged. Use `ZIRCON_PROFILE=debug` or omit the variable to keep the original jobs and tracing.
+
 ## GT9916R under XNU
 
 Apply `patches/0005-gt9916r-xnu.patch` from this device package in the HakiOS checkout before

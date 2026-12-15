@@ -1,0 +1,25 @@
+diff --git a/userland/build.sh b/userland/build.sh
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -435,2 +435,21 @@
+ 	[ -n "$IOS_JOBS" ] && OSLOG=${OSLOG-com.apple.backboardd} ./mkjobs.py ${REST:+--rest} $IOS/rootfs root/LaunchDaemons $IOS_JOBS
++	case ${ZIRCON_PROFILE-debug} in
++	debug) ;;
++	fast)
++		# Omit the benchmark/sampler job, not launchd's stderr or crash diagnostics.
++		rm -f root/LaunchDaemons/com.redwood.demo.plist
++		python3 - <<'PY'
++import pathlib, plistlib
++for path in pathlib.Path('root/LaunchDaemons').glob('*.plist'):
++    job = plistlib.loads(path.read_bytes())
++    env = job.get('EnvironmentVariables', {})
++    flags = env.keys() & {'DYLD_PRINT_LIBRARIES', 'DYLD_PRINT_ENV'}
++    if flags:
++        for key in flags:
++            del env[key]
++        path.write_bytes(plistlib.dumps(job, fmt=plistlib.FMT_BINARY))
++PY
++		;;
++	*) echo 'ZIRCON_PROFILE must be fast or debug' >&2; exit 1 ;;
++	esac
+ fi
