@@ -682,6 +682,28 @@ completed when this section was written.
 
 ---
 
+
+### 14.10 Loader-backed UFS root and power-key result (run 14)
+
+- Android pstore recorded `ufs: no answer from the loader to request 1 in 20 s`, then
+  `mount /dev/ufs_xnusys: Input/output error`. XNU started `/redwood/sbin/init`, then returned with
+  `XNU-RET r=0 c=0`, `(no panic string)`, and `starting Android`. Boot arguments included
+  `loader_return_after=1750`; this was a clean return, not a kernel panic.
+- The pstore showed `cores for XNU: 0 6 7 1 2 3`. `XNU_BOOT_CORE` defaults to 0, and `run_xnu()`
+  jumps directly into XNU on CPU 0 in that configuration. Only `boot_core_jump()` enters
+  `lb_serve()`. Since `redwood_ufs.c` waits for the loader's shared-page answer, CPU 0 was
+  unavailable and request 1 timed out. This refutes the earlier assumption that the UFS root
+  mount path was working.
+- Pstore recorded `buttons: MT6363 power-key PMIF read failed`. This confirms PMIF access failed,
+  but does not distinguish a transaction failure from an incorrect register offset.
+- [HakiOS's UFS driver](https://github.com/oosexgang/hakios-xnu-kernel/blob/main/drivers/storage/hakios.ufs.c)
+  and [Open Mapple's boot-stage troubleshooting](https://open-mapple.pages.dev/docs/verification/troubleshooting/)
+  describe loader-serviced UFS requests. HakiOS uses a different Qualcomm UEFI loader, so those
+  sources corroborate the mailbox pattern but do not identify this MT6886 failure.
+- XNU's `kdp_init()` in `osfmk/kdp/kdp_udp.c` registers serial callbacks and returns. Pstore later
+  shows BSD root setup and `/redwood/sbin/init`, refuting the claim that `Initializing serial KDP`
+  was where this run stopped.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

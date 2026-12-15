@@ -80,7 +80,7 @@ _Static_assert(XNU_CORES >= 1 && XNU_CORES <= (XNU_WATCH_SECONDS ? 7 : 8),
  * is to be core 0. If core 7 does not answer, XNU starts here as before.
  */
 #ifndef XNU_BOOT_CORE
-#define XNU_BOOT_CORE       0
+#define XNU_BOOT_CORE       7
 #endif
 _Static_assert(XNU_BOOT_CORE >= 0 && XNU_BOOT_CORE < 8, "a core of the eight");
 
@@ -188,6 +188,11 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #endif
 #endif
 #define XNU_UFS             (XNU_ROOT_UFS || XNU_UFS_TEST)
+#if XNU_UFS
+_Static_assert(XNU_BOOT_CORE != 0, "UFS serving requires the XNU boot core to leave CPU 0 in the loader");
+_Static_assert(XNU_CORES <= (XNU_WATCH_SECONDS ? 6 : 7),
+    "UFS serving requires CPU 0 and the watcher, when enabled, outside the XNU core set");
+#endif
 static int ufs_xnu_ok;                          /* the UFS is up for the kernel, the partition found: */
 static uint64_t ufs_xnu_lba, ufs_xnu_blocks;
 static uint32_t ufs_xnu_bsize;          /* the block size those are counted in */
@@ -3607,6 +3612,10 @@ static void __attribute__((noreturn)) run_xnu(void)
 		cpufreq_show();
 	}
 	boot_core_start();
+	if (XNU_UFS && boot_core == 0) {
+		out("UFS: XNU boot core unavailable; returning to Android\n");
+		chain_android();
+	}
 	out("XNU kernel ");
 	out_dec(pi.kernel_size);
 	out(" bytes, ramdisk ");
