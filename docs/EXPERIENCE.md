@@ -958,6 +958,23 @@ The latter and `finish_update` are at `0x178` and `0x180` relative to the addres
 window server patch keeps the implementation checks and removes diagnostic reads through
 unverified display and update field offsets. It does not change launchd session policy.
 
+### 14.27 Window server callbacks and dynamic UIKit jobs (2026-12-15)
+
+The `da500be` image logged `redwood: window server hooks installed`, `begin_update -> 0`,
+`render_update -> 0x1 (flags 0)` and `finish_update(0) -> 0`. Six processors came online and
+backboardd created the touch and button services. The only APFS entry changed from the preceding
+image was `/lib/libredwood.dylib`. This verifies the window hooks, not application launch.
+
+The 20H392 runningboardd executable links RunningBoard and RunningBoardServices. In the arm64
+cache `RBLaunchdJobManager` builds `UIKitApplication:%@[%04x][rb-legacy]` at `0x1f5eb4638`.
+Its standard app property builder sets `UserName` to `mobile`. The shared and app builders did
+not show an explicit `LimitLoadToSessionType` key. This is not a static job from `mkjobs.py`.
+The original `com.apple.runningboardd` plist omits that key; our packed copy adds `System` and
+`StandardErrorPath`. [iDroid](https://github.com/tiann/iDroid/blob/main/tools/fwprep/launchd.go)
+keeps the original job. [The launchd discussion](https://www.mail-archive.com/launchd-dev@lists.macosforge.org/msg00127.html)
+describes error 134 as a session mismatch, but does not establish the correct domain on iOS.
+The final submitted app dictionary and selected domain still need a runtime comparison.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
