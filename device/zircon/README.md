@@ -22,6 +22,14 @@ Rebuild `userland/root.apfs` and pass it as `ramdisk=` to the patched `xnuloader
 `redwood` APFS volume for the two system services. A stale ramdisk must be rebuilt, not reused from
 a previous kernel-only test.
 
+## SpringBoard on iOS 16.7.16 (20H392)
+
+Apply `device/zircon/patches/0004-springboard-20H392.patch` with `git apply` in the HakiOS checkout
+before building `userland` for the arm64 `20H392` cache. Rebuild `libredwood-sb.dylib` and the
+`redwood` ramdisk, not just the kernel. The patch changes the expected method addresses for this
+cache only. Do not apply it to `20F66`. A `found … expected …; left alone` message means the
+injector declined to replace an unrecognized implementation.
+
 ## CPU allocation
 
 The loader derives `cpus=` from `XNU_CORES` unless the build supplies its own `XNU_EXTRA_ARGS`.

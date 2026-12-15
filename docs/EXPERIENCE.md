@@ -854,6 +854,22 @@ completed when this section was written.
   The later `mount /dev/ufs_xnusys: No such file or directory` followed another `init` banner.
   That line alone does not establish failure of the original mount.
 
+### 14.20 SpringBoard setup decision on 20H392
+
+- The throw tracer recorded the same `appLayouts` assertion for SpringBoard PIDs 13, 132 and 139
+  in `SBMainSwitcherControllerCoordinator` at `+0x403440` in the SpringBoard framework. Launchd
+  rejected `UIKitApplication:com.apple.purplebuddy` with error 134 before each throw. This is later
+  than the CoreServices wait; the assertion alone does not say why setup was requested.
+- The [MT6781 setup preparation](https://github.com/open-mapple/mapple_build/blob/main/tools/root-tweaks.py)
+  and [UniXNU setup guide](https://unixnu.com/guide/skip-setup) describe preference seeding. The
+  actual boot ramdisk already had `SetupDone`, `SetupFinishedAllSteps`, `ForceNoBuddy` and version 11.
+  Missing those values in the image does not explain the launch attempt.
+- All 14 method lookups returned nonzero implementations. The phone's unslid addresses matched the
+  corresponding Objective-C symbols at offset zero in the 20H392 cache. HakiOS `ba722eb` checked
+  against 20F66, so its guards rejected them. This refutes missing classes at constructor time on
+  this boot. The 20H392 manager code still stores the 32-bit state and 64-bit setup reason at
+  offset 8 in their respective objects. The device patch keeps the slide and address checks.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
