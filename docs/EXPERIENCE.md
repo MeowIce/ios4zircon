@@ -975,6 +975,20 @@ keeps the original job. [The launchd discussion](https://www.mail-archive.com/la
 describes error 134 as a session mismatch, but does not establish the correct domain on iOS.
 The final submitted app dictionary and selected domain still need a runtime comparison.
 
+### 14.28 RunningBoard alone cannot move to user/501
+
+On the window-server build, launchd rejected four distinct Settings jobs with error 134.
+Maps, Safari, Music and Messages also had rejected submissions. In the 20H392 `launchd`,
+the session check at `0x1000074bc` passes a missing `LimitLoadToSessionType` as NULL to
+`0x10002dde8`. A failed comparison reaches `0x1000075dc` (134). A missing key is not an
+unconditional match. This does not reveal the final contents of a particular submitted job.
+
+The comparison image changed one key in one of 116 APFS entries: it removed the forced
+`System` from `com.apple.runningboardd`, retaining console logging. Launchd spawned
+`runningboardd[9]` in `user/501`. SpringBoard, backboardd, chronod, sleepd and powerd then
+exited with namespace 7 code 9, `rdar://77349945`, endpoint `com.apple.runningboard`.
+This refutes moving RunningBoard alone. Keep the system service reachable by its clients.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
