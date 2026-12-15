@@ -20,7 +20,7 @@ reached about 90% during an 18-minute test. **The Lock Screen and Home Screen re
 |---|---|---|
 | Device read (model, codename, SoC, slot, lock state) | done | `docs/bringup/device.md` |
 | Debug tool (`zircontool boot-log`) | done (host) | `cargo test` in `tools/zircontool` |
-| USB-C live log | loader and interrupt-driven XNU output verified | `zircontool usb-log --output xnu-usb.log`; full userspace boot and panic capture remain unverified |
+| USB-C live log | verified through SpringBoard startup | `zircontool usb-log --output xnu-usb.log`; bursts can drop bytes. Panic capture remains unverified. See [XNU build steps](device/zircon/README.md#usb-c-logging-in-xnu). |
 | Loader in `boot_a` (chain) | **done** | XNU boots; `=== handover: giving process 1 to launchd ===` |
 | XNU | **boots, keeps time** | `Darwin Kernel Version 22.5.0`; CNTFRQ 13 MHz, deadlines exact to 80 ticks |
 | iOS user space | **launchd is PID 1** | `system/com.apple.logd`, `backboardd`, `notifyd`, `logd_helper[31]` |

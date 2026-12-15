@@ -742,6 +742,13 @@ completed when this section was written.
   nor `_mtu3_ep0_service`. The earlier 15,095,688-byte build had both USB symbols. This refutes
   the assumption that building the USB loader also enables USB in a fresh XNU tree.
 - MT6886 is the SoC. MT6363 identifies the PMIC used by `buttons=3`, not a different phone target.
+- On the phone, the rebuilt 15,112,200-byte kernel kept the same loader, Android kernel and two
+  ramdisks. The loader reported `misc asks for XNU`, then `request cleared`. USB capture switched
+  from `Loader` to `Xnu`, recorded `Darwin Kernel Version 22.5.0`, `[ ok ] mount the iOS volume read only`,
+  `spawned SpringBoard[15]` and `/usr/libexec/backboardd` (PID 21). The host reported dropped bytes
+  during bursts. This proves capture past handoff, not lossless output or a visible Lock Screen.
+- `buttons: MT6363 power-key PMIF read failed` still appeared. Restoring the USB driver did not fix
+  the PMIC transaction.
 
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
