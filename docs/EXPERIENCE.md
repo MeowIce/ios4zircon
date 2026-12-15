@@ -809,6 +809,21 @@ completed when this section was written.
   keeps SpringBoard and distnoted rather than removing them. That does not establish which domain
   this build used; the USB log and the packed plists do.
 
+### 14.18 System-session providers verified on Zircon (2026-12-15)
+
+- `ea2458c` changed only the session keys of the two plists in the `redwood` volume. The APFS
+  checker read back 115 entries. The kernel, boot ramdisk, loader and Android kernel were unchanged.
+- After flashing `boot_a`, launchd spawned `SpringBoard[13]`, `distnoted[23]` and `nullxpc[25]`.
+  Their jobs were in `system`, not `user/501`. The new capture contained no `77349945` or
+  `SpringBoard[13] leaves` through `07:02:22` on the launchd clock. USB dropped bytes during bursts,
+  so the stronger evidence is the domain change and a later SpringBoard stack.
+- The old failure was near `07:01:25`. The first main-thread sample included
+  `_BKSDisplayGetMainScreenInfo+0xa4`. A later sample after `07:01:49` included `__ulock_wait+0x8`,
+  CoreServices and ControlCenterServices. This refutes a continuous wait in the display call.
+  It does not identify the lock owner or prove that the Lock Screen appeared.
+- The stream also contained `mount /dev/ufs_xnusys: No such file or directory`. The later job
+  records establish the launchd domains, not a successful read-only mount on this run.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
