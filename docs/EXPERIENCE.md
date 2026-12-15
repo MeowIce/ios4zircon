@@ -896,6 +896,24 @@ rule out using Duchamp's SPI2 and VTP sequence. `ZIRCON_TOUCH_DIAG=1` samples th
 VIBR selector before XNU without changing the pins or regulator. A `/dev/redwood-touch` node alone
 does not establish a working touch controller or iOS event delivery.
 
+### 14.23 Powered GT9916R read on Zircon
+
+The [MT6368 regulator table](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/regulator/mt6368-regulator.c)
+assigns selector 4 to 1.8 V. The [N16U driver](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/tree/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/input/touchscreen/N16U_gt9916r)
+identifies 9916 as Berlin D, not Berlin A. `goodix_brl_hw.c` and `goodix_brl_spi.c` specify the
+power order, three dummy bytes, and the configuration read commands. The probe uses those protocol
+facts and the existing loader SPI helpers, not Linux driver code.
+
+With `ZIRCON_TOUCH_DIAG=2`, the loader read VIBR disabled, enabled it without changing selector 4,
+verified the register, then raised GPIO132 and released reset. The checksummed firmware block
+identified `BERLIN`, `9916R`, version bytes `05 80 02 d2`, sensor byte `0xff`. The IC description
+reported an 18 × 40 matrix, 1220 × 2712 panel, coordinate maxima 19520 × 43392, command mailbox
+`0x10174` and report address `0x10308` with 8-byte header and 8-byte points.
+
+The active configuration header matched ID `0x6544d12e`, version 53. The 1,418-byte body passed
+its checksum (`0x47a24d`). The read session closed and VIBR read back disabled before six XNU
+processors started. This demonstrates communication, not contact reports or iOS input delivery.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

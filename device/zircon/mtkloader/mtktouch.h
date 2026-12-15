@@ -46,13 +46,13 @@
 
 #define TP_GPIO         0x10005000ULL
 #define TP_IOCFG_TM     0x11f20000ULL   /* the pinctrl node's 9th register block: input enables of pins 9, 11-14 */
-#define TP_PIN_INT      9
-#define TP_PIN_CLK      11
-#define TP_PIN_CS       12
-#define TP_PIN_MI       13
-#define TP_PIN_MO       14
-#define TP_PIN_RESET    60
-#define TP_PIN_AVDD     73
+#define TP_PIN_INT      PLAT_TOUCH_IRQ_GPIO
+#define TP_PIN_CLK      PLAT_TOUCH_CLK_GPIO
+#define TP_PIN_CS       PLAT_TOUCH_CS_GPIO
+#define TP_PIN_MI       PLAT_TOUCH_MISO_GPIO
+#define TP_PIN_MO       PLAT_TOUCH_MOSI_GPIO
+#define TP_PIN_RESET    PLAT_TOUCH_RESET_GPIO
+#define TP_PIN_AVDD     PLAT_TOUCH_AVDD_GPIO
 
 static inline uint64_t tp_reg(uint32_t base, uint32_t pin)
 {
@@ -309,6 +309,68 @@ static uint32_t tp_le32(const uint8_t *p)
 	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+#if ZIRCON_TOUCH_DIAG == 2
+/* N16U Berlin D config read: enter/exit the volatile mailbox, never send a config. */
+static int gdx_config_cmd(uint32_t addr, uint8_t op)
+{
+	uint8_t cmd[16] = {0, 0, 4, op, 4 + op, 0};
+	gdx_write(addr, cmd, sizeof(cmd));
+	for (unsigned i = 0; i < 20; i++) {
+		dbg_delay_ms(10);
+		gdx_read(addr, cmd, sizeof(cmd));
+		if (cmd[1] == 0x80 && cmd[0] == 0x80) {
+			return 1;
+		}
+	}
+	out("touch: config command timeout op/state/ack ");
+	tp_byte(op);
+	out(" ");
+	tp_bytes(cmd, 2);
+	out("\n");
+	return 0;
+}
+
+static int gdx_config_data(uint32_t addr, uint32_t limit, uint32_t id)
+{
+	uint8_t head[64], block[256];
+	gdx_read(addr, head, sizeof(head));
+	if (!gdx_sum_ok(head, sizeof(head)) || tp_le32(head + 30) != id) {
+		out("touch: invalid config header or ID mismatch\n");
+		return 0;
+	}
+	uint32_t len = tp_le16(head + 59), sum = 0;
+	if (len < 6 || (len & 1) || len > limit) {
+		out("touch: invalid config size\n");
+		return 0;
+	}
+	addr += sizeof(head);
+	for (uint32_t left = len - 4; left;) {
+		uint32_t n = left > sizeof(block) ? sizeof(block) : left;
+		gdx_read(addr, block, n);
+		for (uint32_t i = 0; i < n; i += 2) {
+			sum += tp_le16(block + i);
+		}
+		addr += n;
+		left -= n;
+	}
+	gdx_read(addr, block, 4);
+	if (!sum || sum != tp_le32(block)) {
+		out("touch: config body checksum failed\n");
+		return 0;
+	}
+	out("touch: active config panel ");
+	tp_text(head, 8);
+	out(" version ");
+	out_dec(head[34]);
+	out(" body bytes ");
+	out_dec(len);
+	out(" checksum OK ");
+	out_hex(sum);
+	out("\n");
+	return 1;
+}
+#endif
+
 static int gdx_probe(void)
 {
 	static uint8_t v[28], info[GDX_MAX_READ];
@@ -342,7 +404,7 @@ static int gdx_probe(void)
 		return 0;
 	}
 	gdx_read(GDX_IC_INFO, info, len);
-	if (!gdx_sum_ok(info, len)) {
+	if (tp_le16(info) != len || !gdx_sum_ok(info, len)) {
 		out("touch: chip description fails its checksum\n");
 		return 0;
 	}
@@ -354,7 +416,7 @@ static int gdx_probe(void)
 		}
 		off += 1 + 2u * info[off];
 	}
-	if (off + 56 > len) {
+	if (off + 56 + 2 > len) {
 		out("touch: chip description too short\n");
 		return 0;
 	}
@@ -384,7 +446,28 @@ static int gdx_probe(void)
 		}
 	}
 	out("\n");
+#if ZIRCON_TOUCH_DIAG == 2
+	uint32_t id = tp_le32(info + 6), cmd = tp_le32(info + off);
+	uint32_t buf = tp_le32(info + off + 18), limit = tp_le16(info + off + 22);
+	out("touch: IC config id ");
+	out_hex(id);
+	out(" version ");
+	out_dec(info[10]);
+	out(" matrix ");
+	out_dec(info[28]);
+	out(" x ");
+	out_dec(info[29]);
+	out("\n");
+	if (!gdx_touch_addr || !cmd || cmd > 0xfffffff0u || tp_le16(info + off + 4) < 16 ||
+	    !buf || limit < 64 || buf > 0xffffffffu - 64 - limit) {
+		out("touch: invalid IC mailbox layout\n");
+		return 0;
+	}
+	int ok = gdx_config_cmd(cmd, 7) && gdx_config_data(buf, limit, id);
+	return gdx_config_cmd(cmd, 8) && ok;
+#else
 	return gdx_touch_addr != 0;
+#endif
 }
 
 /* ---- FocalTech FT3683G ---- */
@@ -892,6 +975,64 @@ static void zircon_touch_diag(void)
 	out(" selector=");
 	out_dec(select & 15u);
 	out("\n");
+#if ZIRCON_TOUCH_DIAG == 2
+	/* Only take ownership of the unpowered, 1.8 V handoff measured on Zircon. */
+	const uint32_t pins[] = {TP_PIN_RESET, TP_PIN_AVDD, TP_PIN_CS, TP_PIN_CLK, TP_PIN_MO, TP_PIN_MI};
+	uint32_t modes[6], levels[6];
+	if ((select & 15u) != 4 || (enable & 1u) || !(rd32(0x11c20050ULL) & (1u << 27))) {
+		out("touch: unexpected VIBR or MISO state; skipping\n");
+		return;
+	}
+	for (unsigned i = 0; i < 6; i++) {
+		modes[i] = tp_mode(pins[i]);
+		levels[i] = tp_out_level(pins[i]);
+		if (tp_is_output(pins[i]) || modes[i] != (i < 2 ? i : 2)) {
+			out("touch: unexpected pin state; skipping\n");
+			return;
+		}
+	}
+	tp_output(TP_PIN_RESET, 0);
+	tp_output(TP_PIN_AVDD, 0);
+	uint8_t state;
+	if (!spmi_wr(MT6368_SID, 0x1c31, enable | 1u)) {
+		out("touch: VIBR enable timed out\n");
+		goto restore;
+	}
+	dbg_delay_ms(30);
+	if (!spmi_rd(MT6368_SID, 0x1c31, &state) || !(state & 1u) ||
+	    !spmi_rd(MT6368_SID, 0x1d99, &state) || (state & 15u) != 4) {
+		out("touch: VIBR verification failed\n");
+		goto restore;
+	}
+	out("touch: VIBR enable=1 selector=4 verified\n");
+	tp_output(TP_PIN_CS, 1);
+	tp_output(TP_PIN_CLK, 0);
+	tp_output(TP_PIN_MO, 0);
+	tp_input(TP_PIN_MI);
+	tp_set(TP_PIN_AVDD, 1);
+	dbg_delay_ms(30);
+	tp_set(TP_PIN_RESET, 1);
+	dbg_delay_ms(100);
+	out(gdx_probe() ? "touch: Goodix read complete\n" : "touch: Goodix read failed\n");
+restore:
+	tp_set(TP_PIN_RESET, 0);
+	for (unsigned i = 2; i < 6; i++) {
+		tp_dir(pins[i], 0);
+	}
+	if (!spmi_wr(MT6368_SID, 0x1c31, enable) || !spmi_rd(MT6368_SID, 0x1c31, &state) || (state & 1u)) {
+		out("touch: VIBR restore failed\n");
+	} else {
+		out("touch: VIBR restored off\n");
+	}
+	dbg_delay_ms(3);
+	tp_set(TP_PIN_AVDD, 0);
+	dbg_delay_ms(10);
+	for (unsigned i = 0; i < 6; i++) {
+		tp_dir(pins[i], 0);
+		tp_set(pins[i], levels[i]);
+		tp_mode_set(pins[i], modes[i]);
+	}
+#endif
 }
 #endif
 

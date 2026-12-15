@@ -19,6 +19,12 @@ for mode in TOUCH_PROBE XNU_TOUCH; do
 done
 build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=1 >/dev/null
 grep -aFq 'touch: MT6368 VIBR enable=' "$HERE/mtkloader.bin"
+if grep -aFq 'touch: VIBR enable=1 selector=4 verified' "$HERE/mtkloader.bin"; then
+	echo 'read-only touch diagnostic contains the powered probe' >&2
+	exit 1
+fi
+build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=2 >/dev/null
+grep -aFq 'touch: active config panel' "$HERE/mtkloader.bin"
 # Check the argument embedded in the image, not just the device tree's compile-time limit.
 for count in 2 6; do
 	build -DXNU_ROOT_UFS=1 -DXNU_CORES="$count" -DXNU_WATCH_SECONDS=1800 >/dev/null
