@@ -154,7 +154,7 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #define XNU_SERIAL          "HAKIOS0000000000"
 #endif
 #ifndef XNU_EXTRA_ARGS
-#define XNU_EXTRA_ARGS      "cpus=1"
+#define XNU_EXTRA_ARGS      "cpus=1 buttons=3"
 #endif
 /*
  * The root. On the MT6768 the system image stayed on the eMMC and the kernel read it as it needed it (emmc_root=1). This

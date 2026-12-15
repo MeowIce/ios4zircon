@@ -669,7 +669,16 @@ completed when this section was written.
   Process startup alone does not show that its Mach service finished starting.
 - [The vendor Linux watchdog driver](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/watchdog/mtk_wdt.c)
   limits the TOPRGU timeout to 31 seconds. The live Android tree binds `mtk-wdt` at the same `0x1c007000` base as the
-  loader. A 420-second build setting does not program a 420-second hardware timeout.
+  loader. A 420-second build setting does not program a 420-second hardware timeout.
+
+### 14.9 MT6363 PMIC power-key support
+
+- [MediaTek Linux MT6363 keypad commit](https://github.com/Mandi-Sa/micode-xaga-s-oss/commit/06cb3bb16a6d5cf148321667a7b6a1ae498ddd0e)
+  registers power-key status at `TOPSTATUS` (`0x1e`, mask `0x1`), enables the key interrupt through
+  `PSC_TOP_INT_CON0` (`0x90f`), and handles release IRQs. Long-press configuration uses `STRUP_CON11`
+  (`0xa0e`) and `STRUP_CON12` (`0xa0f`).
+- This refutes a GPIO-only diagnosis for the MT6363 power key. It does not verify the phone PMIF offsets,
+  XNU polling, or event delivery; those still require the device log.
 
 ---
 
