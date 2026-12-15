@@ -914,6 +914,16 @@ The active configuration header matched ID `0x6544d12e`, version 53. The 1,418-b
 its checksum (`0x47a24d`). The read session closed and VIBR read back disabled before six XNU
 processors started. This demonstrates communication, not contact reports or iOS input delivery.
 
+### 14.24 Physical multitouch captured over USB-C
+
+With `ZIRCON_TOUCH_DIAG=2 ZIRCON_TOUCH_CAPTURE=1` on `01b6a4c`, the 40-second loader test
+performed 3,500 reads and counted 973 reports, 1,891 finger samples and zero bad reports.
+The USB log contained 55 downs, 1,400 moves and 53 ups, matching the final loader counters.
+Replaying the events by ID showed five simultaneous contacts, no out-of-order transitions and
+no coordinates outside 1220 × 2712. IDs 0 and 1 were still down when sampling stopped. The
+loader restored VIBR to off and handed off to XNU. This proves physical input in the loader,
+not iOS event delivery. The measured average was 87.5 reads/s, below the 125 Hz target.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
