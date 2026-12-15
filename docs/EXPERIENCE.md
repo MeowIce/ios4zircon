@@ -779,6 +779,18 @@ completed when this section was written.
 - The stream lost early kernel text at handoff. It also contained `mount /dev/ufs_xnusys: No such file
   or directory` and later `spawned SpringBoard[15]`. Neither line proves a successful mount on this run.
 
+### 14.16 MT6363 power-key transitions confirmed (2026-12-15)
+
+- With `e9ac98a` on `boot_a`, the USB log showed `buttons=3`, PMIF channel 2 polling every 20 ms,
+  `TOPSTATUS 0x1e` at startup and `[ ok ] mount the iOS volume read only`.
+- Three physical presses produced three `buttons: power PRESSED, TOPSTATUS 0x1c` and
+  `buttons: power released, TOPSTATUS 0x1e` pairs after grouping duplicate console lines.
+  Only bit 1 changed (`0x1c ^ 0x1e = 0x02`), low on press. This rules out bit 0 for polling and
+  confirms the test input in §14.15 on this phone. The next periodic status was `0x1e`.
+- This verifies kernel detection, not lock or wake in iOS. The same boot logged `SpringBoard[15]`
+  exiting with `System session daemon must not initiate XPC to the User session` for
+  `com.apple.distributed_notifications@1v3`.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

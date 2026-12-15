@@ -28,8 +28,9 @@ git -C "${HAKIOS_ROOT:?}" apply "$PWD/device/zircon/patches/0003-mt6363-power-ke
 sh "$HAKIOS_ROOT/tools/test-mt6363-keys.sh"
 ```
 
-Use `buttons=3`. The first successful read logs `TOPSTATUS`. A timeout logs the expected PMIF state
-and the last `SW2_STA` sample. Look for both `power PRESSED` and `power released` on a short press.
+Use `buttons=3`. On Zircon, a short press changes `TOPSTATUS` from `0x1e` to `0x1c` and release
+restores `0x1e`. [Three presses confirmed kernel detection](../../docs/EXPERIENCE.md#1416-mt6363-power-key-transitions-confirmed-2026-12-15),
+not iOS lock or wake. A timeout logs the expected PMIF state and the last `SW2_STA` sample.
 
 ## USB-C logging in XNU
 
