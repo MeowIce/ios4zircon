@@ -924,6 +924,16 @@ no coordinates outside 1220 × 2712. IDs 0 and 1 were still down when sampling s
 loader restored VIBR to off and handed off to XNU. This proves physical input in the loader,
 not iOS event delivery. The measured average was 87.5 reads/s, below the 125 Hz target.
 
+### 14.25 GT9916R kernel input path
+
+The [HakiOS MTK tree](https://github.com/oosexgang/hakios-xnu-kernel/tree/mtk) used here has
+`bsd/dev/redwood_goodix.c`, not the `redwood_mtktouch.c` named in the old loader comment.
+Its Berlin D parser already posts normalized contacts, but its original transport maps Qualcomm
+TLMM and GENI. The Zircon path selects the measured GPIO transport only after loader verification
+and checks the report layout again in XNU. The previous Home Screen ramdisk named only SpringBoard
+in `/etc/inject.conf`; having `libredwood.dylib` on disk was not proof of a backboardd reader.
+The new ramdisk adds only that reader to the manifest. Hardware verification is separate.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

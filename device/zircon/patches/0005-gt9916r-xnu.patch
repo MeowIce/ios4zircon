@@ -1,0 +1,153 @@
+diff --git a/xnu/files/bsd/dev/redwood_goodix.c b/xnu/files/bsd/dev/redwood_goodix.c
+index f969cbd..52c4a4b 100644
+--- a/xnu/files/bsd/dev/redwood_goodix.c
++++ b/xnu/files/bsd/dev/redwood_goodix.c
+@@ -670,9 +670,74 @@ le32(const uint8_t *p)
+ 	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+ }
+ 
++/* Zircon: the loader has already powered the GT9916R and set SPI3_A to GPIO mode.
++ * Keep these addresses separate from the Qualcomm pin and clock controllers. */
++static vm_offset_t zircon_gpio;
++
++extern void loader_log_putc(char c);
++
++static void
++zircon_log(const char *format, ...)
++{
++	char line[128];
++	va_list args;
++	va_start(args, format);
++	vsnprintf(line, sizeof(line), format, args);
++	va_end(args);
++	for (const char *p = line; *p; p++) {
++		loader_log_putc(*p);
++	}
++}
++
++static void
++goodix_post(uint32_t type, uint32_t id, uint32_t x, uint32_t y)
++{
++	static unsigned samples;
++	redwood_touch_post(type, id, x, y);
++	if (zircon_gpio && samples < 80) {
++		samples++;
++		zircon_log("goodix: post %u finger %u at %u %u\n", type, id, x, y);
++	}
++}
++
++static void
++zircon_set(unsigned pin, bool high)
++{
++	wr(zircon_gpio + 0x100 + 16 * (pin / 32) + (high ? 4 : 8), 1u << (pin % 32));
++}
++
++static bool
++zircon_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
++{
++	zircon_set(142, false);
++	for (uint32_t i = 0; i < length; i++) {
++		uint8_t in = 0;
++		for (int bit = 7; bit >= 0; bit--) {
++			zircon_set(143, (tx[i] >> bit) & 1);
++			(void)rd(zircon_gpio + 0x200);
++			zircon_set(141, true);
++			(void)rd(zircon_gpio + 0x200);
++			in = (in << 1) | ((rd(zircon_gpio + 0x240) >> 16) & 1);
++			zircon_set(141, false);
++		}
++		if (rx) {
++			rx[i] = in;
++		}
++	}
++	zircon_set(142, true);
++	return true;
++}
++
+ static void
+ touch_reset(void)
+ {
++	if (zircon_gpio) {
++		zircon_set(1, false);
++		sleep_ms(2);
++		zircon_set(1, true);
++		sleep_ms(100);
++		return;
++	}
+ 	gpio_set(PIN_RESET, false);
+ 	sleep_ms(2);
+ 	gpio_set(PIN_RESET, true);
+@@ -722,6 +787,10 @@ goodix_probe(bool verbose)
+ 		printf("goodix: chip description too short (%u, lists end at %u)\n", length, offset);
+ 		return false;
+ 	}
++	if (zircon_gpio && (offset + 52 + 2 > length || le16(info + offset + 48) != 8 ||
++	    le16(info + offset + 50) != 8)) {
++		return false;
++	}
+ 	touch_address = le32(info + offset + 44);
+ 	command_address = le32(info + offset + 0);      /* (the "misc" part: the command buffer comes first) */
+ 	if (offset + 122 + 20 + 2 <= length) {
+@@ -826,9 +895,9 @@ goodix_report(const uint8_t *touches, uint32_t count)
+ 		}
+ 		contact[id].seen = true;
+ 		if (!contact[id].down) {
+-			redwood_touch_post(REDWOOD_TOUCH_DOWN, id, x, y);
++			goodix_post(REDWOOD_TOUCH_DOWN, id, x, y);
+ 		} else if (contact[id].x != x || contact[id].y != y) {
+-			redwood_touch_post(REDWOOD_TOUCH_MOVE, id, x, y);
++			goodix_post(REDWOOD_TOUCH_MOVE, id, x, y);
+ 		}
+ 		contact[id].down = true;
+ 		contact[id].x = x;
+@@ -838,7 +907,7 @@ goodix_report(const uint8_t *touches, uint32_t count)
+ 	for (uint32_t id = 0; id < GOODIX_MAX_TOUCHES; id++) {
+ 		if (contact[id].down && !contact[id].seen) {
+ 			contact[id].down = false;
+-			redwood_touch_post(REDWOOD_TOUCH_UP, id, contact[id].x, contact[id].y);
++			goodix_post(REDWOOD_TOUCH_UP, id, contact[id].x, contact[id].y);
+ 		}
+ 	}
+ }
+@@ -1499,12 +1568,41 @@ goodix_thread(__unused void *parameter, __unused wait_result_t result)
+ 	}
+ }
+ 
++static void
++zircon_touch_thread(__unused void *parameter, __unused wait_result_t result)
++{
++	zircon_gpio = ml_io_map(0x10005000, 0x1000);
++	spi_transfer = zircon_transfer;
++	if (!zircon_gpio || !goodix_probe(true) || touch_address != 0x10308 ||
++	    max_x != 19520 || max_y != 43392) {
++		zircon_log("goodix: Zircon handoff verification failed\n");
++		thread_terminate(current_thread());
++		return;
++	}
++	zircon_log("goodix: Zircon SPI3 ready, posting to /dev/redwood-touch\n");
++	for (unsigned tick = 1;; tick++) {
++		goodix_poll();
++		if (tick % 1250 == 0) {
++			zircon_log("goodix: Zircon %u reports, %u positions, %u bad\n", seen.reports, seen.touches, seen.bad);
++		}
++		sleep_us(8000);
++	}
++}
++
+ void
+ redwood_goodix_init(void)
+ {
+ 	uint32_t enabled = 0;
+ 	thread_t thread;
+ 
++	if (PE_parse_boot_argn("zircon_touch", &enabled, sizeof(enabled)) && enabled == 1) {
++		if (kernel_thread_start(zircon_touch_thread, NULL, &thread) == KERN_SUCCESS) {
++			thread_deallocate(thread);
++		} else {
++			printf("goodix: cannot start Zircon input thread\n");
++		}
++		return;
++	}
+ 	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || !enabled) {
+ 		return;
+ 	}

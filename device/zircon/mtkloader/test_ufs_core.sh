@@ -32,6 +32,15 @@ fi
 grep -q 'requires the powered diagnostic' "$LOG"
 build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=2 -DZIRCON_TOUCH_CAPTURE=1 >/dev/null
 grep -aFq 'TOUCH TEST:' "$HERE/mtkloader.bin"
+for opts in '-DZIRCON_TOUCH_DIAG=1' '-DZIRCON_TOUCH_DIAG=2 -DZIRCON_TOUCH_CAPTURE=1'; do
+	if build -DZIRCON_XNU_TOUCH=1 $opts >"$LOG" 2>&1; then
+		echo 'accepted conflicting touch ownership' >&2
+		exit 1
+	fi
+	grep -q 'needs powered handoff' "$LOG"
+done
+build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=2 -DZIRCON_XNU_TOUCH=1 >/dev/null
+grep -aFq ' zircon_touch=' "$HERE/mtkloader.bin"
 # Check the argument embedded in the image, not just the device tree's compile-time limit.
 for count in 2 6; do
 	build -DXNU_ROOT_UFS=1 -DXNU_CORES="$count" -DXNU_WATCH_SECONDS=1800 >/dev/null

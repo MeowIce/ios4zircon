@@ -116,6 +116,9 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #ifndef ZIRCON_TOUCH_DIAG
 #define ZIRCON_TOUCH_DIAG 0
 #endif
+#if ZIRCON_XNU_TOUCH && (ZIRCON_TOUCH_DIAG != 2 || ZIRCON_TOUCH_CAPTURE)
+#error "Zircon XNU touch needs powered handoff without loader capture"
+#endif
 #if ZIRCON_TOUCH_CAPTURE && ZIRCON_TOUCH_DIAG != 2
 #error "Zircon touch capture requires the powered diagnostic"
 #endif
@@ -3852,13 +3855,9 @@ static void __attribute__((noreturn)) run_xnu(void)
 			at = boot_arg_add(ba->commandLine, at, " ufs_blocks=", ufs_xnu_blocks);
 			at = boot_arg_add(ba->commandLine, at, " ufs_shared_pa=", ufs_page_pa);
 		}
-#if XNU_TOUCH
-		if (touch_chip != TOUCH_NONE) {
-			/* what mtktouch.h found, for bsd/dev/redwood_mtktouch.c */
-			at = boot_arg_add(ba->commandLine, at, " mtktouch=", touch_chip);
-			at = boot_arg_add(ba->commandLine, at, " mtktouch_at=", gdx_touch_addr);
-			at = boot_arg_add(ba->commandLine, at, " mtktouch_x=", gdx_max_x);
-			at = boot_arg_add(ba->commandLine, at, " mtktouch_y=", gdx_max_y);
+#if ZIRCON_XNU_TOUCH
+		if (touch_chip == TOUCH_GOODIX) {
+			at = boot_arg_add(ba->commandLine, at, " zircon_touch=", 1);
 		}
 #endif
 #if XNU_GPU

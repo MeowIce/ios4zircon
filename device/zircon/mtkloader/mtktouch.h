@@ -463,7 +463,7 @@ static int gdx_probe(void)
 		out("touch: invalid IC mailbox layout\n");
 		return 0;
 	}
-#if ZIRCON_TOUCH_CAPTURE
+#if ZIRCON_TOUCH_CAPTURE || ZIRCON_XNU_TOUCH
 	if (tp_le16(info + off + 48) != 8 || tp_le16(info + off + 50) != 8 ||
 	    gdx_touch_addr != 0x10308 || gdx_max_x != PANEL_W * 16 || gdx_max_y != PANEL_H * 16) {
 		out("touch: unsupported report layout\n");
@@ -1062,6 +1062,11 @@ static void zircon_touch_diag(void)
 	dbg_delay_ms(100);
 	if (gdx_probe()) {
 		out("touch: Goodix read complete\n");
+#if ZIRCON_XNU_TOUCH
+		touch_chip = TOUCH_GOODIX;
+		out("touch: leaving GT9916R powered for XNU\n");
+		return;
+#endif
 #if ZIRCON_TOUCH_CAPTURE
 		zircon_capture();
 #endif

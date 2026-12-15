@@ -30,6 +30,27 @@ before building `userland` for the arm64 `20H392` cache. Rebuild `libredwood-sb.
 cache only. Do not apply it to `20F66`. A `found … expected …; left alone` message means the
 injector declined to replace an unrecognized implementation.
 
+## GT9916R under XNU
+
+Apply `patches/0005-gt9916r-xnu.patch` from this device package in the HakiOS checkout before
+preparing XNU. For an already prepared XNU tree, apply the same patch with `git apply -p3` at
+its root instead. Rebuild the kernel and check the unstripped binary for `_zircon_touch_thread`.
+Build the loader with `-DZIRCON_TOUCH_DIAG=2 -DZIRCON_XNU_TOUCH=1`, without the 40-second
+`ZIRCON_TOUCH_CAPTURE` mode. Only a verified controller gets `zircon_touch=1` and stays powered.
+Do not use `touchscreen=1`: that selects Qualcomm hardware.
+
+Keep these two entries in the `INJECT` list for `userland/build.sh` and check `/etc/inject.conf`
+inside the packed `redwood` APFS volume:
+
+```text
+/redwood/lib/libredwood-sb.dylib SpringBoard
+/redwood/lib/libredwood.dylib backboardd
+```
+
+`goodix: post` logs normalized samples entering `/dev/redwood-touch`. `redwood: input: sample`
+comes from the backboardd reader. Neither alone proves the Home Screen responded. Test with one
+or two fingers: holding five for 1.5 seconds requests a return to the loader.
+
 ## CPU allocation
 
 The loader derives `cpus=` from `XNU_CORES` unless the build supplies its own `XNU_EXTRA_ARGS`.
