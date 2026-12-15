@@ -859,4 +859,40 @@ static void touch_probe(void)
 }
 #endif /* TOUCH_PROBE */
 
+#if ZIRCON_TOUCH_DIAG
+/* Inspect LK's handoff only. No pin writes, PMIC writes or touch controller commands. */
+static void zircon_touch_diag(void)
+{
+	uint8_t id, enable, select;
+	out("touch: Zircon GT9916R SPI3_A handoff\n");
+	tp_pin("  reset", PLAT_TOUCH_RESET_GPIO);
+	tp_pin("  irq", PLAT_TOUCH_IRQ_GPIO);
+	tp_pin("  avdd", PLAT_TOUCH_AVDD_GPIO);
+	tp_pin("  clk", PLAT_TOUCH_CLK_GPIO);
+	tp_pin("  cs", PLAT_TOUCH_CS_GPIO);
+	tp_pin("  mosi", PLAT_TOUCH_MOSI_GPIO);
+	tp_pin("  miso", PLAT_TOUCH_MISO_GPIO);
+	/* MT6886 pin_ies_range: GPIO96 in IOCFG_BL, GPIO144 in IOCFG_BR. */
+	out("touch: input enables irq=");
+	out_dec((rd32(0x11d40040ULL) >> 12) & 1u);
+	out(" miso=");
+	out_dec((rd32(0x11c20050ULL) >> 27) & 1u);
+	out("\n");
+	if (!spmi_rd(MT6368_SID, PMIC_SWCID, &id) || id != 0x68) {
+		out("touch: MT6368 not confirmed; VIBR not sampled\n");
+		return;
+	}
+	/* MT6368 RG_LDO_VIBR_EN and RG_VIBR_VOSEL, not Duchamp's VTP. */
+	if (!spmi_rd(MT6368_SID, 0x1c31, &enable) || !spmi_rd(MT6368_SID, 0x1d99, &select)) {
+		out("touch: VIBR read timed out\n");
+		return;
+	}
+	out("touch: MT6368 VIBR enable=");
+	out_dec(enable & 1u);
+	out(" selector=");
+	out_dec(select & 15u);
+	out("\n");
+}
+#endif
+
 #endif /* MTKTOUCH_H */

@@ -883,6 +883,19 @@ The prior boot first threw at `07:14:08`. The framebuffer reported 46% nonblack 
 not that figure, identified the Home Screen. Other app submissions still logged error 134.
 This confirms Home Screen display, not touch, app launching, Lock Screen operation or GPU acceleration.
 
+### 14.22 Zircon touch wiring
+
+The phone's Android DTB decoded with `dtc` after removing the transport's CRLF expansion. The
+`N16U-touch@0` node under `spi3@11013000` selects `goodix,9916r-spi`, reset GPIO1, IRQ GPIO96,
+AVDD GPIO132 and SPI3_A on GPIO141–144 (function 2). Its `iovdd-supply` phandle `0xd5` resolves
+to MT6368 VIBR, not VTP. The regulator range does not establish the active voltage.
+
+The [MT6886 pin fields](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/pinctrl/mediatek/pinctrl-mt6886.c)
+and [MT6368 register definitions](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/include/linux/regulator/mt6368-regulator.h)
+rule out using Duchamp's SPI2 and VTP sequence. `ZIRCON_TOUCH_DIAG=1` samples the pin state and
+VIBR selector before XNU without changing the pins or regulator. A `/dev/redwood-touch` node alone
+does not establish a working touch controller or iOS event delivery.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

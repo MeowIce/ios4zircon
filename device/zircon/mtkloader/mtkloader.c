@@ -110,6 +110,12 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #ifndef XNU_TOUCH
 #define XNU_TOUCH           0
 #endif
+#if TOUCH_PROBE || XNU_TOUCH
+#error "Duchamp touch drive modes are unsafe on Zircon; use ZIRCON_TOUCH_DIAG=1"
+#endif
+#ifndef ZIRCON_TOUCH_DIAG
+#define ZIRCON_TOUCH_DIAG   0
+#endif
 /* 1: read what of the GPU (Mali-G615, GPUEB, rails) is powered, writing nothing (mtkgpu.h); 2: also ask the GPUEB to
  * power it on and off; 3: and, while on, load the CSF firmware (payload entry "gpufw") and boot its MCU. Then Android. */
 #ifndef GPU_PROBE
@@ -3587,8 +3593,8 @@ static uint32_t xnu_fb_height(void)
 	return h;
 }
 
-#if TOUCH_PROBE || XNU_TOUCH || GPU_PROBE || XNU_GPU
-#include "mtktouch.h"         /* the touch screen from the loader: both of duchamp's chips */
+#if ZIRCON_TOUCH_DIAG || GPU_PROBE || XNU_GPU
+#include "mtktouch.h"
 #endif
 #if GPU_PROBE || XNU_GPU
 #include "mtkgpu.h"           /* the Mali-G615 and its GPUEB: what is powered, read only */
@@ -5761,12 +5767,8 @@ void mtkloader_main(uint64_t dtb)
 		chain_android();
 	}
 #endif
-#if XNU_TOUCH
-	{
-		uint32_t lk_mode[4];
-
-		touch_bringup(lk_mode);         /* the SPI pins stay GPIOs: the kernel drives them by hand */
-	}
+#if ZIRCON_TOUCH_DIAG
+	zircon_touch_diag();
 #endif
 	run_xnu();
 }

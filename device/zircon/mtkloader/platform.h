@@ -108,10 +108,15 @@
 #define PLAT_UFSHCI_BASE        0x112b0000ULL
 #define PLAT_UFSPHY_BASE        0x112a0000ULL
 
-/* ---- touch: Goodix GT9916R on SPI3 0x11013000 [dtb]; reset GPIO1, IRQ GPIO96, iovdd MT6368 3.0 V ---- */
+/* ---- touch: N16U Goodix GT9916R, SPI3_A function 2, iovdd MT6368 VIBR [dtb] ---- */
 #define PLAT_SPI3_BASE          0x11013000ULL
 #define PLAT_TOUCH_RESET_GPIO   1
 #define PLAT_TOUCH_IRQ_GPIO     96
+#define PLAT_TOUCH_AVDD_GPIO    132
+#define PLAT_TOUCH_CLK_GPIO     141
+#define PLAT_TOUCH_CS_GPIO      142
+#define PLAT_TOUCH_MOSI_GPIO    143
+#define PLAT_TOUCH_MISO_GPIO    144
 
 /* ---- keys: keypad kp@1c00e000 (volume up), power/volume-down on the PMIC through SPMI [dtb] ---- */
 #define PLAT_KEYPAD_BASE        0x1c00e000ULL

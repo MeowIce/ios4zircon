@@ -10,6 +10,15 @@ build() {
 	HAKIOS_ROOT="$HAKIOS_ROOT" bash "$HERE/build.sh" "$@"
 }
 
+for mode in TOUCH_PROBE XNU_TOUCH; do
+	if build -D"$mode"=1 >"$LOG" 2>&1; then
+		echo "Zircon must not drive Duchamp pins via $mode" >&2
+		exit 1
+	fi
+	grep -q 'Duchamp touch drive modes are unsafe' "$LOG" || { cat "$LOG" >&2; exit 1; }
+done
+build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=1 >/dev/null
+grep -aFq 'touch: MT6368 VIBR enable=' "$HERE/mtkloader.bin"
 # Check the argument embedded in the image, not just the device tree's compile-time limit.
 for count in 2 6; do
 	build -DXNU_ROOT_UFS=1 -DXNU_CORES="$count" -DXNU_WATCH_SECONDS=1800 >/dev/null
