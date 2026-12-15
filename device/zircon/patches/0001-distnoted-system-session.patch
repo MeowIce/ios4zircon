@@ -11,3 +11,47 @@ diff --git a/userland/mkjobs.py b/userland/mkjobs.py
 +        job['LimitLoadToSessionType'] = 'System'
      if angel:
          for key in ('RunAtLoad', 'KeepAlive'):
+diff --git a/userland/com.redwood.nullcomm.plist b/userland/com.redwood.nullcomm.plist
+--- a/userland/com.redwood.nullcomm.plist
++++ b/userland/com.redwood.nullcomm.plist
+@@ -3,6 +3,8 @@
+ <plist version="1.0">
+ <dict>
+ 	<key>Label</key>
+ 	<string>com.redwood.nullcomm</string>
++	<key>LimitLoadToSessionType</key>
++	<string>System</string>
+ 	<!-- CommCenter's services, there and answering nothing (src/nullxpc.c): this phone has no baseband for
+ 	     CommCenter, which dies at start, and SpringBoard looked its services up 480 times a second without them -->
+diff --git a/xnuloader/mkpayload.py b/xnuloader/mkpayload.py
+--- a/xnuloader/mkpayload.py
++++ b/xnuloader/mkpayload.py
+@@ -25,6 +25,28 @@ def add(name, data):
+     global body
+     body += struct.pack('<16sII', name.encode(), len(data), 0) + data + b'\0' * (-len(data) % 16)
+ 
++# Zircon boots flashboot as ramdisk1, but binds LaunchDaemons from ramdisk.
++# Check the APFS input, not the staging directory, which can be newer than the image.
++if any(item.startswith('ramdisk1=') for item in args.items):
++    import plistlib, sys
++    from pathlib import Path
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/apfs'))
++    import apfs
++    roots = [item.split('=', 1)[1] for item in args.items if item.startswith('ramdisk=')]
++    if len(roots) != 1:
++        ap.error('Zircon requires exactly one ramdisk=redwood APFS image')
++    container = apfs.Container(roots[0])
++    try:
++        volume = apfs.pick_volume(container, 'redwood')
++        for label, service in [('com.apple.distnoted.xpc.daemon', 'com.apple.distributed_notifications@1v3'),
++                               ('com.redwood.nullcomm', 'com.apple.commcenter.xpc')]:
++            hit = volume.lookup('/LaunchDaemons/' + label + '.plist')
++            job = plistlib.loads(volume.inode(hit[0]).contents()) if hit else {}
++            if job.get('LimitLoadToSessionType') != 'System' or not job.get('MachServices', {}).get(service):
++                ap.error(f'{roots[0]}: {label} must publish {service} in System; rebuild root.apfs')
++    finally:
++        container.close()
++
+ for item in args.items:
+     name, path = item.split('=', 1)
+     add(name, open(path, 'rb').read())

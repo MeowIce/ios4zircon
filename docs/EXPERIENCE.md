@@ -791,6 +791,24 @@ completed when this section was written.
   exiting with `System session daemon must not initiate XPC to the User session` for
   `com.apple.distributed_notifications@1v3`.
 
+### 14.17 System clients and user-session Mach services
+
+- On the bit 1 boot, launchd logged `system/com.apple.SpringBoard [15]` and
+  `user/501/com.apple.distnoted.xpc.daemon [10]`. SpringBoard exited with namespace 7, code `0x9`,
+  `System session daemon must not initiate XPC to the User session (rdar://77349945)` for
+  `com.apple.distributed_notifications@1v3`. The same endpoint appeared in exits from `backboardd`,
+  `sleepd`, `lsd` and `chronod`. This was not a missing executable: launchd spawned `distnoted`.
+- The actual `ramdisk` entry held a 616-byte `distnoted` plist with `LimitLoadToSessionType` conditional
+  on `UserManagement/SystemSessionD1`, not the literal `System` specified by patch 0001. `ramdisk1`
+  is the boot volume. The jobs bind from the `redwood` volume in `ramdisk`. A kernel-only repack
+  carried the old jobs forward. Section 15.514's single launchd instance does not imply one domain.
+- `chronod` also logged this restriction for `com.apple.commcenter.xpc`. Its existing provider,
+  `user/501/com.redwood.nullcomm [11]`, had no session key. Only the two providers need to change
+  for these lookups. This does not add cellular support or disable XPC session enforcement.
+- [iDroid's launchd preparation](https://github.com/tiann/iDroid/blob/main/tools/fwprep/launchd.go)
+  keeps SpringBoard and distnoted rather than removing them. That does not establish which domain
+  this build used; the USB log and the packed plists do.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

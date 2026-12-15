@@ -9,7 +9,7 @@ Everything this port knows about the Redmi Note 13 Pro+ 5G (MT6886), by layer.
 | `tools/unpackboot.py` | unpack a v3/v4 boot image, for comparison and for repacking from a stock image |
 | `tools/test_chainboot.py` | host test: synthetic image, unpack, repack, header and AVB footer preserved |
 | `tools/mkfont8x16.py` | makes the loader's 8x16 text font (the bitmap is not committed) |
-| `patches/0001-distnoted-system-session.patch` | makes `distnoted` available to system-domain iOS jobs |
+| `patches/0001-distnoted-system-session.patch` | places distributed notifications and the existing CommCenter substitute in the system session and checks the ramdisk before packing |
 
 Measured values live in `mtkloader/platform.h`, each tagged `[dtb]`, `[cfg]`, `[phone]` or `[agent]`, with the node
 or file it came from.
@@ -17,6 +17,10 @@ or file it came from.
 Before running `userland/build.sh` on the HakiOS base for Zircon, apply
 `git apply /path/to/ios4zircon/device/zircon/patches/0001-distnoted-system-session.patch`
 from the HakiOS checkout. Keep `com.apple.distnoted.xpc.daemon` in the explicit job list.
+Rebuild `userland/root.apfs` and pass it as `ramdisk=` to the patched `xnuloader/mkpayload.py`.
+`ramdisk1=` is `flashboot.apfs`, not the image containing the jobs. Packing both images checks the
+`redwood` APFS volume for the two system services. A stale ramdisk must be rebuilt, not reused from
+a previous kernel-only test.
 
 ## MT6363 power key
 
