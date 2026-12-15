@@ -704,6 +704,33 @@ completed when this section was written.
   shows BSD root setup and `/redwood/sbin/init`, refuting the claim that `Initializing serial KDP`
   was where this run stopped.
 
+### 14.11 HakiOS UFS references consulted (2026-12-15)
+
+- [HakiOS boot arguments](https://hackios-web.vercel.app/en/docs/boot-args) is a generated
+  catalogue of readers, not a manual. This refutes treating an upstream `ufs` argument as proof
+  of this MT6886 loader's root-mount behavior.
+- [HakiOS `hakios.ufs.c`](https://github.com/oosexgang/hakios-xnu-kernel/blob/main/drivers/storage/hakios.ufs.c)
+  describes Qualcomm UFS reads through a resident UEFI driver and shared mailbox. It supports
+  the mailbox pattern, but does not prove this MediaTek handoff or root mount works.
+- Searches for `"ufs_xnusys" XNU root mount` found no direct matching report. Results for other
+  devices use different UFS drivers and root filesystems; they do not identify this phone's cause.
+
+### 14.12 Core7 boot test: XNU was not requested (2026-12-15)
+
+- `test_ufs_core.sh` passed. The rebuilt 64 MiB `boot_a` image was flashed to active slot A;
+  Android returned with `sys.boot_completed=1`.
+- Pstore's loader console reported UFS stage A2 link-up, HS-G4, `xnusys` on LUN 2, block 0
+  `NXSB`, and `UFS: left up for the kernel`, then `starting Android`. Pmsg contained
+  `ZIRCON-UFSOK` and `ZIRCON-UFSBLK`.
+- `mtkloader.c` sets `xnu_wanted = MENU_DEFAULT_XNU || xnu_requested()`. `xnu_requested()`
+  reads the pmsg flag; after `ufs_for_xnu()`, a false request chains directly to Android.
+  This refutes the assumption that this run tested XNU's UFS-root mount: XNU never started.
+- Section 5 documents the one-shot request in `misc` at offset 1 MiB because Android's pmsg
+  zone is full. No `misc`, `userdata`, or `xnusys` write was made; approval is still required
+  before writing the Android `misc` partition.
+- The USB logger stayed at “waiting for USB boot console” and captured 0 bytes. The pstore
+  capture followed a warm reboot, so it does not establish what the earlier panic contained.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
