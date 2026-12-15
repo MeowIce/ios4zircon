@@ -1,0 +1,29 @@
+diff --git a/osfmk/arm64/loader_return.c b/osfmk/arm64/loader_return.c
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -84,6 +84,7 @@
+ static uint32_t loader_log_lock;
+ 
+ extern void mt6577_uart_putc(char c);
++extern void mtk_usb_console_log_putc(char c);
+ 
+ void
+ loader_log_putc(char c)
+@@ -101,6 +102,8 @@ loader_log_putc(char c)
+ 
+ 	daif = __builtin_arm_rsr64("DAIF");
+ 	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
++	/* The EP0 interrupt takes the same ring lock as the writer. */
++	mtk_usb_console_log_putc(c);
+ 	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
+ 		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
+ 	}
+diff --git a/pexpert/conf/files.arm64 b/pexpert/conf/files.arm64
+--- a/pexpert/conf/files.arm64
++++ b/pexpert/conf/files.arm64
+@@ -5,3 +5,5 @@
+ pexpert/arm/pe_init.c                  standard
+ pexpert/arm/pe_kprintf.c               standard
+ pexpert/arm/pe_serial.c                standard
++pexpert/arm/mtk_usb_console.c          standard
++pexpert/usb_console/mtu3_ep0.c         standard

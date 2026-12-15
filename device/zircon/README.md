@@ -17,3 +17,22 @@ or file it came from.
 Before running `userland/build.sh` on the HakiOS base for Zircon, apply
 `git apply /path/to/ios4zircon/device/zircon/patches/0001-distnoted-system-session.patch`
 from the HakiOS checkout. Keep `com.apple.distnoted.xpc.daemon` in the explicit job list.
+
+## USB-C logging in XNU
+
+A loader with USB support can only stream until handoff unless the **same XNU tree used for the
+payload** also includes the console. For each fresh Zircon kernel tree, run from this repository's
+root with `XNU_SRC` set to its absolute path (including the `-mt6363` suffix when building that variant):
+
+```bash
+set -e
+device="$PWD/device/zircon"
+git -C "${XNU_SRC:?}" apply "$device/patches/0002-xnu-usb-console.patch"
+install -m 644 "$device/xnu/mtk_usb_console.c" "$XNU_SRC/pexpert/arm/"
+install -d "$XNU_SRC/pexpert/usb_console"
+install -m 644 "$device"/usb_console/{control.h,protocol.h,mtu3_ep0.h,mtu3_ep0.c} "$XNU_SRC/pexpert/usb_console/"
+```
+
+Export `XNU_SRC` before running HakiOS `xnu-build.sh`. Before packing, check the matching
+`mach.development.bcm2837.unstripped` with `llvm-nm` for `_mtk_usb_console_irq`,
+`_mtk_usb_console_log_putc` and `_mtu3_ep0_service`. A working loader alone is not proof of XNU capture.

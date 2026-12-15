@@ -731,6 +731,18 @@ completed when this section was written.
 - The USB logger stayed at “waiting for USB boot console” and captured 0 bytes. The pstore
   capture followed a warm reboot, so it does not establish what the earlier panic contained.
 
+### 14.13 USB capture stops at the core7 handoff (2026-12-15)
+
+- [nusb discussion 43](https://github.com/kevinmehall/nusb/discussions/43) and
+  [PR 171](https://github.com/kevinmehall/nusb/pull/171) show that Windows can report a timed-out
+  control transfer as cancelled. That message alone does not establish a cable disconnect.
+- `xnu-usb-1.log` ends during the loader's UFS service message after `Jumping to XNU on cpu7...`.
+  The 15,110,872-byte kernel in the core7 payload matched the `-mt6363` build byte for byte.
+  Its unstripped symbol table contained `_redwood_mt6363keys_init` but neither `_mtk_usb_console_irq`
+  nor `_mtu3_ep0_service`. The earlier 15,095,688-byte build had both USB symbols. This refutes
+  the assumption that building the USB loader also enables USB in a fresh XNU tree.
+- MT6886 is the SoC. MT6363 identifies the PMIC used by `buttons=3`, not a different phone target.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
