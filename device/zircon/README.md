@@ -18,6 +18,19 @@ Before running `userland/build.sh` on the HakiOS base for Zircon, apply
 `git apply /path/to/ios4zircon/device/zircon/patches/0001-distnoted-system-session.patch`
 from the HakiOS checkout. Keep `com.apple.distnoted.xpc.daemon` in the explicit job list.
 
+## MT6363 power key
+
+For a fresh HakiOS `mtk` checkout at `a962798`, apply the key driver **before** generating the XNU tree.
+Run from the Zircon repository root with `HAKIOS_ROOT` pointing to that checkout:
+
+```bash
+git -C "${HAKIOS_ROOT:?}" apply "$PWD/device/zircon/patches/0003-mt6363-power-key.patch"
+sh "$HAKIOS_ROOT/tools/test-mt6363-keys.sh"
+```
+
+Use `buttons=3`. The first successful read logs `TOPSTATUS`. A timeout logs the expected PMIF state
+and the last `SW2_STA` sample. Look for both `power PRESSED` and `power released` on a short press.
+
 ## USB-C logging in XNU
 
 A loader with USB support can only stream until handoff unless the **same XNU tree used for the

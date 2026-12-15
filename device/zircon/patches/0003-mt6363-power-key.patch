@@ -1,0 +1,356 @@
+diff --git a/tools/test-mt6363-keys.sh b/tools/test-mt6363-keys.sh
+new file mode 100644
+index 0000000..bdb3096
+--- /dev/null
++++ b/tools/test-mt6363-keys.sh
+@@ -0,0 +1,10 @@
++#!/bin/sh
++set -eu
++HERE=$(cd "$(dirname "$0")" && pwd)
++ROOT=$(cd "$HERE/.." && pwd)
++TMP=${TMPDIR:-/tmp}/redwood-mt6363-keys-$$
++trap 'rm -f "$TMP"' EXIT
++${CC:-cc} -std=c11 -Wall -Wextra -Werror -I"$ROOT/xnu/files/bsd" \
++    -o "$TMP" "$HERE/test_mt6363_keys.c"
++"$TMP"
++echo 'MT6363 PMIF command, channel offsets, FSM, and power-key polarity: PASS'
+diff --git a/tools/test_mt6363_keys.c b/tools/test_mt6363_keys.c
+new file mode 100644
+index 0000000..345981e
+--- /dev/null
++++ b/tools/test_mt6363_keys.c
+@@ -0,0 +1,31 @@
++#include <assert.h>
++#include <stdint.h>
++#include <sys/redwood_mt6363.h>
++
++int
++main(void)
++{
++	assert(REDWOOD_MT6363_PMIF_CHANNEL == 2u);
++	assert(REDWOOD_MT6363_PMIF_SW2_ACC == 0x880u);
++	assert(REDWOOD_MT6363_PMIF_SW2_RDATA == 0x894u);
++	assert(REDWOOD_MT6363_PMIF_SW2_VLD_CLR == 0x8a4u);
++	assert(REDWOOD_MT6363_PMIF_SW2_STA == 0x8a8u);
++	/* MT6886 uses EXT_REG_LONG even for a one-byte TOPSTATUS read below 0x100. */
++	assert(redwood_mt6363_read_command() == 0xc400001eU);
++	assert(redwood_mt6363_swinf_state(0x00u) == 0u);
++	assert(redwood_mt6363_swinf_state(0x0cu) == 6u);
++	assert(redwood_mt6363_power_pressed(0x00u));
++	assert(redwood_mt6363_power_pressed(0x02u));
++	assert(!redwood_mt6363_power_pressed(0x01u));
++	assert(!redwood_mt6363_power_pressed(0xffu));
++
++	struct redwood_mt6363_key_state key = { 0 };
++	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_NONE);
++	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_NONE);
++	assert(redwood_mt6363_key_update(&key, true) == REDWOOD_MT6363_KEY_NONE);
++	assert(redwood_mt6363_key_update(&key, true) == REDWOOD_MT6363_KEY_DOWN);
++	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_NONE);
++	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_UP);
++	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_NONE);
++	return 0;
++}
+diff --git a/xnu/files/bsd/dev/redwood_input.c b/xnu/files/bsd/dev/redwood_input.c
+index e1ada24..4564a4f 100644
+--- a/xnu/files/bsd/dev/redwood_input.c
++++ b/xnu/files/bsd/dev/redwood_input.c
+@@ -220,6 +220,7 @@ redwood_input_init(void)
+ 	redwood_tcm_init();
+ 	redwood_buttons_init();
+ 	redwood_mtkkeys_init();
++	redwood_mt6363keys_init();
+ 	redwood_battery_init();
+ 	redwood_ufs_init();
+ 	redwood_net_init();
+diff --git a/xnu/files/bsd/dev/redwood_mt6363keys.c b/xnu/files/bsd/dev/redwood_mt6363keys.c
+new file mode 100644
+index 0000000..1d9cc59
+--- /dev/null
++++ b/xnu/files/bsd/dev/redwood_mt6363keys.c
+@@ -0,0 +1,143 @@
++/*
++ * The zircon phone's MT6363 power key. Only with boot-arg buttons=3.
++ * Android's live device tree identifies PMIC SID 4, TOPSTATUS 0x1e, and
++ * Linux keycode 0x74 (KEY_POWER). PMIF channel 2 is polled every 20 ms.
++ * The PMIC is read only; writes go only to PMIF command and valid-clear registers.
++ */
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <libkern/libkern.h>
++#include <mach/mach_types.h>
++#include <pexpert/pexpert.h>
++#include <sys/redwood_input.h>
++#include <sys/redwood_mt6363.h>
++#include <sys/systm.h>
++
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern void loader_log_putc(char c);
++extern kern_return_t thread_terminate(thread_t thread);
++
++#define PMIF_PHYS       0x1c804000ULL
++#define PMIF_SIZE       0x1000
++#define SWINF_IDLE      0u
++#define SWINF_WFVLDCLR  6u
++#define PMIF_SPINS      100000u
++
++static vm_offset_t pmif;
++
++static void
++key_log(const char *format, ...)
++{
++	char line[256];
++	va_list list;
++
++	va_start(list, format);
++	vsnprintf(line, sizeof(line), format, list);
++	va_end(list);
++	for (const char *c = line; *c != 0; c++) {
++		loader_log_putc(*c);
++	}
++	printf("%s", line);
++}
++
++static inline uint32_t
++pmif_read(uint32_t offset)
++{
++	return *(volatile uint32_t *)(pmif + offset);
++}
++
++static inline void
++pmif_write(uint32_t offset, uint32_t value)
++{
++	*(volatile uint32_t *)(pmif + offset) = value;
++}
++
++static bool
++pmif_wait(uint32_t state)
++{
++	uint32_t status;
++
++	for (uint32_t spin = 0; spin < PMIF_SPINS; spin++) {
++		status = pmif_read(REDWOOD_MT6363_PMIF_SW2_STA);
++		if (redwood_mt6363_swinf_state(status) == state) {
++			return true;
++		}
++	}
++	key_log("buttons: MT6363 PMIF timeout waiting for %s, SW2_STA=%#x (state %u)\n",
++	    state == SWINF_IDLE ? "IDLE" : "WFVLDCLR", status, redwood_mt6363_swinf_state(status));
++	return false;
++}
++
++/* One byte from the PMIC; only PMIF transaction-control registers are written. */
++static bool
++mt6363_read_topstatus(uint32_t *value)
++{
++	if (!pmif_wait(SWINF_IDLE)) {
++		return false;
++	}
++	pmif_write(REDWOOD_MT6363_PMIF_SW2_ACC, redwood_mt6363_read_command());
++	if (!pmif_wait(SWINF_WFVLDCLR)) {
++		return false;
++	}
++	*value = pmif_read(REDWOOD_MT6363_PMIF_SW2_RDATA) & 0xffu;
++	pmif_write(REDWOOD_MT6363_PMIF_SW2_VLD_CLR, 1);
++	return true;
++}
++
++static void
++mt6363keys_thread(__unused void *parameter, __unused wait_result_t result)
++{
++	struct redwood_mt6363_key_state key = { 0 };
++	uint32_t topstatus;
++
++	pmif = ml_io_map(PMIF_PHYS, PMIF_SIZE);
++	if (pmif == 0) {
++		key_log("buttons: MT6363 PMIF mapping failed\n");
++		thread_terminate(current_thread());
++		return;
++	}
++	if (!mt6363_read_topstatus(&topstatus)) {
++		thread_terminate(current_thread());
++		return;
++	}
++	key_log("buttons: MT6363 power key on PMIF channel 2, TOPSTATUS %#x; polling every 20 ms\n", topstatus);
++
++	for (unsigned tick = 1;; tick++) {
++		uint32_t event;
++		bool pressed;
++
++		if (!mt6363_read_topstatus(&topstatus)) {
++			key_log("buttons: MT6363 power-key PMIF read failed; stopping\n");
++			thread_terminate(current_thread());
++			return;
++		}
++		pressed = redwood_mt6363_power_pressed(topstatus);
++		event = redwood_mt6363_key_update(&key, pressed);
++		if (event != REDWOOD_MT6363_KEY_NONE) {
++			bool down = event == REDWOOD_MT6363_KEY_DOWN;
++
++			key_log("buttons: power %s, TOPSTATUS %#x\n", down ? "PRESSED" : "released", topstatus);
++			redwood_touch_post(down ? REDWOOD_BUTTON_DOWN : REDWOOD_BUTTON_UP, REDWOOD_BUTTON_LOCK, 0, 0);
++		}
++		if (tick % 3000 == 0) {
++			key_log("buttons: power status %#x\n", topstatus);
++		}
++		delay(20000);
++	}
++}
++
++void
++redwood_mt6363keys_init(void)
++{
++	uint32_t which = 0;
++	thread_t thread;
++
++	if (!PE_parse_boot_argn("buttons", &which, sizeof(which)) || which != 3) {
++		return;
++	}
++	if (kernel_thread_start(mt6363keys_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		key_log("buttons: cannot start the MT6363 power-key thread\n");
++	}
++}
+diff --git a/xnu/files/bsd/sys/redwood_input.h b/xnu/files/bsd/sys/redwood_input.h
+index 5605f35..04a9276 100644
+--- a/xnu/files/bsd/sys/redwood_input.h
++++ b/xnu/files/bsd/sys/redwood_input.h
+@@ -44,6 +44,7 @@ void redwood_goodix_init(void);         /* boot-arg touchscreen=1: the phone's G
+ void redwood_tcm_init(void);            /* boot-arg touchscreen=2: the Infinix's OmniVision TD4160 */
+ void redwood_mali_init(void);            /* boot-arg mali=1: the Infinix's Mali-G52 brought up */
+ void redwood_mtkkeys_init(void);         /* boot-arg buttons=2: the Infinix's power and volume keys */
++void redwood_mt6363keys_init(void);   /* boot-arg buttons=3: zircon's MT6363 power key */
+ void redwood_buttons_init(void);        /* boot-arg buttons=1: the phone's power and volume keys */
+ void redwood_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
+ void redwood_ufs_report(const char *when); /* where reading the storage has spent its time so far */
+diff --git a/xnu/files/bsd/sys/redwood_mt6363.h b/xnu/files/bsd/sys/redwood_mt6363.h
+new file mode 100644
+index 0000000..cb5cf55
+--- /dev/null
++++ b/xnu/files/bsd/sys/redwood_mt6363.h
+@@ -0,0 +1,72 @@
++/*
++ * MT6363 power-key status on zircon (Redmi Note 13 Pro+ 5G, MT6886).
++ * Register values follow the phone's live device tree and MediaTek PMIF driver.
++ */
++#ifndef _SYS_REDWOOD_MT6363_H_
++#define _SYS_REDWOOD_MT6363_H_
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define REDWOOD_MT6363_SID               4u
++#define REDWOOD_MT6363_TOPSTATUS          0x001eu
++#define REDWOOD_MT6363_POWER_MASK         0x01u
++#define REDWOOD_MT6363_PMIF_CHANNEL       2u
++#define REDWOOD_MT6363_PMIF_READ_CMD      3u /* MT6886 PMIF EXT_REG_LONG */
++#define REDWOOD_MT6363_PMIF_SW2_ACC       0x0880u
++#define REDWOOD_MT6363_PMIF_SW2_RDATA     0x0894u
++#define REDWOOD_MT6363_PMIF_SW2_VLD_CLR   0x08a4u
++#define REDWOOD_MT6363_PMIF_SW2_STA       0x08a8u
++
++#define REDWOOD_MT6363_KEY_NONE           0u
++#define REDWOOD_MT6363_KEY_DOWN           1u
++#define REDWOOD_MT6363_KEY_UP             2u
++
++struct redwood_mt6363_key_state {
++	bool previous;
++	bool sampled;
++	bool live;
++	bool down;
++};
++
++static inline uint32_t
++redwood_mt6363_read_command(void)
++{
++	return (REDWOOD_MT6363_PMIF_READ_CMD << 30) |
++	    (REDWOOD_MT6363_SID << 24) | REDWOOD_MT6363_TOPSTATUS;
++}
++
++static inline uint32_t
++redwood_mt6363_swinf_state(uint32_t status)
++{
++	return (status >> 1) & 7u;
++}
++
++static inline bool
++redwood_mt6363_power_pressed(uint32_t topstatus)
++{
++	return (topstatus & REDWOOD_MT6363_POWER_MASK) == 0;
++}
++
++static inline uint32_t
++redwood_mt6363_key_update(struct redwood_mt6363_key_state *key, bool pressed)
++{
++	if (!key->sampled || pressed != key->previous) {
++		key->previous = pressed;
++		key->sampled = true;
++		return REDWOOD_MT6363_KEY_NONE;
++	}
++	if (!key->live) {
++		if (!pressed) {
++			key->live = true;
++		}
++		return REDWOOD_MT6363_KEY_NONE;
++	}
++	if (pressed == key->down) {
++		return REDWOOD_MT6363_KEY_NONE;
++	}
++	key->down = pressed;
++	return pressed ? REDWOOD_MT6363_KEY_DOWN : REDWOOD_MT6363_KEY_UP;
++}
++
++#endif /* _SYS_REDWOOD_MT6363_H_ */
+diff --git a/xnu/redwood.patch b/xnu/redwood.patch
+index b3a4c36..77f5537 100644
+--- a/xnu/redwood.patch
++++ b/xnu/redwood.patch
+@@ -62,10 +62,10 @@ index a4d25040f38f..aad72993d139 100644
+  kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
+  
+ diff --git a/bsd/conf/files b/bsd/conf/files
+-index 44274016a4cf..4ab7ca03b301 100644
++index 44274016a4cf..7f2f99ad68a2 100644
+ --- a/bsd/conf/files
+ +++ b/bsd/conf/files
+-@@ -109,6 +109,50 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
++@@ -109,6 +109,51 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+  bsd/dev/unix_startup.c			standard
+  
+  bsd/dev/monotonic.c optional monotonic
+@@ -74,6 +74,7 @@ index 44274016a4cf..4ab7ca03b301 100644
+ +bsd/dev/redwood_goodix.c	standard
+ +bsd/dev/redwood_tcm.c	standard
+ +bsd/dev/redwood_mtkkeys.c	standard
+++bsd/dev/redwood_mt6363keys.c	standard
+ +bsd/dev/redwood_mali.c	standard
+ +bsd/dev/redwood_connsys.c	standard
+ +bsd/dev/redwood_btsk.c	standard
+@@ -116,7 +117,7 @@ index 44274016a4cf..4ab7ca03b301 100644
+  bsd/dev/dev_perfmon.c optional config_perfmon
+  
+  bsd/libkern/crc32.c			standard
+-@@ -155,6 +199,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
++@@ -155,6 +200,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
+@@ -131,7 +132,7 @@ index 44274016a4cf..4ab7ca03b301 100644
+  
+  bsd/miscfs/routefs/routefs_ops.c	optional routefs
+  
+-@@ -361,6 +413,7 @@ bsd/security/audit/audit_syscalls.c		standard
++@@ -361,6 +414,7 @@ bsd/security/audit/audit_syscalls.c		standard
+  bsd/security/audit/audit_worker.c		optional config_audit
+  
+  bsd/pthread/pthread_shims.c		standard
+@@ -139,7 +140,7 @@ index 44274016a4cf..4ab7ca03b301 100644
+  bsd/pthread/pthread_priority.c		standard
+  bsd/pthread/pthread_workqueue.c		standard
+  
+-@@ -383,6 +436,7 @@ bsd/kern/kern_debug.c			standard
++@@ -383,6 +437,7 @@ bsd/kern/kern_debug.c			standard
+  bsd/kern/kern_symfile.c			standard
+  bsd/kern/kern_descrip.c			standard
+  bsd/kern/kern_guarded.c			standard

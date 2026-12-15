@@ -750,6 +750,20 @@ completed when this section was written.
 - `buttons: MT6363 power-key PMIF read failed` still appeared. Restoring the USB driver did not fix
   the PMIC transaction.
 
+### 14.14 MT6363 TOPSTATUS command on MT6886
+
+- The [Zircon DTS](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/arch/arm64/boot/dts/mediatek/mt6886.dts#L7454-L7469)
+  and [MT6886 controller selection](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/spmi/spmi-mtk-pmif-core.c#L1444-L1445)
+  select PMIF at `0x1c804000`, channel 2 and `mt6xxx_regs`. This rules out switching to the
+  `0xc80` register bank: the channel's ACC/RDATA/VLD_CLR/STA offsets are `0x880/0x894/0x8a4/0x8a8`.
+- The [MT6363 MFD](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/mfd/mtk-spmi-pmic.c#L719-L745)
+  uses [extended SPMI regmap reads](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/base/regmap/regmap-spmi.c#L105-L136).
+  Even below `0x100`, the [vendor PMIF driver](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/spmi/spmi-mtk-pmif-core.c#L432-L461)
+  maps both extended read opcodes to `EXT_REG_LONG` (3). For SID 4, one byte at `0x1e`, this gives
+  `0xc400001e`. The previous kernel stored `0x4400001e` at `+0x880` (class 1). The old error did not
+  distinguish mapping failure from either FSM wait, so the opcode mismatch alone does not prove
+  which stage failed on the phone.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
