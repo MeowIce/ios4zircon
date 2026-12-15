@@ -16,10 +16,10 @@ index 0000000..bdb3096
 +echo 'MT6363 PMIF command, channel offsets, FSM, and power-key polarity: PASS'
 diff --git a/tools/test_mt6363_keys.c b/tools/test_mt6363_keys.c
 new file mode 100644
-index 0000000..345981e
+index 0000000..e22167f
 --- /dev/null
 +++ b/tools/test_mt6363_keys.c
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +#include <assert.h>
 +#include <stdint.h>
 +#include <sys/redwood_mt6363.h>
@@ -36,10 +36,11 @@ index 0000000..345981e
 +	assert(redwood_mt6363_read_command() == 0xc400001eU);
 +	assert(redwood_mt6363_swinf_state(0x00u) == 0u);
 +	assert(redwood_mt6363_swinf_state(0x0cu) == 6u);
-+	assert(redwood_mt6363_power_pressed(0x00u));
-+	assert(redwood_mt6363_power_pressed(0x02u));
-+	assert(!redwood_mt6363_power_pressed(0x01u));
-+	assert(!redwood_mt6363_power_pressed(0xffu));
++	/* Zircon repeatedly read 0x1e. Toggle only PWRKEY, not charger or home. */
++	assert(!redwood_mt6363_power_pressed(0x1eu));
++	assert(redwood_mt6363_power_pressed(0x1cu));
++	assert(!redwood_mt6363_power_pressed(0x16u));
++	assert(redwood_mt6363_power_pressed(0x01u));
 +
 +	struct redwood_mt6363_key_state key = { 0 };
 +	assert(redwood_mt6363_key_update(&key, false) == REDWOOD_MT6363_KEY_NONE);
@@ -226,7 +227,7 @@ index 5605f35..04a9276 100644
  void redwood_ufs_report(const char *when); /* where reading the storage has spent its time so far */
 diff --git a/xnu/files/bsd/sys/redwood_mt6363.h b/xnu/files/bsd/sys/redwood_mt6363.h
 new file mode 100644
-index 0000000..cb5cf55
+index 0000000..90a0502
 --- /dev/null
 +++ b/xnu/files/bsd/sys/redwood_mt6363.h
 @@ -0,0 +1,72 @@
@@ -242,7 +243,7 @@ index 0000000..cb5cf55
 +
 +#define REDWOOD_MT6363_SID               4u
 +#define REDWOOD_MT6363_TOPSTATUS          0x001eu
-+#define REDWOOD_MT6363_POWER_MASK         0x01u
++#define REDWOOD_MT6363_POWER_MASK         0x02u /* TOPSTATUS PWRKEY, active low */
 +#define REDWOOD_MT6363_PMIF_CHANNEL       2u
 +#define REDWOOD_MT6363_PMIF_READ_CMD      3u /* MT6886 PMIF EXT_REG_LONG */
 +#define REDWOOD_MT6363_PMIF_SW2_ACC       0x0880u

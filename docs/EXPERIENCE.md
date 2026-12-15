@@ -764,6 +764,21 @@ completed when this section was written.
   distinguish mapping failure from either FSM wait, so the opcode mismatch alone does not prove
   which stage failed on the phone.
 
+### 14.15 MT6363 PMIF reads on the phone (2026-12-15)
+
+- With `0947ef4` on `boot_a`, USB captured `buttons=3` and `buttons: power status 0x1e` at two
+  separate reporting intervals. Each interval requires 3,000 successful polls. Each message is
+  printed twice, not two independent samples. This rules out a persistent PMIF read failure.
+- The [Zircon key table](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/input/keyboard/mtk-pmic-keys.c#L126-L134)
+  lists `0x1`, but its [IRQ handler](https://github.com/Xiaomi-Redmi-Note-13P-Zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/input/keyboard/mtk-pmic-keys.c#L265-L278)
+  does not use this mask when the separate release IRQ is present. Section 14.9 is not proof of bit 0
+  for polling. Bit 0 reads as pressed at `0x1e`, preventing the release-to-arm rule from completing.
+- The [Linux MT6363 key proposal](https://lists.openwall.net/linux-kernel/2026/12/13/448) specifies
+  `0x2` for power and `0x8` for home. With bit 1, `0x1e` means released and `0x1c` would mean pressed.
+  The latter is a test input, not a captured press. Physical transitions and UI delivery remain unverified.
+- The stream lost early kernel text at handoff. It also contained `mount /dev/ufs_xnusys: No such file
+  or directory` and later `spawned SpringBoard[15]`. Neither line proves a successful mount on this run.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.
