@@ -1,0 +1,21 @@
+diff --git a/userland/build.sh b/userland/build.sh
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -117,2 +117,4 @@
+ # which decodes HEIC -- the posters' pictures -- for every process)
++# Settings > General > About queries the music library on demand.
++IOS_JOBS="$IOS_JOBS com.apple.medialibraryd"
+ [ -n "$MORE_JOBS" ] && IOS_JOBS="$IOS_JOBS $MORE_JOBS"
+diff --git a/userland/var/mobile/Library/Preferences/com.apple.migration.plist b/userland/var/mobile/Library/Preferences/com.apple.migration.plist
+--- a/userland/var/mobile/Library/Preferences/com.apple.migration.plist
++++ b/userland/var/mobile/Library/Preferences/com.apple.migration.plist
+@@ -7,3 +7,3 @@
+ 	<key>LastSystemVersion</key>
+-	<string>20F66</string>
++	<string>20H392</string>
+ 	<key>DMLastMigrationResults</key>
+@@ -13,3 +13,3 @@
+ 		<key>buildVersion</key>
+-		<string>20F66</string>
++		<string>20H392</string>
+ 	</dict>

@@ -13,8 +13,12 @@ dumps.
 
 ## Status
 
-XNU boots on the phone and hands PID 1 to `launchd`. On iOS 16.7.16 (20H392), the Apple logo and progress bar
-reached about 90% during an 18-minute test. **The Lock Screen and Home Screen remain unverified.**
+**Bring-up goal reached:** native XNU boots iOS 16.7.16 (20H392) to an interactive Home Screen on
+Redmi Note 13 Pro+ 5G. Settings opens and scrolls, and General → About displays device information.
+The Lock Screen and swipe to unlock have not been independently verified.
+
+Debug boots have taken over 15 minutes. Some icons are missing, some Settings pages crash, and
+Control Center can freeze when toggling Airplane Mode, Personal Hotspot or AirDrop.
 
 | Area | State | Evidence |
 |---|---|---|
@@ -24,12 +28,15 @@ reached about 90% during an 18-minute test. **The Lock Screen and Home Screen re
 | Loader in `boot_a` (chain) | **done** | XNU boots; `=== handover: giving process 1 to launchd ===` |
 | XNU | **boots, keeps time** | `Darwin Kernel Version 22.5.0`; CNTFRQ 13 MHz, deadlines exact to 80 ticks |
 | iOS user space | **launchd is PID 1** | `system/com.apple.logd`, `backboardd`, `notifyd`, `logd_helper[31]` |
-| SpringBoard | **runs; UI not verified** | `dyld[17]` loads `libobjc-trampolines.dylib`; `ustacks: SpringBoard[17]` at 44.978 s |
+| SpringBoard | **Interactive Home Screen** | Six active CPUs; touch confirmed in iOS. |
+| Input | Working | Goodix GT9916R over SPI3; MT6363 power key press and release verified in XNU. |
+| Applications | Partial | Settings launches and scrolls. About shows iPhone X, LL/A, the iPhone name and iOS version. |
+| GPU acceleration | Currently CPU rendered | Mali-G610 MC4 hardware acceleration is not enabled. |
 
 Detailed record, including every withdrawn claim: [`docs/EXPERIENCE.md`](docs/EXPERIENCE.md).
 
 ## Trackers
 
-Device page: [Redmi Note 13 Pro+ 5G](https://hackios.appaiproxy.com/device/redmi-note-13-pro-plus-5g) on the iOSOnAnd tracker, `boot: in-progress`.
+Device page: [Redmi Note 13 Pro+ 5G](https://hackios.appaiproxy.com/device/redmi-note-13-pro-plus-5g) on the iOSOnAnd tracker, `boot: works`.
 See `AGENTS.md`.
 

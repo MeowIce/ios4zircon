@@ -989,6 +989,27 @@ The comparison image changed one key in one of 116 APFS entries: it removed the 
 exited with namespace 7 code 9, `rdar://77349945`, endpoint `com.apple.runningboard`.
 This refutes moving RunningBoard alone. Keep the system service reachable by its clients.
 
+### 14.29 Interactive Home Screen and Settings on 20H392 (2026-12-15)
+
+The owner confirmed the bring-up goal on Redmi Note 13 Pro+ 5G (23090RA98G): native XNU,
+six CPUs, an interactive SpringBoard Home Screen, and scrolling in Settings. Touch works in iOS,
+not just in the loader. Lock Screen and swipe-to-unlock behavior remain unverified. Graphics:
+Currently CPU rendered. Some icons are missing. Airplane Mode, Personal Hotspot and AirDrop
+can freeze Control Center. Wi-Fi did not trigger the reported freeze; this is not a networking test.
+
+After the UIKit session fix, launchd started Spotlight and Preferences. Two earlier About crashes
+shared `PSGAboutDataSource countForKey:` and `MPMediaQuery songsQuery` after failed lookups of
+`com.apple.medialibraryd.xpc`. With the job included, USB recorded `Successfully spawned medialibraryd[188]`.
+The owner verified General → About shows iPhone X, LL/A, the OS version, device name and a synthetic
+serial. Other Preferences aborts remain, so this does not establish that every page works.
+
+Debug boots exceed 15 minutes. Seven successive SpringBoard samples showed the synchronous
+`BKSSystemShellService _checkIn` wait before the main run loop. The log also shows migration workers.
+[ios-sweet](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md) documents BackBoard waiting
+for migration at check-in. This refutes treating all of startup as LaunchServices registration.
+The seed still named `20F66` twice while SystemVersion reported `20H392`. The next debug image
+aligns the seed with that build. No boot-time reduction has been measured yet.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

@@ -47,6 +47,14 @@ The bridge sets a missing session only for mobile UIKit application jobs. Check 
 `RunningBoard app session default installed` and `UIKit job` before interpreting launch results.
 A submitted job is not proof that the app reached its UI.
 
+## Settings and debug boots on 20H392
+
+Apply `device/zircon/patches/0008-debug-20H392.patch` in the HakiOS checkout before rebuilding
+`userland/root.apfs`. It includes the on-demand `medialibraryd` job used by General → About and
+aligns both build fields in the disposable `/private/var` migration seed with `20H392`.
+Use this seed only for the fresh debug volume, never to skip migration of persistent data.
+Keep `DROP_JOBS` clear of `com.apple.medialibraryd`. Repack the payload with the rebuilt ramdisk.
+
 ## GT9916R under XNU
 
 Apply `patches/0005-gt9916r-xnu.patch` from this device package in the HakiOS checkout before
