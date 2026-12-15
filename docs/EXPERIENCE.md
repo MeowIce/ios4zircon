@@ -932,7 +932,15 @@ Its Berlin D parser already posts normalized contacts, but its original transpor
 TLMM and GENI. The Zircon path selects the measured GPIO transport only after loader verification
 and checks the report layout again in XNU. The previous Home Screen ramdisk named only SpringBoard
 in `/etc/inject.conf`; having `libredwood.dylib` on disk was not proof of a backboardd reader.
-The new ramdisk adds only that reader to the manifest. Hardware verification is separate.
+The new ramdisk adds only that reader to the manifest.
+
+On `eb33304` the loader left the GT9916R powered. XNU independently read `9916R` and report
+address `0x10308`, then posted to `/dev/redwood-touch`. The USB capture contained four complete
+finger-0 down/up pairs and at least 28 moves. The driver counted 63 reports, 48 finger positions
+and zero bad reports. The backboardd bridge created non-null touch and button services. Its first
+four logged samples matched the kernel posts in type, ID and both normalized coordinates, starting
+with a down at `(35909, 56628)`. This verifies delivery to the reader, not a SpringBoard gesture.
+The same run logged `redwood: window server hooks INCOMPLETE`.
 
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
