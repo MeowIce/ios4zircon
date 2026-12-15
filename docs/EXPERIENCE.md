@@ -942,6 +942,22 @@ four logged samples matched the kernel posts in type, ID and both normalized coo
 with a down at `(35909, 56628)`. This verifies delivery to the reader, not a SpringBoard gesture.
 The same run logged `redwood: window server hooks INCOMPLETE`.
 
+### 14.26 Interactive touch, app submission and QuartzCore on 20H392
+
+The owner confirmed touch interaction under XNU despite `window server hooks INCOMPLETE`.
+The USB log showed launchd rejecting `UIKitApplication` jobs for Maps and Preferences in the
+system domain with error 134 (`Service cannot load in requested session`). These submissions
+failed before app startup. The last captured rejection was Spotlight at `07:16:48.615380`.
+XNU returned with `reason 0 (end) code 0x0`, 52 processes and no panic string. The loader reported
+loss of heartbeat. Neither the last rejection nor the return code establishes the shutdown trigger.
+
+[ioS-sweet's notes](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md) describe the
+AppleCLCD display path, not a fix for error 134. The 20H392 QuartzCore symbol tables and virtual
+entries refute reusing the 20F66 offsets: `0x170` selects `work_interval`, not `begin_update`.
+The latter and `finish_update` are at `0x178` and `0x180` relative to the address point. The
+window server patch keeps the implementation checks and removes diagnostic reads through
+unverified display and update field offsets. It does not change launchd session policy.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

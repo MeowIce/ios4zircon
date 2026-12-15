@@ -1,0 +1,101 @@
+--- a/userland/src/inject.c
++++ b/userland/src/inject.c
+@@ -23,5 +23,5 @@
+  *                them. Told that personas are not supported, they do not ask.
+  *
+- * Addresses of things inside the dyld shared cache are those of iOS 16.5 (20F66) for iPhone10,3;
++ * Window server addresses below are for the iOS 16.7.16 (20H392) arm64 shared cache;
+  * every one is checked against what is expected to be there before it is touched.
+  */
+@@ -108,10 +108,7 @@
+ /* ---- backboardd: CA::WindowServer ------------------------------------------------------------ */
+ 
+-#define VT_APPLE_CLCD_DISPLAY   0x1d5b44520UL   /* vtable for CA::WindowServer::AppleCLCDDisplay */
+-#define VT_EAGL_SERVER          0x1d5b45c58UL   /* vtable for CA::WindowServer::EAGLServer */
++#define VT_APPLE_CLCD_DISPLAY   0x1d5b38788UL   /* vtable for CA::WindowServer::AppleCLCDDisplay */
++#define VT_EAGL_SERVER          0x1d5b39ed0UL   /* vtable for CA::WindowServer::EAGLServer */
+ #define VSLOT(vtable, offset)   ((vtable) + 0x10 + (offset))
+-
+-#define DISPLAY_FLAGS(display)  (*(uint64_t *)((char *)(display) + 0x9f2))
+-#define DISPLAY_B233(display)   (*(uint8_t *)((char *)(display) + 0x233))
+ 
+ static int (*orig_is_ready)(void *display);
+@@ -131,6 +128,5 @@
+ 
+ 	if (ready != last_ready || calls_ready < 3) {
+-		say("redwood: is_ready -> %d (call %u, flags %#llx, b233 %#x)\n", ready, calls_ready,
+-		    (unsigned long long)DISPLAY_FLAGS(display), DISPLAY_B233(display));
++		say("redwood: is_ready -> %d (call %u)\n", ready, calls_ready);
+ 		last_ready = ready;
+ 	}
+@@ -145,11 +141,5 @@
+ 
+ 	if (ignore != last_ignore || calls_ignore < 3) {
+-		uint64_t *q = (uint64_t *)((char *)display + 0x220);
+-
+-		say("redwood: ignore_update_p -> %d (call %u, flags %#llx, update flags %#x)\n", ignore, calls_ignore,
+-		    (unsigned long long)DISPLAY_FLAGS(display), *(uint32_t *)((char *)update + 0xf0));
+-		say("redwood:   display +0x220: %#llx %#llx %#llx %#llx %#llx %#llx\n", (unsigned long long)q[0],
+-		    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4],
+-		    (unsigned long long)q[5]);
++		say("redwood: ignore_update_p -> %d (call %u)\n", ignore, calls_ignore);
+ 		last_ignore = ignore;
+ 	}
+@@ -164,5 +154,5 @@
+ 
+ 	if (calls_begin++ < 6) {
+-		say("redwood: begin_update -> %#lx (flags %#llx)\n", r, (unsigned long long)DISPLAY_FLAGS(display));
++		say("redwood: begin_update -> %#lx\n", r);
+ 	}
+ 	return r;
+@@ -224,5 +214,5 @@
+  * program at all. The lock screen's wallpaper goes that way; see plain_draw_begin() in eagl.c.)
+  */
+-#define VT_GLES_CONTEXT         0x1d5b3b540UL   /* vtable for CA::OGL::GLESContext */
++#define VT_GLES_CONTEXT         0x1d5b2f6e8UL   /* vtable for CA::OGL::GLESContext */
+ 
+ static int gl_loaded;                           /* CoreAnimation draws with OpenGL ES (opengl_es() below) */
+@@ -543,6 +533,6 @@
+  * same assertion comes back.
+  */
+-#define MTL_DEVICE_ARRAY        0x1e1efe9a0UL   /* Metal's static NSMutableArray *_deviceArray */
+-#define CA_DETECT_DISPLAYS      0x1884da264UL   /* -[CAWindowServer _detectDisplays] */
++#define MTL_DEVICE_ARRAY        0x1e1d8a970UL   /* Metal's static NSMutableArray *_deviceArray */
++#define CA_DETECT_DISPLAYS      0x1884e3150UL   /* -[CAWindowServer _detectDisplays] */
+ 
+ extern id objc_retain(id object);
+@@ -1286,19 +1276,19 @@
+ {
+ 	window_server_keeps_opengl_es();
+-	orig_is_ready = replace_virtual("is_ready", VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x1882f0908UL, my_is_ready);
+-	orig_ignore_update_p = replace_virtual("ignore_update_p", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x1882e0c90UL,
++	orig_is_ready = replace_virtual("is_ready", VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x1882f9318UL, my_is_ready);
++	orig_ignore_update_p = replace_virtual("ignore_update_p", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x1882e9684UL,
+ 	    my_ignore_update_p);
+-	orig_begin_update = replace_virtual("begin_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x170), 0x1882ddda4UL,
++	orig_begin_update = replace_virtual("begin_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x178), 0x1882e6798UL,
+ 	    my_begin_update);
+-	orig_finish_update = replace_virtual("finish_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x178), 0x1882c8568UL,
++	orig_finish_update = replace_virtual("finish_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x180), 0x1882d0f88UL,
+ 	    my_finish_update);
+-	orig_renderer = replace_virtual("renderer", VSLOT(VT_EAGL_SERVER, 0x1a0), 0x1882e2548UL, my_renderer);
+-	orig_render_update = replace_virtual("render_update", VSLOT(VT_EAGL_SERVER, 0x178), 0x18835770cUL,
++	orig_renderer = replace_virtual("renderer", VSLOT(VT_EAGL_SERVER, 0x1a0), 0x1882eaf3cUL, my_renderer);
++	orig_render_update = replace_virtual("render_update", VSLOT(VT_EAGL_SERVER, 0x178), 0x1883601dcUL,
+ 	    my_render_update);
+ 	if (gl_loaded) {
+-		orig_function_supported = replace_virtual("function_supported", VSLOT(VT_GLES_CONTEXT, 0x378), 0x1884a9308UL,
++		orig_function_supported = replace_virtual("function_supported", VSLOT(VT_GLES_CONTEXT, 0x378), 0x1884b2164UL,
+ 		    my_function_supported);
+ 		if (gl_function_values != NULL) {
+-			orig_function_uniform = replace_virtual("function_uniform", VSLOT(VT_GLES_CONTEXT, 0x388), 0x1884a9350UL,
++			orig_function_uniform = replace_virtual("function_uniform", VSLOT(VT_GLES_CONTEXT, 0x388), 0x1884b21acUL,
+ 			    my_function_uniform);
+ 		}
+@@ -1306,5 +1296,5 @@
+ 		   two is not ours to rely on; the hook writes nothing unless glcompile=1 */
+ 		orig_compile_shader = (uintptr_t (*)(void *, const char *))replace_virtual("compile_shader",
+-		    VSLOT(VT_GLES_CONTEXT, 0x060), 0x1883fc808UL, my_compile_shader);
++		    VSLOT(VT_GLES_CONTEXT, 0x060), 0x1884053fcUL, my_compile_shader);
+ 		say("redwood: the shader compiler of CoreAnimation is %s\n", orig_compile_shader ? "watched" : "NOT watched");
+ 		watch_for_faults();

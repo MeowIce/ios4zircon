@@ -30,6 +30,14 @@ before building `userland` for the arm64 `20H392` cache. Rebuild `libredwood-sb.
 cache only. Do not apply it to `20F66`. A `found … expected …; left alone` message means the
 injector declined to replace an unrecognized implementation.
 
+## Window server on iOS 16.7.16 (20H392)
+
+Apply `device/zircon/patches/0006-window-server-20H392.patch` with `git apply` in the HakiOS
+checkout before building `userland`. Rebuild `libredwood.dylib` and the `redwood` ramdisk.
+This is the backboardd library, not `libredwood-sb.dylib`. Use only with the arm64 20H392 cache.
+Look for `redwood: window server hooks installed` and actual update calls on USB. HID service
+creation alone does not verify the display hooks.
+
 ## GT9916R under XNU
 
 Apply `patches/0005-gt9916r-xnu.patch` from this device package in the HakiOS checkout before
