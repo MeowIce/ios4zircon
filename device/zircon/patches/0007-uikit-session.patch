@@ -1,0 +1,47 @@
+--- a/userland/src/inject.c
++++ b/userland/src/inject.c
+@@ -3051,4 +3051,27 @@
+ }
+ 
++/* RunningBoard on 20H392 submits legacy UIKit jobs in its own system domain. */
++extern const char *xpc_dictionary_get_string(xpc_object_t, const char *);
++extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *);
++static void (*original_app_properties)(id, SEL, xpc_object_t);
++
++static void
++zircon_app_properties(id manager, SEL selector, xpc_object_t job)
++{
++	original_app_properties(manager, selector, job);
++	if (!job || xpc_get_type(job) != &_xpc_type_dictionary) {
++		return;
++	}
++	const char *label = xpc_dictionary_get_string(job, "Label");
++	const char *user = xpc_dictionary_get_string(job, "UserName");
++	static const char prefix[] = "UIKitApplication:";
++	if (!label || strncmp(label, prefix, sizeof(prefix) - 1) || !label[sizeof(prefix) - 1] ||
++	    !user || strcmp(user, "mobile") || xpc_dictionary_get_value(job, "LimitLoadToSessionType")) {
++		return;
++	}
++	xpc_dictionary_set_string(job, "LimitLoadToSessionType", "System");
++	say("redwood: UIKit job %s: default session System\n", label);
++}
++
+ __attribute__((constructor))
+ static void
+@@ -3064,3 +3087,16 @@
+ 	slide = (uintptr_t)cache - CACHE_BASE;
++	if (strcmp(name, "runningboardd") == 0) {
++		Method m = class_getInstanceMethod(objc_getClass("RBLaunchdJobManager"),
++		    sel_registerName("_addStandardAppPropertiesToData:"));
++		if (!m || (uintptr_t)method_getImplementation(m) != 0x1f5eb4bf4UL + slide ||
++		    strcmp(method_getTypeEncoding(m), "v24@0:8@16")) {
++			say("redwood: unrecognized RunningBoard app job builder; left alone\n");
++			return;
++		}
++		original_app_properties = (void (*)(id, SEL, xpc_object_t))method_getImplementation(m);
++		method_setImplementation(m, (IMP)zircon_app_properties);
++		say("redwood: RunningBoard app session default installed\n");
++		return;
++	}
+ 	if (strcmp(name, "backboardd") == 0) {
+ 		char arguments[1024] = "";

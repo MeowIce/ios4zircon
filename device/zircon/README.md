@@ -38,6 +38,15 @@ This is the backboardd library, not `libredwood-sb.dylib`. Use only with the arm
 Look for `redwood: window server hooks installed` and actual update calls on USB. HID service
 creation alone does not verify the display hooks.
 
+## UIKit job sessions on 20H392
+
+Apply `patches/0007-uikit-session.patch` after `0006` and rebuild `libredwood.dylib`. In the
+`INJECT` list, use `/redwood/lib/libredwood.dylib backboardd runningboardd` for this library.
+Keep the SpringBoard library entry and keep the `com.apple.runningboardd` daemon in `System`.
+The bridge sets a missing session only for mobile UIKit application jobs. Check USB for
+`RunningBoard app session default installed` and `UIKit job` before interpreting launch results.
+A submitted job is not proof that the app reached its UI.
+
 ## GT9916R under XNU
 
 Apply `patches/0005-gt9916r-xnu.patch` from this device package in the HakiOS checkout before
