@@ -22,6 +22,13 @@ Rebuild `userland/root.apfs` and pass it as `ramdisk=` to the patched `xnuloader
 `redwood` APFS volume for the two system services. A stale ramdisk must be rebuilt, not reused from
 a previous kernel-only test.
 
+## CPU allocation
+
+The loader derives `cpus=` from `XNU_CORES` unless the build supplies its own `XNU_EXTRA_ARGS`.
+For the loader-served UFS root, use `-DXNU_ROOT_UFS=1 -DXNU_CORES=6` with the watcher enabled.
+CPU 0 serves storage and CPU 5 runs the watcher. Check `hw.activecpu` after delayed CPU startup,
+not just the loader's list of cores.
+
 ## MT6363 power key
 
 For a fresh HakiOS `mtk` checkout at `a962798`, apply the key driver **before** generating the XNU tree.

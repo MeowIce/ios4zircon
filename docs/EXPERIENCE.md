@@ -824,6 +824,36 @@ completed when this section was written.
 - The stream also contained `mount /dev/ufs_xnusys: No such file or directory`. The later job
   records establish the launchd domains, not a successful read-only mount on this run.
 
+### 14.19 SpringBoard's LaunchServices wait and the one-CPU cap
+
+- The original hang watcher stops after two reports. A temporary `rc.jobs` used the existing
+  `psgrep -cpu` and `psgrep -stack` commands for SpringBoard and `lsd`. Four samples of SpringBoard's
+  main thread had the same 16,712 ms of CPU time. The 20H392 shared cache and its local symbols named
+  `CCSModuleRepository`'s filter for installed apps, `LSApplicationRecord`, `_LSContextInitCommon+0xd4`
+  and `__ulock_wait`. This was not a continuous wait in BackBoardServices. The samples do not identify
+  the lock holder's thread ID.
+- `lsd` was working. Its worker moved from `MILoadInfoPlist` through container operations to
+  `-[MILaunchServicesDatabaseGatherer performGatherWithError:]`, scanning frameworks. Its main thread
+  waited in `performJournalRecovery`. [OneiOS §11.1](https://github.com/akshaynexus/OneiOS/blob/main/docs/userland.md#111-launchservices-first-boot-seeding-on-a-slow-phone-xiaomi-mi-a3-2026-12-01)
+  also measured first registration. The CPU monitor warning is not a process exit: `task_policy.c`
+  clamps the requested limit and enables the monitor. The same `lsd` PID remained alive.
+- The loader offered cores `7 6 1 2 3 4` but sent `cpus=1`. XNU reported one processor. In a 90-second
+  sample `kernel_task` used 79.2% of one CPU, `lsd` 6.1%. Rebuilding with the old override reproduced
+  the original loader byte for byte. With `cpus=6` derived from `XNU_CORES` and the same XNUP payload,
+  XNU reported six processors; CPU 0 served UFS and CPU 5 ran the watcher. The existing single-thread
+  arithmetic test took 426 ms instead of 7,090 ms. This is not a measurement of lock-screen latency.
+- The six-core boot also sampled the early CoreServices wait, but later `lsd` reached
+  `runServerMainRunLoop`. SpringBoard PID 13 reached `UIApplicationMain` and the main dispatch queue,
+  then aborted with an uncaught `NSException` near `07:14:07`. A later crash is not proof of an
+  unresolved LaunchServices lock. The abort stack does not identify the original throw site.
+- The packed migration record names `20F66` rather than `20H392`. [Pixel 3 issue 2](https://github.com/erikkunz/pixel3-ios/issues/2)
+  reports that skipping first migration can prevent seeding; [ios-sweet](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md)
+  also checks host-specific preferences. Neither establishes that the version mismatch caused this
+  exception. No migration flags or data partitions were changed for the comparison.
+- On the six-core capture the first `init` mounted the System volume and switched root successfully.
+  The later `mount /dev/ufs_xnusys: No such file or directory` followed another `init` banner.
+  That line alone does not establish failure of the original mount.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

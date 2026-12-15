@@ -10,10 +10,14 @@ build() {
 	HAKIOS_ROOT="$HAKIOS_ROOT" bash "$HERE/build.sh" "$@"
 }
 
-if ! build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 >/dev/null 2>&1; then
-	echo 'UFS loader must build with core 7 and six XNU cores' >&2
-	exit 1
-fi
+# Check the argument embedded in the image, not just the device tree's compile-time limit.
+for count in 2 6; do
+	build -DXNU_ROOT_UFS=1 -DXNU_CORES="$count" -DXNU_WATCH_SECONDS=1800 >/dev/null
+	grep -aFq "root_apfs=ufs_xnusys cpus=$count buttons=3 " "$HERE/mtkloader.bin" || {
+		echo "UFS loader did not request $count XNU cores" >&2
+		exit 1
+	}
+done
 
 if build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DXNU_BOOT_CORE=0 >"$LOG" 2>&1; then
 	echo 'UFS loader accepted CPU 0 as its XNU boot core' >&2

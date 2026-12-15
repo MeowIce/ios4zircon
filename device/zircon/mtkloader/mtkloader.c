@@ -57,7 +57,7 @@
  * How many processors the device tree offers the kernel. It takes them from the head of
  * core_order below, so what is left of that list is nobody's but ours -- the watcher takes the
  * next one. Leaving all eight in the tree and trusting "cpus=N" to stop the kernel sooner is a
- * guess about its parsing; this is not. XNU_EXTRA_ARGS should carry the same number as "cpus=".
+ * guess about its parsing; this is not. The default boot arguments use the same count as the tree.
  *
  * A watcher on a core the kernel wants is worse than none: PSCI CPU_ON answers "already on", the
  * kernel counts a processor that never checks in, and every rendezvous between cores waits for
@@ -154,7 +154,9 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #define XNU_SERIAL          "HAKIOS0000000000"
 #endif
 #ifndef XNU_EXTRA_ARGS
-#define XNU_EXTRA_ARGS      "cpus=1 buttons=3"
+#define XNU_STRINGIFY_INNER(n) #n
+#define XNU_STRINGIFY(n) XNU_STRINGIFY_INNER(n)
+#define XNU_EXTRA_ARGS      "cpus=" XNU_STRINGIFY(XNU_CORES) " buttons=3"
 #endif
 /*
  * The root. On the MT6768 the system image stayed on the eMMC and the kernel read it as it needed it (emmc_root=1). This
