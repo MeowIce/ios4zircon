@@ -463,6 +463,13 @@ static int gdx_probe(void)
 		out("touch: invalid IC mailbox layout\n");
 		return 0;
 	}
+#if ZIRCON_TOUCH_CAPTURE
+	if (tp_le16(info + off + 48) != 8 || tp_le16(info + off + 50) != 8 ||
+	    gdx_touch_addr != 0x10308 || gdx_max_x != PANEL_W * 16 || gdx_max_y != PANEL_H * 16) {
+		out("touch: unsupported report layout\n");
+		return 0;
+	}
+#endif
 	int ok = gdx_config_cmd(cmd, 7) && gdx_config_data(buf, limit, id);
 	return gdx_config_cmd(cmd, 8) && ok;
 #else
@@ -549,7 +556,7 @@ static int fts_probe(void)
 	return 0;
 }
 
-#if TOUCH_PROBE
+#if TOUCH_PROBE || ZIRCON_TOUCH_CAPTURE
 /* ---- fingers, on the screen and in the log ---- */
 
 static const uint32_t tp_colour[GDX_MAX_TOUCH] = {
@@ -558,10 +565,21 @@ static const uint32_t tp_colour[GDX_MAX_TOUCH] = {
 };
 
 static struct {
-	uint32_t polls, reports, touches, bad, int_low, downs, lines;
+	uint32_t polls, reports, touches, bad, int_low, downs, moves, ups, lines;
 	uint32_t down, seen;                     /* bit per finger id */
 	uint32_t x[GDX_MAX_TOUCH], y[GDX_MAX_TOUCH];
 } tp;
+
+static void tp_event(uint32_t id, const char *phase, uint32_t x, uint32_t y)
+{
+	out("touch: finger ");
+	out_dec(id);
+	out(phase);
+	out_dec(x / 16);
+	out(",");
+	out_dec(y / 16);
+	out(" px\n");
+}
 
 static void tp_finger(uint32_t id, uint32_t x, uint32_t y)
 {
@@ -581,20 +599,10 @@ static void tp_finger(uint32_t id, uint32_t x, uint32_t y)
 	fb_rect(px > 6 ? px - 6 : 0, py > 6 ? py - 6 : 0, 13, 13, tp_colour[id]);
 	if (!(tp.down & (1u << id))) {
 		tp.downs++;
-		if (tp.lines < 60) {
-			tp.lines++;
-			out("touch: finger ");
-			out_dec(id);
-			out(" down at ");
-			out_dec(x);
-			out(", ");
-			out_dec(y);
-			out(" (pixel ");
-			out_dec(px);
-			out(", ");
-			out_dec(py);
-			out(")\n");
-		}
+		tp_event(id, " down ", x, y);
+	} else if (tp.x[id] / 16 != px || tp.y[id] / 16 != py) {
+		tp.moves++;
+		tp_event(id, " move ", x, y);
 	}
 	tp.down |= 1u << id;
 	tp.x[id] = x;
@@ -607,15 +615,9 @@ static void tp_lifted(void)
 	uint32_t up = tp.down & ~tp.seen;
 
 	for (uint32_t id = 0; id < GDX_MAX_TOUCH; id++) {
-		if ((up & (1u << id)) && tp.lines < 60) {
-			tp.lines++;
-			out("touch: finger ");
-			out_dec(id);
-			out(" up at ");
-			out_dec(tp.x[id]);
-			out(", ");
-			out_dec(tp.y[id]);
-			out("\n");
+		if (up & (1u << id)) {
+			tp.ups++;
+			tp_event(id, " up ", tp.x[id], tp.y[id]);
 		}
 	}
 	tp.down &= tp.seen;
@@ -679,6 +681,7 @@ static void gdx_poll(void)
 	tp_lifted();
 }
 
+#if TOUCH_PROBE
 static void fts_poll(void)
 {
 	static uint8_t r[FTS_REPORT_LEN];
@@ -728,6 +731,7 @@ static void fts_poll(void)
 	tp_lifted();
 }
 
+#endif
 /* ---- all of it ---- */
 
 static void tp_summary(uint32_t secs)
@@ -742,7 +746,11 @@ static void tp_summary(uint32_t secs)
 	out_dec(tp.touches);
 	out(" finger samples, ");
 	out_dec(tp.downs);
-	out(" touches, ");
+	out(" downs, ");
+	out_dec(tp.moves);
+	out(" moves, ");
+	out_dec(tp.ups);
+	out(" ups, ");
 	out_dec(tp.bad);
 	out(" bad, interrupt line low ");
 	out_dec(tp.int_low);
@@ -942,6 +950,45 @@ static void touch_probe(void)
 }
 #endif /* TOUCH_PROBE */
 
+
+
+#if ZIRCON_TOUCH_CAPTURE
+extern void usb_console_handoff(void);
+
+static void zircon_capture(void)
+{
+	usb_console_handoff();
+	fb_rect(0, 0, PANEL_W, PANEL_H, 0xff000000u);
+	fbc.x = fbc.y = fbc.top = 0;
+	fbc.fg = 0xff40ff40u;
+	fbc.scale = 3;
+	out("TOUCH TEST: tap, drag and lift for ");
+	out_dec(TOUCH_SECS);
+	out(" seconds\n");
+	fbc.scale = 1;
+	fbc.fg = 0xffffffffu;
+	uint64_t freq = dbg_freq(), start = dbg_ticks(), next = start;
+	uint32_t reported = 0;
+	while (dbg_ticks() - start < freq * TOUCH_SECS) {
+		usb_console_poll();
+		uint64_t now = dbg_ticks();
+		if (now < next) {
+			continue;
+		}
+		next = now + freq / 125;
+		if (!tp_get(TP_PIN_INT)) {
+			tp.int_low++;
+		}
+		gdx_poll();
+		if (now - start >= (reported + 5) * freq) {
+			reported += 5;
+			wr32(TOPRGU_RESTART, TOPRGU_RESTART_KEY);
+			tp_summary(reported);
+		}
+	}
+	tp_summary(TOUCH_SECS);
+}
+#endif
 #if ZIRCON_TOUCH_DIAG
 /* Inspect LK's handoff only. No pin writes, PMIC writes or touch controller commands. */
 static void zircon_touch_diag(void)
@@ -1013,7 +1060,14 @@ static void zircon_touch_diag(void)
 	dbg_delay_ms(30);
 	tp_set(TP_PIN_RESET, 1);
 	dbg_delay_ms(100);
-	out(gdx_probe() ? "touch: Goodix read complete\n" : "touch: Goodix read failed\n");
+	if (gdx_probe()) {
+		out("touch: Goodix read complete\n");
+#if ZIRCON_TOUCH_CAPTURE
+		zircon_capture();
+#endif
+	} else {
+		out("touch: Goodix read failed\n");
+	}
 restore:
 	tp_set(TP_PIN_RESET, 0);
 	for (unsigned i = 2; i < 6; i++) {

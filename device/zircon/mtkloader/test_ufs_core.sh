@@ -25,6 +25,13 @@ if grep -aFq 'touch: VIBR enable=1 selector=4 verified' "$HERE/mtkloader.bin"; t
 fi
 build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=2 >/dev/null
 grep -aFq 'touch: active config panel' "$HERE/mtkloader.bin"
+if build -DZIRCON_TOUCH_DIAG=1 -DZIRCON_TOUCH_CAPTURE=1 >"$LOG" 2>&1; then
+	echo 'read-only mode accepted touch capture' >&2
+	exit 1
+fi
+grep -q 'requires the powered diagnostic' "$LOG"
+build -DXNU_ROOT_UFS=1 -DXNU_CORES=6 -DXNU_WATCH_SECONDS=1800 -DZIRCON_TOUCH_DIAG=2 -DZIRCON_TOUCH_CAPTURE=1 >/dev/null
+grep -aFq 'TOUCH TEST:' "$HERE/mtkloader.bin"
 # Check the argument embedded in the image, not just the device tree's compile-time limit.
 for count in 2 6; do
 	build -DXNU_ROOT_UFS=1 -DXNU_CORES="$count" -DXNU_WATCH_SECONDS=1800 >/dev/null

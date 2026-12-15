@@ -114,7 +114,10 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #error "Duchamp touch drive modes are unsafe on Zircon; use ZIRCON_TOUCH_DIAG=1"
 #endif
 #ifndef ZIRCON_TOUCH_DIAG
-#define ZIRCON_TOUCH_DIAG   0
+#define ZIRCON_TOUCH_DIAG 0
+#endif
+#if ZIRCON_TOUCH_CAPTURE && ZIRCON_TOUCH_DIAG != 2
+#error "Zircon touch capture requires the powered diagnostic"
 #endif
 /* 1: read what of the GPU (Mali-G615, GPUEB, rails) is powered, writing nothing (mtkgpu.h); 2: also ask the GPUEB to
  * power it on and off; 3: and, while on, load the CSF firmware (payload entry "gpufw") and boot its MCU. Then Android. */
