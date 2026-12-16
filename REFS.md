@@ -32,6 +32,10 @@ Every port, driver and record this project starts from. Commits verified with `g
 | [open-mapple/mapple_loader](https://github.com/open-mapple/mapple_loader) | `main` | `c716e66bb5f742caed897a6b8751cd95e1b1fb00` | mtkloader dual-boot, bring-up probes (MIT) |
 | [open-mapple/manifest](https://github.com/open-mapple/manifest) | `main` | `52602bca8c75bb569e113e365240a60fa6f589e2` | tree layout for the Mapple build |
 | [open-mapple/xnu_kernel_mediatek_common](https://github.com/open-mapple/xnu_kernel_mediatek_common) | `main` | `9b1d659fda5e5e723fc5f6e8f79e0d9b43161a2c` | MTK common kernel (APSL/MIT) |
+| [Ken-u/Mali](https://github.com/Ken-u/Mali) | `main` | `7167b67ccb20d6c8a29260c0bb1ee30d487617f5` | Mali-G610 CSF, MMU and Panthor-style IOKit interface on RK3588; board power sequence does not transfer (BSD-2-Clause-Patent) |
+| [Ken-u/MaliMetal](https://github.com/Ken-u/MaliMetal) | `main` | `ed4d549635fe993e3a24c85a63727399521c3ef6` | G610 Metal-to-PanVK reference, not a direct Metal backend; see per-component licenses |
+| [lizi600jin/hakios-xaga](https://github.com/lizi600jin/hakios-xaga) | `main` | `1df2b81b54458ecc7c2209aebec9f4d44ed6508d` | MT6895 G610 MC6 bring-up and Panthor interface; board power, firmware and IPC are not Zircon's (MIT/APSL and retained third-party terms) |
+| [steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan) | MaliMetal pin | `720ef1ce9ae2a2068999a8675717418b9416283e` | Vulkan fallback only (GPL-2.0-or-later or LGPL-3.0-or-later) |
 
 ## Debug and tooling (reference only; machine-specific patches)
 

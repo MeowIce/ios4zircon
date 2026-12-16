@@ -1,0 +1,1289 @@
+--- /dev/null
++++ b/userland/src/panthor_probe.c
+@@ -0,0 +1,379 @@
++#include <IOKit/IOKitLib.h>
++#include <errno.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <stdint.h>
++#include <string.h>
++
++/* The isolation ABI uses fixed-size messages; no user pointers cross IOKit. */
++static int check_isolation(void)
++{
++	io_service_t service = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodPanthor"));
++	io_connect_t clients[2] = {0};
++	uint64_t buffers[2], fences[2];
++	const uint64_t va = 0x1001ff000ULL;
++	const uint32_t words[2] = {0xa1234567, 0xb7654321};
++	int result = 1;
++	unsigned step = 0;
++	if (!service)
++		return 1;
++	for (unsigned i = 0; i < 2; ++i) {
++		if (IOServiceOpen(service, mach_task_self(), 0, &clients[i]) != KERN_SUCCESS)
++			goto out;
++		size_t size = sizeof(buffers[i]);
++		step = 3;
++		if (IOConnectCallStructMethod(clients[i], 3, NULL, 0, &buffers[i], &size) != KERN_SUCCESS ||
++		    size != sizeof(buffers[i]) || !buffers[i])
++			goto out;
++	}
++	for (unsigned i = 0; i < 2; ++i) {
++		uint64_t binding[2] = {buffers[i ^ 1], va};
++		size_t size = 0;
++		step = 4;
++		if (IOConnectCallStructMethod(clients[i], 4, binding, sizeof(binding), NULL, &size) != kIOReturnNotPermitted)
++			goto out;
++		binding[0] = buffers[i];
++		if (IOConnectCallStructMethod(clients[i], 4, binding, sizeof(binding), NULL, &size) != KERN_SUCCESS)
++			goto out;
++		uint64_t submit[2] = {va, words[i]};
++		size = sizeof(fences[i]);
++		step = 5;
++		if (IOConnectCallStructMethod(clients[i], 5, submit, sizeof(submit), &fences[i], &size) != KERN_SUCCESS ||
++		    size != sizeof(fences[i]) || !fences[i])
++			goto out;
++	}
++	for (unsigned i = 0; i < 2; ++i) {
++		uint64_t wait[2] = {fences[i], 1000};
++		uint32_t readback;
++		size_t size = sizeof(readback);
++		step = 6;
++		wait[0] = fences[i ^ 1];
++		if (IOConnectCallStructMethod(clients[i], 6, wait, sizeof(wait), &readback, &size) != kIOReturnNotFound)
++			goto out;
++		wait[0] = fences[i];
++		size = sizeof(readback);
++		if (IOConnectCallStructMethod(clients[i], 6, wait, sizeof(wait), &readback, &size) != KERN_SUCCESS ||
++		    size != sizeof(readback) || readback != words[i])
++			goto out;
++	}
++	uint64_t extra[2] = {0, va - 4096};
++	size_t extra_size = sizeof(extra[0]);
++	step = 3;
++	if (IOConnectCallStructMethod(clients[0], 3, NULL, 0, extra, &extra_size) != KERN_SUCCESS ||
++	    extra_size != sizeof(extra[0]) || !extra[0] || extra[0] == buffers[0])
++		goto out;
++	step = 4;
++	extra_size = 0;
++	if (IOConnectCallStructMethod(clients[0], 4, extra, sizeof(extra), NULL, &extra_size) != kIOReturnNoSpace)
++		goto out;
++	extra[1] = va - 0x10000;
++	extra_size = 0;
++	if (IOConnectCallStructMethod(clients[0], 4, extra, sizeof(extra), NULL, &extra_size) != KERN_SUCCESS)
++		goto out;
++	uint64_t point = 0;
++	size_t point_size = sizeof(point);
++	step = 9;
++	if (IOConnectCallStructMethod(clients[0], 9, NULL, 0, &point, &point_size) != KERN_SUCCESS ||
++	    point_size != sizeof(point) || point != 2)
++		goto out;
++	point_size = sizeof(point);
++	if (IOConnectCallStructMethod(clients[1], 9, NULL, 0, &point, &point_size) != KERN_SUCCESS ||
++	    point_size != sizeof(point) || point != 1)
++		goto out;
++	uint64_t unbind[2] = {buffers[0], 0};
++	size_t bind_size = 0;
++	step = 4;
++	if (IOConnectCallStructMethod(clients[0], 4, unbind, sizeof(unbind), NULL, &bind_size) != KERN_SUCCESS)
++		goto out;
++	uint64_t rejected_submit[2] = {va, words[0]};
++	uint64_t rejected_fence = 0;
++	size_t rejected_size = sizeof(rejected_fence);
++	step = 5;
++	if (IOConnectCallStructMethod(clients[0], 5, rejected_submit, sizeof(rejected_submit), &rejected_fence, &rejected_size) != kIOReturnBadArgument)
++		goto out;
++	uint64_t rebind[2] = {buffers[0], va - 4096};
++	bind_size = 0;
++	step = 4;
++	if (IOConnectCallStructMethod(clients[0], 4, rebind, sizeof(rebind), NULL, &bind_size) != KERN_SUCCESS)
++		goto out;
++	step = 9;
++	point_size = sizeof(point);
++	if (IOConnectCallStructMethod(clients[0], 9, NULL, 0, &point, &point_size) != KERN_SUCCESS ||
++	    point_size != sizeof(point) || point != 4)
++		goto out;
++	uint64_t submit_again[2] = {rebind[1], words[0] ^ UINT32_MAX};
++	uint64_t wait_again[2] = {0, 1000};
++	size_t size = sizeof(wait_again[0]);
++	step = 5;
++	if (IOConnectCallStructMethod(clients[0], 5, submit_again, sizeof(submit_again), &wait_again[0], &size) != KERN_SUCCESS ||
++	    size != sizeof(wait_again[0]) || !wait_again[0] || wait_again[0] == fences[0])
++		goto out;
++	uint32_t readback;
++	size = sizeof(readback);
++	step = 6;
++	uint64_t stale[2] = {fences[0], 1000};
++	if (IOConnectCallStructMethod(clients[0], 6, stale, sizeof(stale), &readback, &size) != kIOReturnNotFound)
++		goto out;
++	size = sizeof(readback);
++	if (IOConnectCallStructMethod(clients[0], 6, wait_again, sizeof(wait_again), &readback, &size) != KERN_SUCCESS ||
++	    size != sizeof(readback) || readback != submit_again[1])
++		goto out;
++	for (unsigned i = 0; i < 64; ++i) {
++		submit_again[1] = i;
++		size = sizeof(wait_again[0]);
++		step = 5;
++		if (IOConnectCallStructMethod(clients[0], 5, submit_again, sizeof(submit_again), &wait_again[0], &size) != KERN_SUCCESS ||
++		    size != sizeof(wait_again[0]))
++			goto out;
++		size = sizeof(readback);
++		step = 6;
++		if (IOConnectCallStructMethod(clients[0], 6, wait_again, sizeof(wait_again), &readback, &size) != KERN_SUCCESS ||
++		    size != sizeof(readback) || readback != i)
++			goto out;
++	}
++	submit_again[0] = extra[1];
++	submit_again[1] = 0xc1234567;
++	size = sizeof(wait_again[0]);
++	step = 5;
++	if (IOConnectCallStructMethod(clients[0], 5, submit_again, sizeof(submit_again), &wait_again[0], &size) != KERN_SUCCESS ||
++	    size != sizeof(wait_again[0]))
++		goto out;
++	size = sizeof(readback);
++	step = 6;
++	if (IOConnectCallStructMethod(clients[0], 6, wait_again, sizeof(wait_again), &readback, &size) != KERN_SUCCESS ||
++	    size != sizeof(readback) || readback != submit_again[1])
++		goto out;
++	mach_vm_address_t cpu = 0;
++	mach_vm_size_t bytes = 0;
++	step = 10;
++	if (IOConnectMapMemory64(clients[1], (uint32_t)extra[0], mach_task_self(), &cpu, &bytes, kIOMapAnywhere) == KERN_SUCCESS) {
++		IOConnectUnmapMemory64(clients[1], (uint32_t)extra[0], mach_task_self(), cpu);
++		goto out;
++	}
++	cpu = bytes = 0;
++	if (IOConnectMapMemory64(clients[0], (uint32_t)extra[0], mach_task_self(), &cpu, &bytes, kIOMapAnywhere) != KERN_SUCCESS)
++		goto out;
++	int matched = bytes == (mach_vm_size_t)getpagesize() && *(volatile uint32_t *)(uintptr_t)cpu == submit_again[1];
++	if (IOConnectUnmapMemory64(clients[0], (uint32_t)extra[0], mach_task_self(), cpu) != KERN_SUCCESS || !matched)
++		goto out;
++	puts("panthor_probe: CPU mapping matched GPU store; foreign mapping rejected");
++	printf("panthor_probe: per-client bind completion points matched; rebound point %llu\n", (unsigned long long)point);
++	puts("panthor_probe: simultaneous bindings survived sibling unbind and rebind");
++	puts("panthor_probe: 64 consecutive GPU retirements passed");
++	puts("panthor_probe: two-client isolation and fence readback passed");
++	printf("panthor_probe: rebound GPU VA %#llx to %#llx\n", (unsigned long long)va, (unsigned long long)rebind[1]);
++	// Close with both buffers bound. The other client still holds the second slot.
++	step = 3;
++	if (IOServiceClose(clients[0]) != KERN_SUCCESS)
++		goto out;
++	clients[0] = 0;
++	if (IOServiceOpen(service, mach_task_self(), 0, &clients[0]) != KERN_SUCCESS)
++		goto out;
++	uint64_t replacement[2] = {0, rebind[1]};
++	size = sizeof(replacement[0]);
++	if (IOConnectCallStructMethod(clients[0], 3, NULL, 0, replacement, &size) != KERN_SUCCESS ||
++	    size != sizeof(replacement[0]) || !replacement[0] || replacement[0] == buffers[0])
++		goto out;
++	step = 4;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 4, rebind, sizeof(rebind), NULL, &size) != kIOReturnNotPermitted)
++		goto out;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 4, replacement, sizeof(replacement), NULL, &size) != KERN_SUCCESS)
++		goto out;
++	submit_again[0] = replacement[1];
++	submit_again[1] = 0xd1234567;
++	step = 5;
++	size = sizeof(wait_again[0]);
++	if (IOConnectCallStructMethod(clients[0], 5, submit_again, sizeof(submit_again), &wait_again[0], &size) != KERN_SUCCESS ||
++	    size != sizeof(wait_again[0]))
++		goto out;
++	step = 6;
++	size = sizeof(readback);
++	if (IOConnectCallStructMethod(clients[0], 6, wait_again, sizeof(wait_again), &readback, &size) != KERN_SUCCESS ||
++	    size != sizeof(readback) || readback != submit_again[1])
++		goto out;
++	replacement[1] = 0;
++	step = 10;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 10, replacement, sizeof(replacement), NULL, &size) != kIOReturnBusy)
++		goto out;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 4, replacement, sizeof(replacement), NULL, &size) != KERN_SUCCESS)
++		goto out;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 10, replacement, sizeof(replacement), NULL, &size) != KERN_SUCCESS)
++		goto out;
++	size = 0;
++	if (IOConnectCallStructMethod(clients[0], 10, replacement, sizeof(replacement), NULL, &size) != kIOReturnNotFound)
++		goto out;
++	// Mesa's CSF queue is 64 KiB and its default tiler chunk is 2 MiB.
++	const uint64_t sizes[] = {65536, 2097152};
++	for (unsigned i = 0; i < 2; ++i) {
++		uint64_t alloc[2] = {sizes[i], 1};
++		uint64_t range[2] = {0, 0x7fffffdff000ULL};
++		step = 12;
++		size = sizeof(range[0]);
++		if (IOConnectCallStructMethod(clients[0], 12, alloc, sizeof(alloc), range, &size) != KERN_SUCCESS ||
++		    size != sizeof(range[0]) || !range[0])
++			goto out;
++		cpu = bytes = 0;
++		if (IOConnectMapMemory64(clients[0], (uint32_t)range[0], mach_task_self(), &cpu, &bytes, kIOMapAnywhere) == KERN_SUCCESS) {
++			IOConnectUnmapMemory64(clients[0], (uint32_t)range[0], mach_task_self(), cpu);
++			goto out;
++		}
++		step = 4;
++		size = 0;
++		if (IOConnectCallStructMethod(clients[0], 4, range, sizeof(range), NULL, &size) != KERN_SUCCESS)
++			goto out;
++		range[1] = 0;
++		size = 0;
++		if (IOConnectCallStructMethod(clients[0], 4, range, sizeof(range), NULL, &size) != KERN_SUCCESS)
++			goto out;
++		step = 10;
++		size = 0;
++		if (IOConnectCallStructMethod(clients[0], 10, range, sizeof(range), NULL, &size) != KERN_SUCCESS)
++			goto out;
++	}
++	puts("panthor_probe: 64 KiB and 2 MiB GPU-only bind, CPU denial and release passed");
++	puts("panthor_probe: bound close rejected, unbound close passed, stale close rejected");
++	puts("panthor_probe: close with live bindings, stale handle rejection and slot reuse passed");
++	result = 0;
++out:
++	for (unsigned i = 0; i < 2; ++i)
++		if (clients[i])
++			IOServiceClose(clients[i]);
++	IOObjectRelease(service);
++	if (result)
++		fprintf(stderr, "panthor_probe: two-client isolation failed at selector %u\n", step);
++	return result;
++}
++
++int main(void)
++{
++    io_service_t service = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodPanthor"));
++    if (!service) {
++        fputs("panthor_probe: RedwoodPanthor unavailable\n", stderr);
++        return 1;
++    }
++    io_connect_t connection;
++    kern_return_t status = IOServiceOpen(service, mach_task_self(), 0, &connection);
++    IOObjectRelease(service);
++    if (status != KERN_SUCCESS) {
++        fprintf(stderr, "panthor_probe: open failed: %#x\n", (unsigned)status);
++        return 1;
++    }
++    uint32_t caps[6];
++    size_t size = sizeof(caps) - sizeof(caps[0]);
++    status = IOConnectCallStructMethod(connection, 0, NULL, 0, caps, &size);
++    if (status != kIOReturnBadArgument) {
++        fprintf(stderr, "panthor_probe: short query was not rejected: %#x\n", (unsigned)status);
++        IOServiceClose(connection);
++        return 1;
++    }
++    size = sizeof(caps);
++    status = IOConnectCallStructMethod(connection, 0, NULL, 0, caps, &size);
++    if (status != KERN_SUCCESS || size != sizeof(caps) || caps[0] != 0xa8670004 ||
++        caps[1] != 0xff || caps[2] != 8 || caps[3] != 8 || caps[4] != 96 || caps[5] != 8) {
++        fprintf(stderr, "panthor_probe: capability query mismatch: %#x (%zu bytes)\n", (unsigned)status, size);
++        IOServiceClose(connection);
++        return 1;
++    }
++    uint32_t gpu[26];
++    size = sizeof(gpu);
++    status = IOConnectCallStructMethod(connection, 7, NULL, 0, gpu, &size);
++    if (status != KERN_SUCCESS || size != sizeof(gpu) || gpu[0] != caps[0] ||
++        gpu[16] != caps[1] || gpu[17] || gpu[25] ||
++        __builtin_popcount(gpu[18]) + __builtin_popcount(gpu[19]) != 4) {
++        fprintf(stderr, "panthor_probe: Mesa GPU query mismatch: %#x (%zu bytes)\n", (unsigned)status, size);
++        IOServiceClose(connection);
++        return 1;
++    }
++    puts("panthor_probe: Mesa GPU capability layout matched");
++    uint32_t csif[6];
++    size = sizeof(csif);
++    status = IOConnectCallStructMethod(connection, 8, NULL, 0, csif, &size);
++    if (status != KERN_SUCCESS || size != sizeof(csif) ||
++        memcmp(csif, caps + 2, 4 * sizeof(uint32_t)) || csif[4] != 4 || csif[5]) {
++        fprintf(stderr, "panthor_probe: Mesa CSIF query mismatch: %#x (%zu bytes)\n", (unsigned)status, size);
++        IOServiceClose(connection);
++        return 1;
++    }
++    puts("panthor_probe: Mesa CSIF capability layout matched");
++    uint32_t flush;
++    size = sizeof(flush);
++    status = IOConnectCallStructMethod(connection, 1, NULL, 0, &flush, &size);
++    if (status != KERN_SUCCESS || size != sizeof(flush)) {
++        fprintf(stderr, "panthor_probe: flush query failed: %#x\n", (unsigned)status);
++        IOServiceClose(connection);
++        return 1;
++    }
++    printf("panthor_probe: capabilities matched; flush ID %#x\n", flush);
++	mach_vm_address_t address = 0;
++	mach_vm_size_t length = 0;
++	status = IOConnectMapMemory64(connection, 0, mach_task_self(), &address, &length, kIOMapAnywhere);
++	if (status != KERN_SUCCESS || length != (mach_vm_size_t)getpagesize()) {
++		fprintf(stderr, "panthor_probe: flush mapping failed: %#x\n", (unsigned)status);
++		IOServiceClose(connection);
++		return 1;
++	}
++	uint32_t mapped = *(volatile const uint32_t *)(uintptr_t)address;
++	int protect = mprotect((void *)(uintptr_t)address, length, PROT_READ | PROT_WRITE) == 0 ? 0 : errno;
++	kern_return_t unmap = IOConnectUnmapMemory64(connection, 0, mach_task_self(), address);
++	if (mapped != flush || protect != EACCES || unmap != KERN_SUCCESS) {
++		fprintf(stderr, "panthor_probe: flush check failed: mapped %#x, query %#x, protect errno %d, unmap %#x\n",
++		    mapped, flush, protect, (unsigned)unmap);
++		IOServiceClose(connection);
++		return 1;
++	}
++	puts("panthor_probe: flush mapping matched; write upgrade rejected");
++	/* AS1 smoke workspace: r2:r3 point at the isolated readback page. */
++	for (uint32_t pass = 0; pass < 2; ++pass) {
++		uint32_t a = 0x12345678u + pass, b = ~a;
++		uint64_t stream[] = {
++			0x0102000005003000ULL,
++			0x0200000000000000ULL | a,
++			0x0201000000000000ULL | b,
++			0x1500020000030000ULL,
++			0x0300000000ff0000ULL,
++		};
++		uint32_t result[2];
++		if (pass == 0) {
++			uint64_t target = stream[0];
++			stream[0] -= 0x2000; /* The firmware queue-input page is not client-owned. */
++			size = sizeof(result);
++			status = IOConnectCallStructMethod(connection, 2, stream, sizeof(stream), result, &size);
++			stream[0] = target;
++			if (status != kIOReturnBadArgument) {
++				fprintf(stderr, "panthor_probe: foreign address not rejected: %#x\n", (unsigned)status);
++				IOServiceClose(connection);
++				return 1;
++			}
++			puts("panthor_probe: foreign GPU address rejected");
++		}
++		size = sizeof(result);
++		status = IOConnectCallStructMethod(connection, 2, stream, sizeof(stream) - 1,
++		    result, &size);
++		if (status != kIOReturnBadArgument) {
++			fprintf(stderr, "panthor_probe: malformed stream not rejected: %#x\n", (unsigned)status);
++			IOServiceClose(connection);
++			return 1;
++		}
++		size = sizeof(result);
++		status = IOConnectCallStructMethod(connection, 2, stream, sizeof(stream), result, &size);
++		if (status != KERN_SUCCESS || size != sizeof(result) || result[0] != a || result[1] != b) {
++			fprintf(stderr, "panthor_probe: caller stream %u failed: %#x\n", pass, (unsigned)status);
++			IOServiceClose(connection);
++			return 1;
++		}
++		printf("panthor_probe: caller stream %u readback %#x %#x\n", pass, result[0], result[1]);
++	}
++    status = IOServiceClose(connection);
++    if (status != KERN_SUCCESS) {
++        fprintf(stderr, "panthor_probe: close failed: %#x\n", (unsigned)status);
++        return 1;
++    }
++	puts("panthor_probe: service open and close passed");
++	return check_isolation();
++}
+diff --git a/tools/mesa/air/air_metal.c b/tools/mesa/air/air_metal.c
+index 63ca96c..5fb253e 100644
+--- a/tools/mesa/air/air_metal.c
++++ b/tools/mesa/air/air_metal.c
+@@ -519,7 +519,18 @@ rwa_device_open(char *why, size_t why_size)
+     * is the Adreno's, and if there is none, saying so is more use than quietly
+     * computing the answer on the processor at a thousandth of the speed.
+     */
++   bool require_panthor = debug_get_bool_option("RWA_REQUIRE_PANTHOR", false);
++#if !defined(GALLIUM_PANFROST) || defined(GALLIUM_FREEDRENO)
++   if (require_panthor) {
++      say(why, why_size, "Panthor required but this build has no Panthor path");
++      goto fail;
++   }
++#endif
+    bool software = debug_get_bool_option("RWA_SOFTWARE", false);
++   if (require_panthor && software) {
++      say(why, why_size, "Panthor required; refusing software");
++      goto fail;
++   }
+    device->software = software;
+ 
+ #ifdef GALLIUM_FREEDRENO
+@@ -575,7 +586,11 @@ rwa_device_open(char *why, size_t why_size)
+     * reason freedreno's is above.
+     */
+    if (!software) {
+-      int fd = drmOpenWithType("panfrost", NULL, DRM_NODE_RENDER);
++      int fd = drmOpenWithType(require_panthor ? "panthor" : "panfrost", NULL, DRM_NODE_RENDER);
++      if (require_panthor && fd < 0) {
++         say(why, why_size, "Panthor required; RedwoodPanthor did not open");
++         goto fail;
++      }
+       if (fd < 0) {
+          say(why, why_size, "there is no GPU here: no panfrost device to open, which is "
+                             "what a kernel booted without mali=1 looks like");
+@@ -610,6 +625,10 @@ rwa_device_open(char *why, size_t why_size)
+    }
+ #endif
+ 
++   if (require_panthor && !device->screen) {
++      say(why, why_size, "Panthor required; no hardware screen");
++      goto fail;
++   }
+    if (!device->screen)
+       device->screen = sw_screen_create(null_sw_create());
+    if (!device->screen) {
+@@ -632,6 +651,9 @@ rwa_device_open(char *why, size_t why_size)
+     * across a dispatch (rwa_buffer_map) is a direct mapping of the kernel's buffer only
+     * while that is true.
+     */
++   if (require_panthor)
++      fprintf(stderr, "RedwoodMetal: Panthor screen %s via RedwoodPanthor\n",
++              device->screen->get_name(device->screen));
+    device->pipe = device->screen->context_create(device->screen, NULL, 0);
+    if (!device->pipe) {
+       say(why, why_size, "%s gave no context, so nothing can be dispatched on it",
+diff --git a/tools/mesa/air/air_run.c b/tools/mesa/air/air_run.c
+index 6c6b503..99856e7 100644
+--- a/tools/mesa/air/air_run.c
++++ b/tools/mesa/air/air_run.c
+@@ -1355,6 +1355,7 @@ main(int argc, char **argv)
+     * creation, so it has to be set before the screen is made.
+     */
+    bool want_disasm = false;
++   bool require_gpu = false;
+    /* --library runs an air.visible library function through the generated
+     * wrapper (nir_air.h): there is nothing to dispatch otherwise, so these 135
+     * modules were never run at all.
+@@ -1374,6 +1375,10 @@ main(int argc, char **argv)
+          setenv("IR3_SHADER_DEBUG", "disasm", 1);
+          argv++;
+          argc--;
++      } else if (!strcmp(argv[1], "--require-gpu")) {
++         require_gpu = true;
++         argv++;
++         argc--;
+       } else if (!strcmp(argv[1], "--zero")) {
+          zero_fill = true;
+          argv++;
+@@ -1505,7 +1510,9 @@ main(int argc, char **argv)
+     * service behind the "panfrost" device of tools/mesa/redwood-drm.
+     */
+    if (!screen && !debug_get_bool_option("AIR_RUN_SOFTWARE", false)) {
+-      int fd = drmOpenWithType("panfrost", NULL, DRM_NODE_RENDER);
++      int fd = drmOpenWithType(require_gpu ? "panthor" : "panfrost", NULL, DRM_NODE_RENDER);
++      if (require_gpu)
++         fprintf(stderr, "air_run: RedwoodPanthor open fd=%d\n", fd);
+       if (fd >= 0) {
+          static const driOptionDescription panfrost_options[] = {
+ #include "panfrost/driinfo_panfrost.h"
+@@ -1520,12 +1527,16 @@ main(int argc, char **argv)
+ 
+          screen = panfrost_drm_screen_create(fd, &config);
+          if (screen)
+-            how = "the Mali, through the kernel's RedwoodMali service";
++            how = require_gpu ? "Panthor via RedwoodPanthor" : "the Mali, through the kernel's RedwoodMali service";
+          else
+             fprintf(stderr, "air_run: the panfrost device opened but gave no screen\n");
+       }
+    }
+ #endif
++   if (!screen && require_gpu) {
++      fprintf(stderr, "air_run: hardware Gallium screen required; refusing software fallback\n");
++      return 1;
++   }
+    if (!screen)
+       screen = sw_screen_create(null_sw_create());
+    if (!screen) {
+@@ -1752,6 +1763,10 @@ main(int argc, char **argv)
+    finalize_for_gallium(fs, screen);
+ 
+    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
++   if (!pipe) {
++      fprintf(stderr, "air_run: no draw context on %s (%s)\n", screen->get_name(screen), how);
++      return 1;
++   }
+ 
+    /* One target per render target the shader writes: a shader whose outputs
+     * outnumber the framebuffer's attachments draws nothing at all, which
+diff --git a/tools/mesa/redwood-drm/redwood_drm.c b/tools/mesa/redwood-drm/redwood_drm.c
+index 4c75fb0..4ed9623 100644
+--- a/tools/mesa/redwood-drm/redwood_drm.c
++++ b/tools/mesa/redwood-drm/redwood_drm.c
+@@ -20,7 +20,9 @@
+ 
+ #include <IOKit/IOKitLib.h>
+ 
++#include <sys/mman.h>
+ #include "xf86drm.h"
++#include "drm-uapi/panthor_drm.h"
+ 
+ #define REDWOOD_GPU_SERVICE     "RedwoodGPU"
+ #define REDWOOD_MALI_SERVICE    "RedwoodMali"   /* the Infinix's Mali, for panfrost (iokit/Kernel/RedwoodMali.cpp) */
+@@ -29,6 +31,19 @@
+ 
+ static io_connect_t connection;
+ static int connection_fd = -1;
++static bool panthor;
++static uint32_t vm_id, next_vm;
++static uint64_t vm_limit;
++/* One queue per VM during bring-up. Firmware scheduling starts on submission. */
++static struct {
++	uint32_t handle;
++	uint64_t ring;
++	struct drm_panthor_group_create config;
++	struct drm_panthor_queue_create queue;
++} group;
++static uint32_t next_group;
++static struct { uint32_t handle; uint64_t va, size; } bos[64];
++static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
+ static int mali;                                /* the GPU is a Mali, and its driver panfrost */
+ static uint32_t next_syncobj = 1;
+ 
+@@ -40,6 +55,13 @@ static uint32_t next_syncobj = 1;
+  */
+ #define REDWOOD_WAIT            0x7d
+ #define FENCES                  1024
++static struct timeline { uint32_t id; uint64_t point; bool signaled; } timelines[FENCES];
++
++static struct timeline *timeline_for(uint32_t id)
++{
++	struct timeline *t = &timelines[id % FENCES];
++	return id && t->id == id ? t : NULL;
++}
+ static uint64_t syncobj_seq[FENCES];            /* by handle % FENCES */
+ static uint64_t syncfile_seq[FENCES];           /* by descriptor % FENCES */
+ static uint64_t last_seq;                       /* the last job submitted */
+@@ -56,14 +78,20 @@ drmOpenWithType(const char *name, const char *busid, int type)
+ 
+ 	(void)busid;
+ 	(void)type;
+-	if (strcmp(name, "msm") != 0 && strcmp(name, "panfrost") != 0) {
++	const bool csf = strcmp(name, "panthor") == 0;
++	if (!csf && strcmp(name, "msm") != 0 && strcmp(name, "panfrost") != 0) {
+ 		return -1;
+ 	}
+ 	if (connection_fd >= 0) {
++		if (csf != panthor || mali != (strcmp(name, "panfrost") == 0)) {
++			errno = ENODEV;
++			return -1;
++		}
+ 		return dup(connection_fd);
+ 	}
+ 	mali = strcmp(name, "panfrost") == 0;
+-	service = IOServiceGetMatchingService(0, IOServiceMatching(mali ? REDWOOD_MALI_SERVICE : REDWOOD_GPU_SERVICE));
++	service = IOServiceGetMatchingService(0, IOServiceMatching(csf ? "RedwoodPanthor" :
++	    mali ? REDWOOD_MALI_SERVICE : REDWOOD_GPU_SERVICE));
+ 	if (service == 0) {
+ 		return -1;
+ 	}
+@@ -73,6 +101,11 @@ drmOpenWithType(const char *name, const char *busid, int type)
+ 	}
+ 	IOObjectRelease(service);
+ 	connection_fd = open("/dev/null", O_RDWR);
++	if (connection_fd < 0) {
++		IOServiceClose(connection);
++		return -1;
++	}
++	panthor = csf;
+ 	return dup(connection_fd);
+ }
+ 
+@@ -383,11 +416,326 @@ parked_put(uint32_t handle)
+ 	return kept;
+ }
+ 
++/* Mesa reserves the upper VA range for kernel objects. One initial heap per
++ * bring-up VM; chunk link encoding follows Linux panthor_heap.c (reference). */
++static struct {
++	uint32_t id, count;
++	uint64_t handles[9]; /* context plus up to eight chunks */
++} tiler;
++static uint32_t next_heap;
++
++static int
++tiler_release(void)
++{
++	while (tiler.count) {
++		uint64_t args[2] = {tiler.handles[tiler.count - 1], 0};
++		size_t size = 0;
++		if (IOConnectCallStructMethod(connection, 4, args, sizeof(args), NULL, &size) != KERN_SUCCESS ||
++		    IOConnectCallStructMethod(connection, 10, args, sizeof(args), NULL, &size) != KERN_SUCCESS)
++			return EIO;
++		--tiler.count;
++	}
++	tiler.id = 0;
++	return 0;
++}
++
++static int
++tiler_create(struct drm_panthor_tiler_heap_create *h)
++{
++	uint64_t page = getpagesize(), chunk = h->chunk_size;
++	if (tiler.count) return EBUSY;
++	if (!vm_id || h->vm_id != vm_id || !h->target_in_flight || !h->initial_chunk_count ||
++	    h->initial_chunk_count > h->max_chunks || h->initial_chunk_count > 8 ||
++	    chunk < 128 * 1024 || chunk > 8 * 1024 * 1024 || chunk % page || vm_limit % page ||
++	    vm_limit > (1ULL << 48) - page - chunk * h->initial_chunk_count) return EINVAL;
++	if (next_heap == UINT32_MAX) return ENOSPC;
++	uint64_t prev = 0;
++	for (unsigned i = 0; i <= h->initial_chunk_count; ++i) {
++		uint64_t va = i ? vm_limit + page + (i - 1) * chunk : vm_limit;
++		uint64_t alloc[2] = {i ? chunk : page, 0}, args[2] = {0, va};
++		size_t size = sizeof(args[0]);
++		if (IOConnectCallStructMethod(connection, 12, alloc, sizeof(alloc), args, &size) != KERN_SUCCESS)
++			goto fail;
++		size = 0;
++		if (IOConnectCallStructMethod(connection, 4, args, sizeof(args), NULL, &size) != KERN_SUCCESS) {
++			args[1] = 0;
++			IOConnectCallStructMethod(connection, 10, args, sizeof(args), NULL, &size);
++			goto fail;
++		}
++		tiler.handles[tiler.count++] = args[0];
++		if (prev) {
++			mach_vm_address_t addr = 0;
++			mach_vm_size_t bytes = 0;
++			if (IOConnectMapMemory64(connection, args[0], mach_task_self(), &addr, &bytes, kIOMapAnywhere) != KERN_SUCCESS)
++				goto fail;
++			if (bytes == chunk) *(uint64_t *)(uintptr_t)addr = prev | (chunk >> 12);
++			if (IOConnectUnmapMemory64(connection, args[0], mach_task_self(), addr) != KERN_SUCCESS || bytes != chunk)
++				goto fail;
++		}
++		if (i) prev = va;
++	}
++	h->handle = tiler.id = ++next_heap;
++	h->tiler_heap_ctx_gpu_va = vm_limit;
++	h->first_heap_chunk_gpu_va = prev;
++	fprintf(stderr, "panthor: tiler heap %u, %u chunks of %u bytes\n", h->handle, h->initial_chunk_count, h->chunk_size);
++	return 0;
++fail:
++	tiler_release();
++	return EIO;
++}
++
++/* One VM per IOKit connection. Only completed, synchronous operations are reported. */
++static int
++panthor_vm_ioctl(unsigned long request, void *arg)
++{
++	if (request == DRM_IOCTL_PANTHOR_VM_CREATE) {
++		struct drm_panthor_vm_create *vm = arg;
++		if (vm_id) return EBUSY;
++		if (vm->flags || !vm->user_va_range || vm->user_va_range > (1ULL << 48)) return EINVAL;
++		vm_limit = vm->user_va_range;
++		vm->id = vm_id = ++next_vm;
++		return 0;
++	}
++	if (request == DRM_IOCTL_PANTHOR_VM_DESTROY) {
++		struct drm_panthor_vm_destroy *vm = arg;
++		if (!vm_id || vm->id != vm_id || vm->pad) return EINVAL;
++		if (group.handle || tiler.count) return EBUSY;
++		for (unsigned i = 0; i < 64; ++i) if (bos[i].handle) return EBUSY;
++		vm_id = 0;
++		return 0;
++	}
++	if (request == DRM_IOCTL_PANTHOR_TILER_HEAP_CREATE) return tiler_create(arg);
++	if (request == DRM_IOCTL_PANTHOR_TILER_HEAP_DESTROY) {
++		struct drm_panthor_tiler_heap_destroy *h = arg;
++		if (!tiler.id || h->handle != tiler.id || h->pad) return EINVAL;
++		return tiler_release();
++	}
++	if (request == DRM_IOCTL_PANTHOR_GROUP_SUBMIT) {
++		struct drm_panthor_group_submit *g = arg;
++		struct drm_panthor_queue_submit q;
++		struct drm_panthor_sync_op sync;
++		if (!group.handle || !tiler.id || g->group_handle != group.handle || g->pad ||
++		    g->queue_submits.count != 1 || g->queue_submits.stride != sizeof(q) || !g->queue_submits.array) return EINVAL;
++		memcpy(&q, (void *)(uintptr_t)g->queue_submits.array, sizeof(q));
++		if (q.queue_index || q.pad || !q.stream_size || q.stream_size > 1024 || !q.syncs.count ||
++		    q.syncs.count > 65 || q.syncs.stride != sizeof(sync) || !q.syncs.array) return ENOTSUP;
++		/* Mesa appends the signal after all BO and VM dependencies. */
++		for (unsigned i = 0; i < q.syncs.count; ++i) {
++			memcpy(&sync, (char *)(uintptr_t)q.syncs.array + i * sizeof(sync), sizeof(sync));
++			if (i + 1 == q.syncs.count) break;
++			if (sync.flags != (DRM_PANTHOR_SYNC_OP_WAIT | DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ) &&
++			    (sync.flags != (DRM_PANTHOR_SYNC_OP_WAIT | DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_SYNCOBJ) || sync.timeline_value)) return EINVAL;
++			struct timeline *wait = timeline_for(sync.handle);
++			if (!wait) return ENOENT;
++			if (!wait->signaled || wait->point < sync.timeline_value) return EAGAIN;
++		}
++		struct timeline *t = timeline_for(sync.handle);
++		bool setup = q.stream_size == 40;
++		uint32_t type = setup ? DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_SYNCOBJ : DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ;
++		if (!t || sync.flags != (DRM_PANTHOR_SYNC_OP_SIGNAL | type) ||
++		    (setup ? sync.timeline_value != 0 : sync.timeline_value <= t->point)) return EINVAL;
++		uint64_t args[2] = {q.stream_addr, q.stream_size}, completed = 0;
++		size_t size = sizeof(completed);
++		kern_return_t status = IOConnectCallStructMethod(connection, 13, args, sizeof(args), &completed, &size);
++		if (status != KERN_SUCCESS || size != sizeof(completed) || !completed) {
++			fprintf(stderr, "panthor: submission %u bytes failed %#x\n", q.stream_size, status);
++			return EIO;
++		}
++		t->point = sync.timeline_value;
++		t->signaled = true;
++		fprintf(stderr, "panthor: %s retired %llu point %llu\n", setup ? "setup" : "draw",
++		    (unsigned long long)completed, (unsigned long long)t->point);
++		return 0;
++	}
++	if (request == DRM_IOCTL_PANTHOR_GROUP_CREATE) {
++		struct drm_panthor_group_create *gc = arg;
++		if (group.handle) return EBUSY;
++		if (!vm_id || gc->vm_id != vm_id || gc->pad || gc->queues.count != 1 ||
++		    !gc->queues.array || gc->queues.stride != sizeof(group.queue) ||
++		    gc->priority != PANTHOR_GROUP_PRIORITY_MEDIUM) return EINVAL;
++		struct drm_panthor_queue_create queue;
++		memcpy(&queue, (void *)(uintptr_t)gc->queues.array, sizeof(queue));
++		if (queue.priority != 1 || queue.ringbuf_size != 65536 ||
++		    queue.pad[0] || queue.pad[1] || queue.pad[2]) return EINVAL;
++		struct drm_panthor_gpu_info info;
++		size_t size = sizeof(info);
++		if (IOConnectCallStructMethod(connection, 7, NULL, 0, &info, &size) != KERN_SUCCESS ||
++		    size != sizeof(info)) return EIO;
++		unsigned cores = __builtin_popcountll(info.shader_present);
++		if (!cores || gc->compute_core_mask != info.shader_present ||
++		    gc->fragment_core_mask != info.shader_present || gc->max_compute_cores != cores ||
++		    gc->max_fragment_cores != cores || gc->tiler_core_mask != 1 ||
++		    !(info.tiler_present & 1) || gc->max_tiler_cores != 1) return EINVAL;
++		if (next_group == UINT32_MAX) return ENOSPC;
++		uint64_t alloc[2] = {queue.ringbuf_size, DRM_PANTHOR_BO_NO_MMAP};
++		uint64_t ring = 0;
++		size = sizeof(ring);
++		if (IOConnectCallStructMethod(connection, 12, alloc, sizeof(alloc), &ring, &size) != KERN_SUCCESS ||
++		    size != sizeof(ring) || !ring) return ENOMEM;
++		group.queue = queue;
++		group.ring = ring;
++		group.handle = gc->group_handle = ++next_group;
++		group.config = *gc;
++		group.config.queues.array = (uintptr_t)&group.queue;
++		fprintf(stderr, "panthor: reserved group %u ring %u bytes cores %u\n", group.handle, queue.ringbuf_size, cores);
++		return 0;
++	}
++	if (request == DRM_IOCTL_PANTHOR_GROUP_DESTROY) {
++		struct drm_panthor_group_destroy *gd = arg;
++		if (!group.handle || gd->group_handle != group.handle || gd->pad) return EINVAL;
++		uint64_t release[2] = {group.ring, 0};
++		size_t size = 0;
++		if (IOConnectCallStructMethod(connection, 10, release, sizeof(release), NULL, &size) != KERN_SUCCESS)
++			return EIO;
++		fprintf(stderr, "panthor: released group %u\n", group.handle);
++		memset(&group, 0, sizeof(group));
++		return 0;
++	}
++	if (request == DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET) {
++		struct drm_panthor_bo_mmap_offset *map = arg;
++		if (!map->handle || map->pad) return EINVAL;
++		for (unsigned i = 0; i < 64; ++i) {
++			if (bos[i].handle == map->handle) {
++				map->offset = (uint64_t)map->handle * getpagesize();
++				return 0;
++			}
++		}
++		return ENOENT;
++	}
++	if (request == DRM_IOCTL_PANTHOR_VM_BIND) {
++		struct drm_panthor_vm_bind *bind = arg;
++		if (!vm_id || bind->vm_id != vm_id || (bind->flags & ~DRM_PANTHOR_VM_BIND_ASYNC) || bind->ops.count != 1 ||
++		    bind->ops.stride != sizeof(struct drm_panthor_vm_bind_op) || !bind->ops.array) return EINVAL;
++		struct drm_panthor_vm_bind_op op;
++		memcpy(&op, (void *)(uintptr_t)bind->ops.array, sizeof(op));
++		bool unmap = op.flags == DRM_PANTHOR_VM_BIND_OP_TYPE_UNMAP;
++		struct timeline *signal = NULL;
++		uint64_t point = 0;
++		if (op.syncs.count && (!(bind->flags & DRM_PANTHOR_VM_BIND_ASYNC) || !op.syncs.array ||
++		    op.syncs.count > 2 || op.syncs.stride != sizeof(struct drm_panthor_sync_op))) return EINVAL;
++		for (unsigned j = 0; j < op.syncs.count; ++j) {
++			struct drm_panthor_sync_op sync;
++			memcpy(&sync, (char *)(uintptr_t)op.syncs.array + j * sizeof(sync), sizeof(sync));
++			struct timeline *t = timeline_for(sync.handle);
++			if (!t || (sync.flags & ~DRM_PANTHOR_SYNC_OP_SIGNAL) != DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ) return EINVAL;
++			if (sync.flags & DRM_PANTHOR_SYNC_OP_SIGNAL) {
++				if (signal || sync.timeline_value <= t->point) return EINVAL;
++				signal = t;
++				point = sync.timeline_value;
++			} else if (!t->signaled || sync.timeline_value > t->point) return EAGAIN;
++		}
++		bool shader = op.flags == DRM_PANTHOR_VM_BIND_OP_MAP_READONLY;
++		if ((!unmap && !shader && op.flags != DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC) || op.bo_offset ||
++		    !op.size || !op.va || op.va >= vm_limit || op.size > vm_limit - op.va ||
++		    (unmap ? op.bo_handle != 0 : !op.bo_handle)) return EINVAL;
++		for (unsigned i = 0; i < 64; ++i) {
++			if (unmap ? bos[i].va != op.va : bos[i].handle != op.bo_handle) continue;
++			if (op.size != bos[i].size) return EINVAL;
++			uint64_t args[2] = {bos[i].handle, unmap ? 0 : op.va};
++			size_t size = 0;
++			kern_return_t status = IOConnectCallStructMethod(connection, shader ? 11 : 4, args, sizeof(args), NULL, &size);
++			if (status != KERN_SUCCESS) return status == kIOReturnBusy ? EBUSY : EIO;
++			bos[i].va = args[1];
++			if (signal) {
++				signal->point = point;
++				signal->signaled = true;
++			}
++			return 0;
++		}
++		return ENOENT;
++	}
++	return ENOTTY;
++}
++
+ int
+ drmIoctl(int fd, unsigned long request, void *arg)
+ {
+ 	int error;
+ 
++	if (panthor) {
++		if (request == DRM_IOCTL_PANTHOR_BO_CREATE) {
++			struct drm_panthor_bo_create *bo = arg;
++			pthread_mutex_lock(&vm_lock);
++			if (!bo->size || bo->size > 8 * 1024 * 1024 || (bo->flags & ~DRM_PANTHOR_BO_NO_MMAP) || bo->pad ||
++			    (bo->exclusive_vm_id && bo->exclusive_vm_id != vm_id)) {
++				pthread_mutex_unlock(&vm_lock);
++				errno = EINVAL;
++				return -1;
++			}
++			uint64_t handle = 0;
++			size_t size = sizeof(handle);
++			uint64_t page = getpagesize();
++			uint64_t allocation[2] = {(bo->size + page - 1) & ~(page - 1), bo->flags};
++			kern_return_t status = IOConnectCallStructMethod(connection, 12, allocation, sizeof(allocation), &handle, &size);
++			if (status != KERN_SUCCESS || size != sizeof(handle) || !handle || handle > UINT32_MAX) {
++				pthread_mutex_unlock(&vm_lock);
++				fprintf(stderr, "panthor: allocation %llu bytes failed %#x\n", (unsigned long long)allocation[0], status);
++				errno = status == kIOReturnNoMemory ? ENOMEM : EIO;
++				return -1;
++			}
++			bo->handle = (uint32_t)handle;
++			bo->size = allocation[0];
++			for (unsigned i = 0; i < 64; ++i) {
++				if (!bos[i].handle) {
++					bos[i].handle = bo->handle;
++					bos[i].size = bo->size;
++					break;
++				}
++			}
++			pthread_mutex_unlock(&vm_lock);
++			return 0;
++		}
++		if (request != DRM_IOCTL_PANTHOR_DEV_QUERY) {
++			pthread_mutex_lock(&vm_lock);
++			error = panthor_vm_ioctl(request, arg);
++			if (error && request == DRM_IOCTL_PANTHOR_VM_BIND) {
++				struct drm_panthor_vm_bind *bind = arg;
++				if (bind->ops.count && bind->ops.array && bind->ops.stride == sizeof(struct drm_panthor_vm_bind_op)) {
++					struct drm_panthor_vm_bind_op op;
++					memcpy(&op, (void *)(uintptr_t)bind->ops.array, sizeof(op));
++					fprintf(stderr, "panthor: bind error %d flags %#x op %#x size %llu va %#llx syncs %u\n",
++					    error, bind->flags, op.flags, (unsigned long long)op.size, (unsigned long long)op.va, op.syncs.count);
++				}
++			} else if (error == ENOTTY) {
++				fprintf(stderr, "panthor: unsupported ioctl %#lx\n", request);
++			}
++			pthread_mutex_unlock(&vm_lock);
++			if (error) errno = error;
++			return error ? -1 : 0;
++		}
++		struct drm_panthor_dev_query *q = arg;
++		uint32_t selector, required;
++		switch (q->type) {
++		case DRM_PANTHOR_DEV_QUERY_GPU_INFO:
++			selector = 7;
++			required = sizeof(struct drm_panthor_gpu_info);
++			break;
++		case DRM_PANTHOR_DEV_QUERY_CSIF_INFO:
++			selector = 8;
++			required = sizeof(struct drm_panthor_csif_info);
++			break;
++		default:
++			errno = EINVAL;
++			return -1;
++		}
++		if (!q->pointer) {
++			q->size = required;
++			return 0;
++		}
++		if (q->size < required) {
++			errno = EINVAL;
++			return -1;
++		}
++		size_t size = required;
++		if (IOConnectCallStructMethod(connection, selector, NULL, 0,
++		    (void *)(uintptr_t)q->pointer, &size) != KERN_SUCCESS || size != required) {
++			errno = EIO;
++			return -1;
++		}
++		q->size = required;
++		return 0;
++	}
++
+ 	if (mali && (request & 0xff) == 0x42 && IOCPARM_LEN(request) >= sizeof(struct panfrost_create) &&
+ 	    parked_take(arg)) {
+ 		return 0;
+@@ -466,11 +814,11 @@ drmGetVersion(int fd)
+ 	(void)fd;
+ 	if (version != NULL) {
+ 		version->version_major = 1;
+-		version->version_minor = mali ? 2 : 7;
+-		version->name = strdup(mali ? "panfrost" : "msm");
++		version->version_minor = panthor ? 0 : mali ? 2 : 7;
++		version->name = strdup(panthor ? "panthor" : mali ? "panfrost" : "msm");
+ 		version->name_len = (int)strlen(version->name);
+ 		version->date = strdup("");
+-		version->desc = strdup(mali ? "Mali on Darwin" : "Adreno on Darwin");
++		version->desc = strdup((mali || panthor) ? "Mali on Darwin" : "Adreno on Darwin");
+ 		version->desc_len = (int)strlen(version->desc);
+ 	}
+ 	return version;
+@@ -514,7 +862,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
+ 	void *address;
+ 
+ 	(void)fd;
+-	if (handle >= MAPS) {
++	/* Panthor type zero is the live flush register, not a GEM buffer. */
++	if (!handle || handle >= MAPS) {
+ 		return redwood_drm_map_new(handle, size);
+ 	}
+ 	pthread_mutex_lock(&maps_lock);
+@@ -586,8 +935,8 @@ void
+ redwood_drm_unmap(int fd, uint32_t handle, void *address)
+ {
+ 	(void)fd;
+-	if (handle < MAPS) {
+-		return;         /* kept for the next map of the same buffer: maps_forget at GEM_CLOSE */
++	if (handle && handle < MAPS) {
++		return; /* kept for the next map of the same buffer: maps_forget at GEM_CLOSE */
+ 	}
+ 	IOConnectUnmapMemory64(connection, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
+ }
+@@ -647,6 +996,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
+ int
+ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
+ {
++	if (panthor) {
++		if (flags & ~DRM_SYNCOBJ_CREATE_SIGNALED) { errno = EINVAL; return -1; }
++		pthread_mutex_lock(&vm_lock);
++		for (unsigned i = 0; i < FENCES; ++i) {
++			uint32_t id = next_syncobj++;
++			if (!id || timelines[id % FENCES].id) continue;
++			timelines[id % FENCES] = (struct timeline){id, 0, flags != 0};
++			*handle = id;
++			pthread_mutex_unlock(&vm_lock);
++			return 0;
++		}
++		pthread_mutex_unlock(&vm_lock);
++		errno = ENOSPC;
++		return -1;
++	}
+ 	(void)fd;
+ 	(void)flags;
+ 	if (!mali) {
+@@ -659,6 +1023,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
+ int
+ drmSyncobjDestroy(int fd, uint32_t handle)
+ {
++	if (panthor) {
++		pthread_mutex_lock(&vm_lock);
++		struct timeline *t = timeline_for(handle);
++		if (t) t->id = 0;
++		pthread_mutex_unlock(&vm_lock);
++		if (!t) errno = ENOENT;
++		return t ? 0 : -1;
++	}
+ 	(void)fd;
+ 	(void)handle;
+ 	return mali ? 0 : none();
+@@ -668,6 +1040,15 @@ int
+ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
+ {
+ 	(void)fd;
++	if (panthor) {
++		pthread_mutex_lock(&vm_lock);
++		for (uint32_t i = 0; i < count; ++i) {
++			if (!timeline_for(handles[i])) { pthread_mutex_unlock(&vm_lock); errno = ENOENT; return -1; }
++		}
++		for (uint32_t i = 0; i < count; ++i) timeline_for(handles[i])->signaled = false;
++		pthread_mutex_unlock(&vm_lock);
++		return 0;
++	}
+ 	for (uint32_t i = 0; mali && i < count; i++) {
+ 		syncobj_seq[handles[i] % FENCES] = 0;
+ 	}
+@@ -677,6 +1058,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
+ int
+ drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
+ {
++	if (panthor) return drmSyncobjTimelineWait(fd, handles, NULL, count, timeout, flags, first);
+ 	(void)fd;
+ 	(void)flags;
+ 	if (!mali) {
+@@ -732,13 +1114,35 @@ int
+ drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned count, int64_t timeout, unsigned flags,
+     uint32_t *first)
+ {
+-	(void)points;
++	if (panthor) {
++		if (!count || (flags & ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL)) { errno = EINVAL; return -1; }
++		unsigned ready = 0, index = 0;
++		pthread_mutex_lock(&vm_lock);
++		for (unsigned i = 0; i < count; ++i) {
++			struct timeline *t = timeline_for(handles[i]);
++			if (!t) { pthread_mutex_unlock(&vm_lock); errno = ENOENT; return -1; }
++			if (t->signaled && (!points || t->point >= points[i]) && !ready++) index = i;
++		}
++		pthread_mutex_unlock(&vm_lock);
++		if (!ready || (flags && ready != count)) { errno = timeout ? ENOTSUP : ETIME; return -1; }
++		if (first) *first = index;
++		return 0;
++	}
+ 	return drmSyncobjWait(fd, handles, count, timeout, flags, first);
+ }
+ 
+ int
+ drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dst_point, uint32_t src, uint64_t src_point, uint32_t flags)
+ {
++	if (panthor) {
++		pthread_mutex_lock(&vm_lock);
++		struct timeline *from = timeline_for(src), *to = timeline_for(dst);
++		int error = !from || !to || flags ? EINVAL : !from->signaled || from->point < src_point ? EAGAIN : 0;
++		if (!error) { to->point = dst_point; to->signaled = true; }
++		pthread_mutex_unlock(&vm_lock);
++		if (error) errno = error;
++		return error ? -1 : 0;
++	}
+ 	(void)fd;
+ 	(void)dst_point;
+ 	(void)src_point;
+@@ -756,6 +1160,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
+ 	uint32_t request[2] = { handle, 0 };
+ 
+ 	(void)fd;
++	if (panthor) {
++		pthread_mutex_lock(&vm_lock);
++		uint64_t close_args[2] = {handle, 0};
++		size_t size = 0;
++		kern_return_t status = IOConnectCallStructMethod(connection, 10, close_args,
++		    sizeof(close_args), NULL, &size);
++		if (status != KERN_SUCCESS) {
++			pthread_mutex_unlock(&vm_lock);
++			errno = status == kIOReturnBusy ? EBUSY : status == kIOReturnNotFound ? ENOENT : EIO;
++			return -1;
++		}
++		for (unsigned i = 0; i < 64; ++i) {
++			if (bos[i].handle == handle) memset(&bos[i], 0, sizeof(bos[i]));
++		}
++		maps_forget(handle);
++		pthread_mutex_unlock(&vm_lock);
++		return 0;
++	}
+ 	if (parked_put(handle)) {
+ 		return 0;
+ 	}
+diff --git a/userland/build.sh b/userland/build.sh
+index 8d5ea75..1d47c17 100755
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -227,6 +227,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
+ 			$DYN -o obj/psgrep src/psgrep.c
+ 			$DYN -framework Foundation -framework IOKit -framework Metal -lobjc \
+ 				-o obj/metal_drv_test src/metal_drv_test.m
++			$DYN -framework IOKit -o obj/panthor_probe src/panthor_probe.c
+ 		fi
+ 		$DYN -o obj/shm_test src/shm_test.c
+ 		$DYN -o obj/apfs_mmap_test src/apfs_mmap_test.c
+@@ -346,7 +347,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
+ 		mkdir -p root/lib/RedwoodMetal.bundle
+ 		cp obj/RedwoodMetal root/lib/RedwoodMetal.bundle/
+ 		cp src/metal_plugin.plist root/lib/RedwoodMetal.bundle/Info.plist
+-		cp obj/metal_props obj/metal_drv_test obj/tolog obj/psgrep root/bin/
++		cp obj/metal_props obj/metal_drv_test obj/panthor_probe obj/tolog obj/psgrep root/bin/
+ 		# on the Mali the driver's compiler is inside libOSMesa (tools/mesa/panfrost-osmesa-air.patch)
+ 		ln -s libOSMesa.8.dylib root/lib/libredwoodair.dylib
+ 		# QC_METALLIB=FILE: QuartzCore's shaders in AIR for CoreAnimation's Metal renderer (boot-arg
+diff --git a/userland/src/metal_drv_test.m b/userland/src/metal_drv_test.m
+index 7d3fa25..b049508 100644
+--- a/userland/src/metal_drv_test.m
++++ b/userland/src/metal_drv_test.m
+@@ -2370,10 +2370,11 @@ draw_path(id<MTLDevice> dev, const char *metallib)
+ 	 * reference is hand-checked. */
+ 	load_texture_query(dev);
+ 
+-	/* Three attachments, because the shader writes target 2 and Metal numbers them from 0;
+-	 * the format is the one air_run drew into, so the comparison is of the same thing. */
++	/* clearFragment20 writes int4, not uint4. Match the AIR reference target. */
++	MTLPixelFormat target_format = strcmp(shader, "clearFragment20") == 0 ?
++	    MTLPixelFormatRGBA32Sint : MTLPixelFormatRGBA32Uint;
+ 	MTLTextureDescriptor *td =
+-	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
++	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target_format
+ 							      width:4
+ 							     height:4
+ 							  mipmapped:NO];
+@@ -2407,7 +2408,7 @@ draw_path(id<MTLDevice> dev, const char *metallib)
+ 	[pd setVertexFunction:vertex];   /* nil: the library generates the stage, as air_run does */
+ 	for (int i = 0; i < 3; i++) {
+ 		[[[pd colorAttachments] objectAtIndexedSubscript:i]
+-		    setPixelFormat:MTLPixelFormatRGBA32Uint];
++		    setPixelFormat:target_format];
+ 	}
+ 	err = nil;
+ 	id<MTLRenderPipelineState> pipeline = [dev newRenderPipelineStateWithDescriptor:pd
+@@ -2670,6 +2671,8 @@ draw_path(id<MTLDevice> dev, const char *metallib)
+ 			}
+ 		}
+ 	}
++	printf("drvtest: result %lu %08x %08x %08x %08x\n", (unsigned long)[cmd status],
++	       pixel[0], pixel[1], pixel[2], pixel[3]);
+ 	printf("drvtest: draw: the pixel at (0, 0) of attachment 2 is %u %u %u %u\n",
+ 	       pixel[0], pixel[1], pixel[2], pixel[3]);
+ 	printf("drvtest: draw: softpipe computed                      %u %u %u %u\n",
+@@ -2682,7 +2685,7 @@ draw_path(id<MTLDevice> dev, const char *metallib)
+ 	} else {
+ 		printf("drvtest: draw: %s\n",
+ 		       memcmp(pixel, expected, sizeof(pixel)) == 0 ?
+-		       "THE SAME -- a Metal fragment shader drew on the Adreno" :
++		       "THE SAME -- Metal fragment shader matched the reference" :
+ 		       "DIFFERENT, and a different picture is a failure, not a variation");
+ 	}
+ 	/* The indexed draws go LAST, over this pipeline and these attachments, so that the
+@@ -3483,6 +3486,8 @@ fault(int sig, siginfo_t *info, void *uap)
+ 		pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+ 		lr = (uintptr_t)uc->uc_mcontext->__ss.__lr;
+ 		fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
++		printf("drvtest: receiver %p selector %p\n", (void *)uc->uc_mcontext->__ss.__x[0],
++		       (void *)uc->uc_mcontext->__ss.__x[1]);
+ 	}
+ 	printf("drvtest: SIGNAL %d at %p\n", sig, info != NULL ? info->si_addr : NULL);
+ 	for (int i = 0; i < 10; i++) {
+@@ -3825,6 +3830,9 @@ pic_open_panel(void)
+ 		/* the Infinix's Mali: the same kRedwoodShow (iokit/Kernel/RedwoodMali.cpp) */
+ 		service = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodMali"));
+ 	}
++	if (service == 0) {
++		service = IOServiceGetMatchingService(0, IOServiceMatching("RedwoodPanthor"));
++	}
+ 	if (service == 0 || IOServiceOpen(service, mach_task_self(), 0, &pic_connection) != 0) {
+ 		pic_connection = 0;
+ 		printf("drvtest: picture: no GPU service in this kernel to put the picture on "
+@@ -4192,7 +4200,7 @@ pic_mosaic(id<MTLDevice> dev, id<MTLLibrary> library, id<MTLCommandQueue> queue)
+ 	unsigned long rt_colour = 0, rt_clear = 0, rt_skipped = 0, rt_wrong = 0;
+ 	unsigned long bad_mosaic = 0;
+ 
+-	for (unsigned k = 0; k < PIC_TILES * PIC_TILES; k++) {
++	for (unsigned k = 0; k < PIC_TILES * PIC_TILES; k++) @autoreleasepool {
+ 		unsigned nn = 4 * k + 1, i = k % PIC_TILES, j = k / PIC_TILES;
+ 		char name[32];
+ 
+@@ -4879,7 +4887,8 @@ picture_path(id<MTLDevice> dev, const char *metallib, int seconds)
+ 	pic_open_panel();
+ 
+ 	pic_mosaic(dev, library, queue);
+-	pic_push("the mosaic -- 64 of Apple's fragment shaders, drawn on the Adreno");
++	pic_push("Metal shader mosaic");
++	if (seconds == 0 && getenv("RWA_REQUIRE_PANTHOR")) return;
+ 	printf("drvtest: picture: the mosaic is done; now the ladder, then the two bands\n");
+ 	fflush(stdout);
+ 	/* From here on a second thread says, every so often, that this process is alive and
+@@ -7300,6 +7309,7 @@ main(int argc, char **argv)
+ 	const char *metallib = "/System/Library/VideoDecoders/AV1SW.metallib";
+ 	const char *only = NULL;
+ 	bool as_bundle = false;
++	bool direct = false;
+ 	bool draw = false;
+ 	bool picture = false;
+ 	int picture_seconds = 60;
+@@ -7328,6 +7338,18 @@ main(int argc, char **argv)
+ 		sweep_every_class();
+ 		return 0;
+ 	}
++	if (argc > next && strcmp(argv[next], "--require-panthor") == 0) {
++		if (setenv("PAN_MESA_DEBUG", "linear,nocache", 1) != 0) return 1;
++		if (setenv("RWA_REQUIRE_PANTHOR", "1", 1) != 0) {
++			perror("drvtest: RWA_REQUIRE_PANTHOR");
++			return 1;
++		}
++		next++;
++	}
++	if (argc > next && strcmp(argv[next], "--direct") == 0) {
++		direct = true;
++		next++;
++	}
+ 	if (argc > next && strcmp(argv[next], "--bundle") == 0) {
+ 		as_bundle = true;
+ 		next++;
+@@ -7523,6 +7545,10 @@ main(int argc, char **argv)
+ 
+ 	Class cls = Nil;
+ 
++	if (direct && (found != nil || !as_bundle || !draw)) {
++		fprintf(stderr, "drvtest: direct draw requires an isolated bundle and no existing device\n");
++		return 1;
++	}
+ 	if (found == nil && as_bundle) {
+ 		/* Only one of the two images may be loaded: both define the same classes, and
+ 		 * the Objective-C runtime would keep one of them and not say which. */
+@@ -7571,8 +7597,22 @@ main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 
++	if (direct) {
++		printf("drvtest: offscreen bundle draw without system registration\n");
++		draw_path(dev, metallib);
++		return 0;
++	}
+ 	uintptr_t slide = (uintptr_t)&MTLCreateSystemDefaultDevice - MTL_CREATE_DEVICE_UNSLID;
+-	void (*add_device)(id) = (void (*)(id))(slide + MTL_ADD_DEVICE_UNSLID);
++	Dl_info registration;
++	if (!dladdr((void *)(slide + MTL_ADD_DEVICE_UNSLID), &registration) ||
++	    !registration.dli_sname || strcmp(registration.dli_sname, "MTLAddDevice") != 0 ||
++	    !registration.dli_saddr) {
++		fprintf(stderr, "drvtest: cannot resolve MTLAddDevice for this Metal build\n");
++		return 1;
++	}
++	printf("drvtest: MTLAddDevice entry %p, previous estimate %p\n",
++	       registration.dli_saddr, (void *)(slide + MTL_ADD_DEVICE_UNSLID));
++	void (*add_device)(id) = (void (*)(id))registration.dli_saddr;
+ 
+ 	@try {
+ 		add_device(dev);
+--- /dev/null
++++ b/tools/mesa/panthor-flush.patch
+@@ -0,0 +1,48 @@
++--- a/src/panfrost/lib/kmod/panthor_kmod.c
+++++ b/src/panfrost/lib/kmod/panthor_kmod.c
++@@ -151,5 +151,9 @@
++ 
++    /* Map the LATEST_FLUSH_ID register at device creation time. */
+++#ifdef __APPLE__
+++   panthor_dev->flush_id = redwood_drm_map(fd, 0, getpagesize());
+++#else
++    panthor_dev->flush_id = os_mmap(0, getpagesize(), PROT_READ, MAP_SHARED, fd,
++                                    DRM_PANTHOR_USER_FLUSH_ID_MMIO_OFFSET);
+++#endif
++    if (panthor_dev->flush_id == MAP_FAILED) {
++@@ -195,5 +199,9 @@
++       container_of(dev, struct panthor_kmod_dev, base);
++ 
+++#ifdef __APPLE__
+++   redwood_drm_unmap(dev->fd, 0, panthor_dev->flush_id);
+++#else
++    os_munmap(panthor_dev->flush_id, getpagesize());
+++#endif
++    pan_kmod_dev_cleanup(dev);
++    pan_kmod_free(dev->allocator, panthor_dev);
++--- a/src/gallium/drivers/panfrost/pan_fence.c
+++++ b/src/gallium/drivers/panfrost/pan_fence.c
++@@ -129,4 +129,23 @@
++    struct panfrost_device *dev = pan_device(ctx->base.screen);
++    int fd = -1, ret;
++ 
+++#ifdef __APPLE__
+++   /* Darwin has no Linux sync_file. Snapshot the completed CSF point. */
+++   if (dev->arch >= 10) {
+++      int render = panfrost_device_fd(dev);
+++      struct pipe_fence_handle *snapshot = calloc(1, sizeof(*snapshot));
+++      if (!snapshot)
+++         return NULL;
+++      if (drmSyncobjCreate(render, 0, &snapshot->syncobj) ||
+++          drmSyncobjTransfer(render, snapshot->syncobj, 0, ctx->syncobj, 0, 0)) {
+++         if (snapshot->syncobj)
+++            drmSyncobjDestroy(render, snapshot->syncobj);
+++         free(snapshot);
+++         return NULL;
+++      }
+++      pipe_reference_init(&snapshot->reference, 1);
+++      return snapshot;
+++   }
+++#endif
+++
++    /* Snapshot the last rendering out fence. We'd rather have another

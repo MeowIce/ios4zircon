@@ -106,6 +106,21 @@ Use `buttons=3`. On Zircon, a short press changes `TOPSTATUS` from `0x1e` to `0x
 restores `0x1e`. [Three presses confirmed kernel detection](../../docs/EXPERIENCE.md#1416-mt6363-power-key-transitions-confirmed-2026-12-15),
 not iOS lock or wake. A timeout logs the expected PMIF state and the last `SW2_STA` sample.
 
+## Panthor capability probe and native Metal test
+
+Apply the kernel overlay after generating the Zircon XNU tree. Apply the
+userland probe separately to the HakiOS checkout:
+
+```bash
+patches="$PWD/device/zircon/patches"
+git -C "${XNU_SRC:?}" apply "$patches/0006-xnu-panthor-probe.patch"
+git -C "${HAKIOS_ROOT:?}" apply "$patches/0007-panthor-userland-probe.patch"
+patch -d "${MESA_SRC:?}" -p1 < "$HAKIOS_ROOT/tools/mesa/panthor-flush.patch"
+```
+
+The probe checks the GPU and CSIF query layouts, the read-only flush ID
+mapping, and bounded command-stream readback. It does not verify rendering.
+
 ## USB-C logging in XNU
 
 A loader with USB support can only stream until handoff unless the **same XNU tree used for the

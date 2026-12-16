@@ -20,6 +20,16 @@
 #ifndef MTKFDT_H
 #define MTKFDT_H
 
+#define ZIRCON_CSF_SCRATCH 0x180000000ULL
+#define ZIRCON_CSF_END (ZIRCON_CSF_SCRATCH + 0x1000000ULL)
+
+#if ZIRCON_GPU_MAILBOX == 3
+static int csf_overlap(uint64_t base, uint64_t size)
+{
+	return size && base < ZIRCON_CSF_END &&
+	    (base >= ZIRCON_CSF_SCRATCH || size > ZIRCON_CSF_SCRATCH - base);
+}
+#endif
 struct lk_facts {
 	uint64_t fb_base, fb_size;
 	uint32_t fb_fps, fb_lcm_found;
@@ -27,6 +37,10 @@ struct lk_facts {
 	uint64_t ramoops_base, ramoops_size;
 	uint32_t record_size, console_size, ftrace_size, pmsg_size;
 	int have_fb, have_ramoops;
+#if ZIRCON_GPU_SNAPSHOT
+	int have_gpueb_reservation;
+	int csf_reservations_ok;
+#endif
 };
 
 static uint64_t fdt_cells(const uint8_t *p, uint32_t cells)
@@ -89,15 +103,40 @@ static void lk_facts_read(uint64_t dtb, struct lk_facts *f)
 		const uint8_t *reg;
 		uint32_t reg_len, record, console, ftrace, pmsg;
 		int ramoops;
+#if ZIRCON_GPU_SNAPSHOT
+		int no_map;
+#endif
 	} lv[24];
 	int depth = -1;
 	const char *bootargs = NULL;
 	uint32_t bootargs_len = 0;
+#if ZIRCON_GPU_MAILBOX == 3
+	int ranges_ok = 0, seen_reserved = 0;
+#endif
 
 	memset(f, 0, sizeof(*f));
 	if (dtb == 0 || dt_be32(fdt) != FDT_MAGIC) {
 		return;
 	}
+#if ZIRCON_GPU_MAILBOX == 3
+	uint32_t total = dt_be32(fdt + 4), off = dt_be32(fdt + 16);
+	if (csf_overlap(dtb, total) || off < 40 || (off & 7)) {
+		return;
+	}
+	for (;;) {
+		if (off > total || total - off < 16) {
+			return;
+		}
+		uint64_t base = fdt_cells(fdt + off, 2), size = fdt_cells(fdt + off + 8, 2);
+		if (!base && !size) {
+			break;
+		}
+		if (csf_overlap(base, size)) {
+			return;
+		}
+		off += 16;
+	}
+#endif
 	p = fdt + dt_be32(fdt + 8);
 	strings = (const char *)(fdt + dt_be32(fdt + 12));
 	end = p + dt_be32(fdt + 36);
@@ -131,6 +170,14 @@ static void lk_facts_read(uint64_t dtb, struct lk_facts *f)
 				lv[depth].size_cells = dt_be32(v);
 			} else if (dt_streq(prop, "compatible") && dt_contains((const char *)v, len, "ramoops")) {
 				lv[depth].ramoops = 1;
+#if ZIRCON_GPU_SNAPSHOT
+			} else if (dt_streq(prop, "no-map") && len == 0) {
+				lv[depth].no_map = 1;
+#endif
+#if ZIRCON_GPU_MAILBOX == 3
+			} else if (depth == 1 && dt_streq(lv[1].name, "reserved-memory") && dt_streq(prop, "ranges")) {
+				ranges_ok = len == 0;
+#endif
 			} else if (dt_streq(prop, "reg")) {
 				lv[depth].reg = v;
 				lv[depth].reg_len = len;
@@ -157,6 +204,31 @@ static void lk_facts_read(uint64_t dtb, struct lk_facts *f)
 			if (depth < 0) {
 				break;
 			}
+#if ZIRCON_GPU_SNAPSHOT
+			if (depth == 2 && dt_streq(lv[1].name, "reserved-memory") &&
+			    lv[2].no_map && lv[2].reg && lv[1].address_cells == 2 &&
+			    lv[1].size_cells == 2 && lv[2].reg_len == 16 &&
+			    fdt_cells(lv[2].reg, 2) == 0x7d800000ULL &&
+			    fdt_cells(lv[2].reg + 8, 2) == 0x180000ULL) {
+				f->have_gpueb_reservation = 1;
+			}
+#endif
+#if ZIRCON_GPU_MAILBOX == 3
+			if (depth == 2 && dt_streq(lv[1].name, "reserved-memory") && lv[2].reg) {
+				if (!ranges_ok || lv[1].address_cells != 2 || lv[1].size_cells != 2 ||
+				    lv[2].reg_len % 16) {
+					return;
+				}
+				for (uint32_t i = 0; i < lv[2].reg_len; i += 16) {
+					const uint8_t *r = lv[2].reg + i;
+					if (csf_overlap(fdt_cells(r, 2), fdt_cells(r + 8, 2))) {
+						return;
+					}
+				}
+			} else if (depth == 1 && dt_streq(lv[1].name, "reserved-memory")) {
+				seen_reserved = ranges_ok;
+			}
+#endif
 			if (lv[depth].ramoops && lv[depth].reg && depth > 0 && !f->have_ramoops) {
 				uint32_t ac = lv[depth - 1].address_cells, sc = lv[depth - 1].size_cells;
 
@@ -178,6 +250,9 @@ static void lk_facts_read(uint64_t dtb, struct lk_facts *f)
 			break;
 		}
 	}
+#if ZIRCON_GPU_MAILBOX == 3
+	f->csf_reservations_ok = seen_reserved && depth == -1;
+#endif
 	if (!f->have_ramoops && bootargs) {
 		f->ramoops_base = bootarg_num(bootargs, bootargs_len, "ramoops.mem_address=");
 		f->ramoops_size = bootarg_num(bootargs, bootargs_len, "ramoops.mem_size=");

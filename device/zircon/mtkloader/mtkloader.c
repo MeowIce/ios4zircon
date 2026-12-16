@@ -127,6 +127,18 @@ static int boot_core;                   /* the core XNU starts on: XNU_BOOT_CORE
 #ifndef GPU_PROBE
 #define GPU_PROBE           0
 #endif
+#ifndef ZIRCON_GPU_SNAPSHOT
+#define ZIRCON_GPU_SNAPSHOT 0
+#endif
+#ifndef ZIRCON_GPU_MAILBOX
+#define ZIRCON_GPU_MAILBOX 0
+#endif
+#if ZIRCON_GPU_MAILBOX && !ZIRCON_GPU_SNAPSHOT
+#error "Zircon mailbox test requires the reservation snapshot"
+#endif
+#if ZIRCON_GPU_SNAPSHOT && (GPU_PROBE || XNU_GPU)
+#error "Zircon GPU snapshot must not use the inherited GPU paths"
+#endif
 /* 1: read the camera's pins, rails and I2C controller and report, if Android asked for it (tools/cam-probe.sh); then Android. */
 /* 1: give the kernel's GPU driver (bsd/dev/redwood_mtkgpu.c) the CSF firmware (payload entry "gpufw") and the GPUEB's memory:
  * boot-args mtkgpu=1 mtkgpu_fw= mtkgpu_eb= (mtkgpu.h, gpu_for_xnu). */
@@ -609,6 +621,18 @@ static void out_dec(uint64_t v)
 	while (n) {
 		out_putc(buf[--n]);
 	}
+}
+
+static void boot_time(const char *stage)
+{
+	uint64_t ticks = dbg_ticks();
+	out("boot-time: ");
+	out(stage);
+	out(" ticks=");
+	out_dec(ticks);
+	out(" hz=");
+	out_dec(dbg_freq());
+	out("\n");
 }
 
 #include "mtkconnsys.h"         /* Wi-Fi step 1: Android's device tree on CONNSYS, printed (uses out()) */
@@ -3512,6 +3536,7 @@ static void __attribute__((noreturn)) boot_core_jump(uint64_t entry_pa, uint64_t
 	out("Jumping to XNU on cpu");
 	out_dec((uint64_t)boot_core);
 	out("...\n");
+	boot_time("handoff");
 	boot_core_args_pa = args_pa;
 	__asm__ volatile("dsb sy");
 	boot_core_entry_pa = entry_pa;
@@ -3602,8 +3627,8 @@ static uint32_t xnu_fb_height(void)
 #if ZIRCON_TOUCH_DIAG || GPU_PROBE || XNU_GPU
 #include "mtktouch.h"
 #endif
-#if GPU_PROBE || XNU_GPU
-#include "mtkgpu.h"           /* the Mali-G615 and its GPUEB: what is powered, read only */
+#if GPU_PROBE || XNU_GPU || (ZIRCON_GPU_MAILBOX && ZIRCON_GPU_MAILBOX != 4)
+#include "mtkgpu.h"           /* GPU and GPUEB diagnostics */
 #endif
 
 extern void usb_console_handoff(void);
@@ -3860,6 +3885,26 @@ static void __attribute__((noreturn)) run_xnu(void)
 			at = boot_arg_add(ba->commandLine, at, " zircon_touch=", 1);
 		}
 #endif
+#if ZIRCON_GPU_MAILBOX == 4
+		/* Reserve the workspace in XNU's normal physical map, not an IO alias. */
+		const uint64_t workspace_size = 0x300000;
+		uint32_t firmware_size = 0;
+		const uint8_t *firmware = payload_entry("gpufw", &firmware_size);
+		struct lk_facts gpu_lk;
+		lk_facts_read(lk_dtb, &gpu_lk);
+		if (gpu_lk.have_gpueb_reservation && firmware && firmware_size >= 20 &&
+		    firmware_size <= 0x60000 && top >= kern_hi && top >= rd_pa + rd_size &&
+		    top <= XNU_PHYS_BASE + XNU_MEM_SIZE - workspace_size &&
+		    at + sizeof(" mtkgpu=0x1 mtkgpu_fw=0x00000000 mtkgpu_eb=0x7d800000 mtkgpu_mem=0x0000000000000000") <= BOOT_LINE_LENGTH) {
+			memcpy((void *)(uintptr_t)top, firmware, firmware_size);
+			dcache_clean_range(top, firmware_size);
+			ba->topOfKernelData = top + workspace_size;
+			at = boot_arg_add(ba->commandLine, at, " mtkgpu=", 2);
+			at = boot_arg_add(ba->commandLine, at, " mtkgpu_fw=", firmware_size);
+			at = boot_arg_add(ba->commandLine, at, " mtkgpu_eb=", 0x7d800000ULL);
+			at = boot_arg_add(ba->commandLine, at, " mtkgpu_mem=", top);
+		}
+#endif
 #if XNU_GPU
 		{
 			uint32_t gpu_fw = 0;
@@ -3971,11 +4016,44 @@ static void __attribute__((noreturn)) run_xnu(void)
 		__asm__ volatile("dc cvac, %0" : : "r"(at));
 	}
 	__asm__ volatile("dsb sy");
+	boot_time("usb-start");
 	usb_console_handoff();
+	boot_time("usb-done");
+#if ZIRCON_GPU_SNAPSHOT
+	/* MT6886 GPUFREQ register header and Android gpueb_status. Do not read the Mali aperture yet. */
+	struct lk_facts gpu_lk;
+	lk_facts_read(lk_dtb, &gpu_lk);
+	out(gpu_lk.have_gpueb_reservation ? "zircon-gpu: LK no-map reservation matches\n" :
+	    "zircon-gpu: LK no-map reservation not verified\n");
+	out("zircon-gpu: MFG0_PWR_CON=");
+	out_hex(rd32(0x1c001ee8ULL));
+	out(" MFG1_PWR_CON=");
+	out_hex(rd32(0x13f91070ULL));
+	out(" MFG_PLL_CON0=");
+	out_hex(rd32(0x13fa0008ULL));
+	out(" GPUEB_PC=");
+	out_hex(rd32(0x13c6071cULL));
+	out(" MBOX_STA=");
+	out_hex(rd32(0x13c62078ULL));
+	out("; Mali MMIO skipped\n");
+#if ZIRCON_GPU_MAILBOX && ZIRCON_GPU_MAILBOX != 4
+	int csf_safe = 0;
+#if ZIRCON_GPU_MAILBOX == 3
+	const struct payload_header *ph = payload_find();
+	csf_safe = gpu_lk.csf_reservations_ok && top <= ZIRCON_CSF_SCRATCH &&
+	    kern_hi <= ZIRCON_CSF_SCRATCH && rd_pa + rd_size <= ZIRCON_CSF_SCRATCH &&
+	    ph && (uint64_t)(ph + 1) >= (uint64_t)_start &&
+	    !csf_overlap((uint64_t)_start, (uint64_t)(ph + 1) - (uint64_t)_start + ph->size) &&
+	    !csf_overlap(fb_base, (uint64_t)fb_pitch * xnu_fb_height());
+#endif
+	zircon_gpu_mailbox(gpu_lk.have_gpueb_reservation, csf_safe);
+#endif
+#endif
 	if (boot_core != 0) {
 		boot_core_jump(kva_to_pa(entry_va), ba_pa);
 	}
 	out("Jumping to XNU...\n");
+	boot_time("handoff");
 	jump_to_kernel(kva_to_pa(entry_va), ba_pa);
 	__builtin_unreachable();
 }
@@ -5756,7 +5834,9 @@ void mtkloader_main(uint64_t dtb)
 	 * Brought up either way: when pmsg had no request this is also how the misc partition is
 	 * read, and only then is the choice made between XNU and Android.
 	 */
+	boot_time("ufs-start");
 	ufs_xnu_ok = ufs_for_xnu();
+	boot_time("ufs-done");
 	/*
 	 * The misc partition can only be read once the controller is up, which is here -- after the
 	 * pmsg request was already looked at. A request there is what survives an Android that has

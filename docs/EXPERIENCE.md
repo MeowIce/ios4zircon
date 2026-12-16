@@ -1010,6 +1010,420 @@ for migration at check-in. This refutes treating all of startup as LaunchService
 The seed still named `20F66` twice while SystemVersion reported `20H392`. The next debug image
 aligns the seed with that build. No boot-time reduction has been measured yet.
 
+### 14.30 Fast-profile startup timeline (2026-12-15)
+
+The owner's `80.023 s` fast-profile stopwatch reading starts at the visible Apple logo, not
+at `Jumping to XNU`. A separate timing boot retained the fast profile and recorded loader
+and XNU milestones over USB-C. Loader `CNTPCT` at 13 MHz measured 6.007 s in USB handoff,
+before the jump. The interval from UFS ready to the start of USB handoff was 5.590 s;
+the UFS start marker was not captured. Neither interval explains a wait after the jump.
+
+On the guest clock, PID 1 ran at 24.343 s. Its successful read-only system mount took
+41.869 ms. The two cryptex mount calls took 51.867 ms. The later mount attempt returned
+`ENOENT` after the root switch and did not prevent launchd from spawning SpringBoard at
+27.860 s and backboardd at 30.768 s. `lsd` spawned at 76.634 s. Launchd timestamps bracketed
+the first logged panel swap at 102.626–105.665 s, about 72–75 s after backboardd spawned.
+This is not proof that the swap contained the Apple logo. The same capture shows physical
+touch near 174 s and Preferences PID 83 starting at 195.490 s, not the earliest possible
+Home Screen interaction.
+
+The kernel's new counter records are invalid: disassembly of `redwood_boot_time` has an
+`isb` but no `mrs` before it stores the two output registers. Do not subtract those values
+from the loader's timestamps. The evidence narrows the main pre-display interval to
+userspace after backboardd spawns; it does not identify the blocking call. The fast-profile
+boot still needs a single stopwatch run that marks jump, visible logo, and responsive UI.
+
+### 14.31 BackBoard waits on a container reply before its first swap
+
+Two earlier 20H392 boots captured backboardd's main thread in the same synchronous container
+query, bracketed by guest timestamps at 85.885–86.401 s and 86.335–89.253 s. The shared cache
+resolves the stack to `_container_query_execute`, `_container_xpc_send_sync_message`,
+`_xpc_connection_send_message_with_reply_sync`, and `_mach_msg2_trap`. Both samples precede the
+first render update. This rules out a framebuffer swap wait at the sampled instants, not for the
+entire startup interval. The timing boot did not capture a backboardd stack before the first swap.
+
+The packed ramdisk registers `com.apple.containermanagerd` and `com.apple.containermanagerd.system`
+in the system domain. The main daemon spawned before 31 s. There is no paired server stack or
+request/reply timing, so the destination endpoint, requested container, and cause of the delay
+remain unconfirmed. In the timing boot, backboardd creates the first BGRA IOSurface immediately
+after the first logged `begin_update` and before the panel swap.
+
+[ios-sweet boot 0051n](https://github.com/dipa-studio/ios-sweet/blob/main/NOTES.md) reached a
+shared system-container lookup while computing the shader-cache path in `StartWindowServer` on
+20H392. Its lookup returned a null path and crashed; Zircon's samples show a pending reply, not
+that crash. Zircon's binary binds the BaseBoard shared-directory routine and separately imports
+`DMPerformMigrationIfNeeded`. That makes the shader-cache lookup a candidate, not the confirmed
+caller; the captured stacks stop before it. Migration workers and persona lookup failures also
+appear before the swap, but neither is shown to block this request.
+
+### 14.32 Paired startup samples: shared Library path and persona retries
+
+Six paired samples on the next boot retained the same container jobs and migration seed. Only
+the sampling job and its script differed in the 117-entry ramdisk. The kernel walked up to 23
+main-thread frames. The corrected clock read compiled to both `mrs` instructions; the first
+panel swap at 1,438,511,763 ticks / 13 MHz (110.655 s) falls inside the 110.645–111.010 s
+launchd bracket. This is a counter reading, not elapsed time from handoff: USB missed the jump.
+
+Backboardd was applying dyld interposing around 44.6 s, registering with Firehose between
+58.4 and 71.0 s, then loading an IOKit HID preferences framework around 72–73 s. The first
+two container samples were waiting for Firehose logging preferences. These are distinct startup
+phases, not a single container wait. [Apple's libdispatch](https://github.com/apple/swift-corelibs-libdispatch/blob/master/src/firehose/firehose_buffer.c)
+describes the registration and preferences calls to logd. The samples do not time either RPC.
+
+At 86.277–88.156 s and 99.306–105.152 s, backboardd's main thread still had 8,020 ms cumulative
+CPU and the same synchronous container query from `-[BSSystemContainerForCurrentProcessPathProvider
+libraryPath]`. In both pairs, a containermanagerd worker slept in `-[MCMUserIdentityCache
+_lock_resync]+0x238` during `performSynchronousBuildUpgradeMigration:context:error:`. By 115.8 s
+backboardd was in its run loop. The shared Library path is confirmed; its ultimate consumer and
+the exact request duration are not. The paired sleeps are not evidence of a GPU wait.
+
+The 20H392 ContainerManagerCommon method at `0x1c4c6750c` calls `listAllPersonaAttributesWithError:`
+at `+0xb4`. A null or empty result or failed `_lock_resync_fromUserPersonaAttributes:` enters
+the retry path: compare with 20, increment, sleep one second at `+0x234`, repeat. This allows
+20 seconds of sleeps; the samples do not tell which condition occurred or how many retries ran.
+[Another port](https://github.com/lechaukha12/xnu-xzs) reports a 20-second retry, while
+[iDroid PR 1729](https://github.com/tiann/iDroid/pull/1729) describes a persona identifier mismatch.
+Neither proves an identifier mismatch on Zircon. Trace the returned count and error next rather
+than disabling persona support or attributing the full pre-swap interval to migration.
+
+### 14.33 Native Metal on Zircon: verify the GPU before integrating a renderer
+
+The captured Android tree puts the Mali-G610 MC4 at `0x13000000` (size `0x480000`), names its
+interrupts `GPU`, `MMU`, `JOB`, and `EVENT`, and enables GPUEB mode. GPUEB is at `0x13c00000`
+with a mailbox at `0x13c62000`. These describe Android's configuration, not the live XNU power
+state. The latest XNU capture still says `no GPU draws`.
+
+The [MT6886 register header](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/gpu/mediatek/gpufreq/v2/include/gpufreq_reg_mt6886.h)
+lists SPM MFG0 power control at `0x1c001ee8` while the inherited MT6897 probe uses `0x1c001f00`.
+The [vendor GPUFREQ driver](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/gpu/mediatek/gpufreq/v2/gpufreq_mt6886.c#L4477-L4481)
+also skips most direct platform initialization in GPUEB mode. This rules out running the inherited
+GPU probe unchanged, even though some register bases match.
+
+[Open Mapple](https://github.com/open-mapple/mapple_gpu_mali/tree/f893fed9bd8ff26daf1a3303e42b96ac29335b8b)
+documents a no-Vulkan Metal frontend over Mesa and an AIR-to-NIR translator. Its demonstrated
+Mali-G57 path does not prove G610 CSF support. Its GPL-3.0-or-later code is reference only for the
+APSL/MIT port. [Ken-u/Mali](https://github.com/Ken-u/Mali/tree/7167b67ccb20d6c8a29260c0bb1ee30d487617f5)
+provides a closer G610 CSF submission reference, but powers a Rockchip board.
+[MaliMetal](https://github.com/Ken-u/MaliMetal/tree/ed4d549635fe993e3a24c85a63727399521c3ef6)
+proves the alternative Metal-to-PanVK route on G610, not direct Metal on MT6886.
+
+First target: a Zircon-only read-only power/clock snapshot with USB output, skipping GPU MMIO
+unless the verified MT6886 predicates permit it. Next prove one bounded CSF submission and
+read back a GPU-written buffer before enabling a Metal plugin or changing the compositor.
+Keep the CPU renderer available. No native GPU result is claimed yet.
+
+Live Android confirmed the four-core `0xA867` GPU, Valhall architecture `10.8.6` r0p0,
+and reported `cur_freq` of 1,010 MHz. `/proc/gpueb/gpueb_status` exposed GPUEB state in
+Android. The Android boot log separately shows Mali CSF firmware `0x1010000` loading and
+initializing during SurfaceFlinger startup. Working GPUEB in Android does not establish
+that the Mali CSF firmware is initialized at loader handoff. The [GPUFREQ wrapper](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/gpu/mediatek/gpufreq/v2/gpufreq_v2.c#L687-L715)
+sends `CMD_POWER_CONTROL` with both `power_state` and `oppidx` in EB mode; verify both
+fields and the live mailbox layout before sending a native power request.
+
+At loader handoff, the read-only USB snapshot reported `MFG0_PWR_CON=0xc000224d`,
+`MFG1_PWR_CON=0x3112`, `MFG_PLL_CON0=0x15444`, `GPUEB_PC=0xe53c`, and `MBOX_STA=0x0`.
+MFG0's power acknowledgments were set, but MFG1's were clear and the GPU PLL enable bit
+was clear. The GPUEB PC was readable; a single matching sample does not prove firmware
+progress. The probe skipped Mali MMIO, sent no GPUEB commands, and XNU started six cores.
+
+The captured Zircon tree lists `IPI_ID_GPUFREQ` as channel 1 with six 32-bit slots in each
+direction. The [vendor slot allocator](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/gpu/mediatek/gpueb/gpueb_ipi.c#L257-L275)
+places all send slots before receive slots. The 52 send slots put this channel at send slot 4
+and receive slot 56 (addresses `0x13c2fd90` and `0x13c2fe60`). The inherited loader agrees on
+those offsets, the six-word length and doorbell bit 1. That is a layout match, not a live reply.
+The vendor driver registers the reply handler and sends `CMD_INIT_SHARED_MEM` before normal
+queries. `CMD_GET_FREQ_BY_IDX` (1) is a non-power query, but its pre-init behavior is not proven.
+Do not use shared-memory initialization as a blind ping: it changes the firmware's status-buffer
+binding. No mailbox or GPU write was made during this check.
+
+The captured Android tree reserves `0x7d800000 + 0x180000` as `me_GPUEB_SHARED` with `no-map`.
+The GPUEB node repeats the same base and size. Its table puts `MEM_ID_GPUFREQ` first, so the
+status buffer is the first `0x4000` bytes. The [vendor allocator](https://github.com/xiaomi-redmi-note-13p-zircon/android_kernel_xiaomi_zircon/blob/b012af2b60820f7706ed17f08b993739494c7ea9/drivers/gpu/mediatek/gpueb/gpueb_reserved_mem.c#L227-L242)
+assigns offsets cumulatively and logs if the table exceeds the reservation. Here the logger
+entry is `0x180000` bytes after the `0x4000`-byte status entry, so the full table exceeds the
+reservation by `0x4000`. Logger support is disabled in the captured tree. Do not map or clear
+that logger span. Before a live initialization, confirm the same `no-map` reservation in LK's
+handoff tree, use only the status subrange, and keep it reserved until reset.
+The current loader advertises XNU RAM as `0x140000000 + 0xf0000000`; that range does not
+include the GPUEB status buffer. This rules out overlap with XNU's advertised RAM, but does
+not validate the LK reservation. The Android capture is not a substitute for the handoff DTB.
+
+The next slot A boot printed `zircon-gpu: LK no-map reservation matches` before jumping to XNU.
+This verifies the range and `no-map` property in LK's actual handoff tree. The power and clock
+snapshot was unchanged. No GPUEB command was sent; a live mailbox reply is still unverified.
+
+The subsequent mailbox-only slot A boot bound the `0x4000`-byte status buffer and received
+`1010000` kHz for GPU OPP 0 via `CMD_GET_FREQ_BY_IDX`. The loader validated the reply command
+and frequency before logging it. XNU reached userland afterward. This establishes GPUEB
+responsiveness at handoff, not GPU power-on or rendering. The probe did not send
+`CMD_POWER_CONTROL` or access Mali MMIO.
+
+The power-only slot A probe then received `CMD_POWER_CONTROL` count `1` in `9007 us`.
+`MFG1_PWR_CON` changed from `0x3112` to `0xc000000d`, setting both power acknowledgment bits.
+`MFG_PLL_CON0` changed from `0x15444` to `0x15445`, setting the PLL enable bit.
+Releasing the reference returned count `0` in `8518 us` and restored both baseline register
+values. The probe did not touch Mali MMIO, and XNU reached userland afterward. PLL enable
+alone does not prove lock or a working Mali register aperture.
+
+The GPU-ID probe then read `0xa8670004` at `0x13000000` with both MFG1 power acknowledgments
+set, reset deasserted, isolation and clock disable clear, and the PLL enable bit set. Releasing
+the power reference restored `MFG1_PWR_CON=0x3112` and `MFG_PLL_CON0=0x15444`. This verifies
+access to the powered Mali register aperture, not CSF firmware startup or rendering.
+
+Slot B Android supplied its own `mali_csffw.bin` (270336 bytes, firmware version `0x01010000`).
+It stays outside the repository. Live Android lists `0x140000000` through `0x23effffff` as
+System RAM, covering the inherited CSF scratch range `0x180000000` through `0x180ffffff`.
+That confirms the range is RAM, not that it is free during loader handoff.
+Live `/proc/iomem` showed no nested reservation in the scratch range; the first nested
+reservation in that System RAM span starts at `0x234c10000`. At handoff, still check the
+actual LK reservations and loaded image bounds before allowing CSF to write scratch RAM.
+
+The guarded slot A probe started the Mali MCU and read back `0xc0ffee01 0x600dcafe` from
+GPU-mapped memory after `3743 us`. It halted and disabled the MCU, released the GPUEB power
+reference, and restored `MFG1_PWR_CON=0x3112` and `MFG_PLL_CON0=0x15444` before jumping to XNU.
+This proves CSF command execution in the loader. It does not prove Metal rendering under XNU.
+
+The pinned [Duchamp kernel smoke driver](https://github.com/TheFormidable/hakios-xnu-duchamp/blob/2b5834f7a1e17831ff50aa21c66886f445d1cf7c/xnu/files/bsd/dev/redwood_mtkgpu.c) maps a 3 MiB workspace at `0x230000000`, exactly at the end of Zircon's advertised XNU RAM. This does not establish a safe handoff reservation for that workspace. Its power-up check also lacks the Zircon probe's PLL, clock-disable, isolation and reset checks. The [pinned Panthor user client](https://github.com/TheFormidable/hakios-xnu-duchamp/blob/2b5834f7a1e17831ff50aa21c66886f445d1cf7c/docs/panthor-user-client.md) exposes CPU buffers only; it cannot submit a Metal workload.
+
+For the XNU smoke test, reserve the GPU workspace alongside the boot data by extending
+`topOfKernelData`, instead of adopting Duchamp's fixed address at the end of XNU RAM.
+Pass its verified physical address to a Zircon-specific kernel patch. The active kernel
+already calls board driver initialization through `bsd/dev/redwood_input.c`; its UFS driver
+provides a local precedent for `PE_parse_boot_argn` and physical MMIO mapping. Keep this
+smoke test kernel-only: it does not need any user-client ABI or compositor change.
+
+XNU's `arm_vm_init.c` sets `avail_start` from `topOfKernelData`, but still maps the preceding
+boot data in its kernel physical map. That reservation alone does not provide uncached DMA
+memory. The kernel smoke must either use the existing mapping with explicit cache maintenance
+or exclude a verified carveout from XNU RAM before mapping it with device attributes. Do not
+copy Duchamp's uncached alias over RAM still present in Zircon's normal physical map.
+
+The slot A kernel probe reached step 6 over USB-C. XNU started the MCU in `44 us` (CSF
+interface `1.1.0`) and read back `0xc0ffee01 0x600dcafe` after submitting its command stream.
+The reported fault and fatal fields were both zero. The kernel used the reserved normal RAM
+mapping with cache maintenance. This verifies GPU command execution from XNU, not Metal
+rendering or a user-space submission interface.
+
+A later slot A boot reported `mtkgpu: isolated AS1 verdict: step 6 of 6`. The probe reaches
+step 6 only after both GPU-written words match and group termination is acknowledged. AS1 used
+its own page-table root, mapping the ring, readback buffer and suspend storage, not the firmware
+or MCU control pages. This was still a kernel-owned submission, not a user-client or Metal test.
+
+The root-only `RedwoodCSF` smoke test on a subsequent slot A boot returned
+`csf_smoke: GPU readback 0xc0ffee01 0x600dcafe` through IOKit. The CSF log reported
+`extract 0x28`, fault `0`, and fatal `0`. The client triggers a fixed kernel-built
+stream; it does not accept application command buffers. The follow-up slot A boot denied
+UID 501 before root repeated the successful readback. Native Metal rendering remains unverified.
+
+The [xaga GPU port guide](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/docs/GPU-PORT-GUIDE.md)
+separates its G610 CSF driver and Panthor interface from its Metal front end. Its Metal
+render test goes through PanVK, so it is a reference for CSF integration and pixel readback,
+not proof of a direct Metal backend for Zircon.
+
+### 14.34 Panthor queries and fixed CSF completion
+
+On slot A, `panthor_probe` rejected an undersized request, matched the measured
+GPU capabilities and returned flush-ID snapshot `0xffffe0`. The snapshot was
+read while powered; it does not establish live mapping safety. The subsequent
+CSF test required queue extract `0x28` and GPU readback `0xc0ffee01 0x600dcafe`.
+USB-C showed both conditions, with fault and fatal status zero. The stream was
+kernel-built; this does not establish caller-owned submission or Metal rendering.
+
+[Open Mapple's UAPI](https://github.com/open-mapple/mapple_gpu_mali/blob/f893fed9bd8ff26daf1a3303e42b96ac29335b8b/docs/uapi.md)
+uses Panfrost job slots, not CSF. [Mesa Gallium on G610](https://www.collabora.com/news-and-blog/news-and-events/taming-the-panthor-opengl-es-31-conformance-achived-mali-g610.html)
+shows that CSF works through Panthor without a Vulkan translation layer.
+[Ken-u's UAPI](https://github.com/Ken-u/Mali/blob/7167b67ccb20d6c8a29260c0bb1ee30d487617f5/mali_uapi.h)
+separates VM binding, submission and fences. [Linux Panthor](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/panthor/panthor_device.c)
+invalidates flush-ID mappings across power transitions. [Xaga R15](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/patches/README.md)
+records a panic during read-only GPU MMIO probing, so read-only protection
+alone is not evidence that a mapping is safe.
+
+### 14.35 Caller-supplied CSF streams on slot A
+
+`RedwoodPanthor` selector 2 accepted two bounded store-and-wait streams.
+USB-C recorded `0x12345678 0xedcba987` and `0x12345679 0xedcba986`.
+Both consumed `0x28` bytes and reported fault and fatal status zero.
+The userspace probe rejected a 39-byte input and closed cleanly.
+The kernel retains the isolated workspace after failure; this run did not
+exercise timeout teardown, a general Panthor fence, or Metal rendering.
+
+A separate slot A boot rejected a caller stream targeting the firmware's
+queue-input address. Both valid streams still returned the expected words
+and the connection closed normally. This verifies address rejection for
+the bounded selector, not VM ownership enforcement for general submissions.
+
+The live flush-ID mapping returned `0xffffe0`, matching a fresh kernel register
+read. `mprotect` rejected adding write access with `EACCES`. The first test
+failed to unmap with `0xe00002c2`: IOKit looks up the existing mapping on the
+descriptor, and the driver returned a new descriptor on each call. The next
+slot A boot reused the descriptor, unmapped cleanly, and returned both expected
+GPU word pairs. The timed return brought Android up, and `zircontool
+return-fastboot` confirmed Fastboot without button presses. Neither run tested
+the hang watchdog fallback or native Metal rendering.
+
+The two-client probe reached `RedwoodPanthor` on slot A. The flush mapping
+and both bounded submissions passed again. Allocation stopped at selector 3,
+which the baseline driver does not implement. The probe did not reach a bind
+or wait. Android relayed the phone back to Fastboot without button presses.
+
+[Linux Panthor's MMU implementation](https://codebrowser.dev/linux/linux/drivers/gpu/drm/panthor/panthor_mmu.c.html)
+flushes the old mappings before updating an address-space slot. The
+[Mesa CSF batch path](https://github.com/chaotic-cx/mesa-mirror/blob/mesa-25.0.7/src/gallium/drivers/panfrost/pan_csf.c)
+waits for scoreboard work and cleans caches before batch completion. Queue
+extraction alone is not proof of a rendering fence or of visible GPU writes.
+
+The bounded two-client test then passed on slot A. Each client rejected the
+other client's buffer and completion token. Both used GPU VA `0x06000000`;
+USB-C recorded distinct GPU writes `0xa1234567` and `0xb7654321`, zero fault
+and fatal status, and exact readback after submission. The phone returned to
+Fastboot automatically. This does not verify asynchronous rendering fences.
+
+Mesa 25.0.7 linked an iOS `libOSMesa.8.dylib` containing both v7 and v10
+Panfrost screen initializers. GNU `ar` produced archives the Mach-O linker
+could not read; repacking them with `llvm-ar-21 --format=darwin` fixed the
+link. The v10 initializer alone does not establish a usable Panthor backend.
+
+The corrected Mesa build script produced `libOSMesa.8.dylib` (11,478,336
+bytes) and the existing `air_run` probe (8,188,096 bytes). Neither artifact
+has run through Panthor on Zircon. Mesa 25.0.7's `panthor_kmod_dev_create`
+queries GPU and CSIF properties before mapping the flush register. The
+current Darwin DRM shim opens `RedwoodMali` and reports `panfrost`, which
+selects the older job-manager backend even in a build containing v10.
+
+[Xaga's pinned G610 driver](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/tree/mtk/mt6895/drivers/gpu/hakios.mali610.cpp)
+shows the missing kernel contract: VM maps, buffer objects, groups, tiler
+heaps, and timeline completion. Its Darwin shim targets PanVK. It is an ABI
+reference, not evidence that Zircon must route Metal through Vulkan.
+
+The slot A `air_run --require-gpu` probe reached screen creation with
+`clearFragment01` and printed `hardware Gallium screen required; refusing
+software fallback`. This verifies the negative control on Zircon: no pixel
+readback can pass through software in strict mode. No Panthor screen was
+created, and no shader was submitted by this run.
+
+With the one-shot `misc` trigger, `panthor_probe` reported `Mesa GPU
+capability layout matched` and `two-client isolation and fence readback
+passed`. `air_run --require-gpu` still refused software fallback. This
+checks the IOKit capability response, not Mesa device selection or Metal
+rendering. The [Linux v6.12 register map](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/panthor/panthor_regs.h)
+identifies `GPU_REVID` at `0x280`; the GPU ID low bits are not that register.
+
+Before selector 8, the Mesa CSIF probe returned `0xe00002c2` for its
+24-byte query. With selector 8, USB-C logged `Mesa CSIF capability layout
+matched` and `two-client isolation and fence readback passed`. The strict
+AIR probe still refused software fallback. The phone returned to Fastboot.
+
+### 14.36 Why the CSF probe is not a Metal result
+
+The Darwin Mesa patch opens `panfrost` for the existing Bifrost path.
+`tools/mesa/redwood-drm/redwood_drm.c` has no `RedwoodPanthor` service route.
+Mesa 25.0.7's `panthor_kmod_vm_create` creates a signaled sync object for a
+tracked VM before sending `DRM_IOCTL_PANTHOR_VM_CREATE`. The bounded CSF store
+probe exercises neither operation. Matching GPU and CSIF query layouts is
+therefore not sufficient to initialize the Gallium screen.
+
+[Xaga's Mali-G610 driver](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/tree/mtk/mt6895/drivers/gpu/hakios.mali610.c#L7778-L7834)
+implements VM-specific map, unmap, and kernel VA allocation. It is a reference
+for the VM contract, not evidence that Zircon can reuse its MT6895 power setup
+or render Metal frames.
+
+The same Xaga revision also ships a [Mesa 25.0.7 Darwin patch](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/tree/tools/mesa/panfrost-darwin.patch)
+that opens `panthor` and maps the flush ID through IOKit, plus a
+[DRM bridge](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/tree/tools/mesa/hakios-drm/hakios.drm.c)
+with timeline sync operations. Its service is `HakiosGPU`, not
+`RedwoodPanthor`. This refutes the assumption that the Darwin Mesa adapter
+must be written from scratch. Compare the wire contracts before reuse; retain
+Zircon's hardware initialization and do not advertise a Panthor screen until
+its required VM, buffer, and sync operations work.
+
+The slot A retirement run returned `0xa1234567` and `0xb7654321` from
+separate client address spaces. The two-client probe passed after firmware
+group termination and MMU park were made prerequisites for returning a
+fence. This verifies the successful retirement path for bounded stores, not
+arbitrary VM teardown. `air_run --require-gpu` still refused software
+fallback. The phone returned to Fastboot on slot A.
+
+The next slot A run also unmapped the probe target after MMU park. A second
+submission on the same client remapped it and returned `0x5edcba98` with
+fault and fatal status both zero. The probe rejected the previous fence.
+Strict AIR still found no hardware Gallium screen. This verifies reuse of
+the bounded probe mapping, not general client-owned VM teardown.
+
+A later slot A run replaced the fixed probe target with a pinned
+`IOBufferMemoryDescriptor` owned by each client. Two-client isolation and
+repeat submission passed again: `0x5edcba98`, fault 0, fatal 0. Successful
+MMU park and unmap permit release on close; the failure quarantine was not
+exercised on hardware. Strict AIR still refused software fallback.
+
+The high-VA probe subsequently rebound one pinned buffer from `0x1001ff000`
+to `0x1001fe000`. The USB-C log printed both addresses after the stale-fence
+check and the exact `0x5edcba98` readback; GPU fault and fatal status were
+both zero. This proves bounded rebinding above 4 GiB. Selector 4 still only
+records a single probe VA; it does not implement Mesa's multi-object
+`DRM_IOCTL_PANTHOR_VM_BIND` contract. Strict AIR still refused software
+fallback.
+
+The explicit-unbind run confirmed that submission to the former VA fails
+while unbound. Rebinding to `0x1001fe000` then returned `0x5edcba98` with
+fault and fatal status both zero. This checks the probe's logical binding;
+it does not exercise persistent GPU mappings or a multi-operation bind.
+
+Xaga's `mali_uvm_alloc_pt` and `mali_uvm_find_pt` track table pages per VM
+instead of accepting any descriptor within the firmware table pool. Its
+`mali_uvm_map_pas_locked` marks the VM unusable after a partial mapping
+failure. Zircon's Mesa path needs per-VM table ownership and an explicit
+failure policy before exposing general mappings. The bounded probe's
+successful retirement is not proof that either property holds for Mesa.
+
+A later slot A run verified 64 consecutive bounded GPU retirements with
+exact readback. Each successful call parks the address space, removes the
+target mapping, and returns its root's table pages to the pool. The same
+USB-C capture still reports `air_run: hardware Gallium screen required;
+refusing software fallback`. This rules out the bounded probe table pool
+as a limit on repeated stores; it does not verify persistent Mesa VM
+bindings, shader submission, or rendering.
+
+The [Linux Panthor MMU implementation](https://codebrowser.dev/linux/linux/drivers/gpu/drm/panthor/panthor_mmu.c.html)
+tracks VM activity separately from bind lifetime: an idle VM can retain its
+address-space slot. This rules out treating job completion as implicit unbind
+for Mesa. Zircon's bounded probe retires its slot after each store; a later
+slot A run passed all 64 retirements with each CPU backing page mapped as
+4 KiB GPU pages. Strict AIR still found no hardware Gallium screen.
+
+[Ken-u/Mali's pinned VM implementation](https://github.com/Ken-u/Mali/blob/7167b67ccb20d6c8a29260c0bb1ee30d487617f5/Mali.cpp#L1220-L1300)
+records VA ranges, BO offsets, and BO references independently of submission.
+Its VM destroy selector rejects VMs still owned by a group. These interfaces
+are useful references, but its unmap drops BO references before flushing.
+Do not carry that ordering into Zircon: retain backing until group retirement
+and MMU invalidation succeed. The RK3588 power path does not transfer.
+
+For the Mesa port, distinguish private offscreen buffers from IOSurface
+presentation. The pinned [Xaga Darwin Mesa patch](https://github.com/lizi600jin/hakios-xaga/blob/1df2b81b54458ecc7c2209aebec9f4d44ed6508d/tree/tools/mesa/panfrost-darwin.patch)
+uses a BO-local timeline syncobj for imported IOSurfaces and bypasses Linux
+implicit dma-buf synchronization on Darwin. Its separate DRM bridge forwards
+sync-file import/export to the kernel. A successful offscreen readback cannot
+validate cross-process IOSurface ordering; presentation must be verified
+separately before claiming accelerated UI.
+
+### 14.37 Native Metal on zircon: registered device, exact pixels and panel output
+
+The first registered draw crashed in `MTLAddDevice`. The estimated entry was
+`0x181a1b380`; `dladdr` resolved the entry to `0x181a1b368`. Calling the entry
+rather than jumping 24 bytes into the function made `MTLCreateSystemDefaultDevice()`
+return `RedwoodMetalDevice` in the test process.
+
+The [Panthor heap implementation](https://codebrowser.dev/linux/linux/drivers/gpu/drm/panthor/panthor_heap.c.html)
+links initial chunks and clears the context. Reserving a group alone did not
+suffice: Mesa requested five 2 MiB chunks. The strict Mali-G610 test retired a
+456-byte draw with zero fault and fatal status. Metal status 4 alone was not
+proof: `clearFragment20` returned zeros with an unsigned target. Matching AIR's
+signed target produced `928b847d aea7a099 cac3bcb5 e6dfd8d1` on attachment 2.
+
+The panel test drew 64 of 64 shaders. All 1,192,320 mosaic pixels matched.
+The test checked 112 colour and 48 clear target pairs, not the 96 integer
+pairs. The framebuffer copy compared equal and the owner saw the palette.
+This proves GPU rendering and CPU presentation, not accelerated SpringBoard.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

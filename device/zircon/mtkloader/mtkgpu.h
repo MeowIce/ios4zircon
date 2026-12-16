@@ -250,7 +250,7 @@ static int gpu_state(void)
  * LK reserved for it, which LK writes into the gpueb node as gpueb_mem_addr and gpueb_mem_size; the page is zeroed
  * first, as Linux does. Android repeats all of this when it boots after the probe.
  */
-#if GPU_PROBE >= 2 || XNU_GPU
+#if GPU_PROBE >= 2 || XNU_GPU || ZIRCON_GPU_MAILBOX
 
 #define GPUEB_SMEM              0x13c2fd80ULL
 #define GPUEB_MBOX_SEND_STA     0x13c62000ULL
@@ -367,7 +367,100 @@ static int gpufreq_ipi(const uint32_t msg[GPUFREQ_WORDS], uint32_t ans[GPUFREQ_W
 	return 1;
 }
 
-#if GPU_PROBE >= 3
+#if ZIRCON_GPU_MAILBOX == 3
+static void gpu_csf_boot(void);
+#endif
+#if ZIRCON_GPU_MAILBOX
+static void zircon_gpu_mailbox(int reserved, int csf_safe)
+{
+	uint64_t base, size;
+	uint32_t msg[GPUFREQ_WORDS] = {CMD_INIT_SHARED_MEM}, ans[GPUFREQ_WORDS];
+	const uint32_t pin = 1u << GPUFREQ_PIN;
+
+	if (!reserved || !gpueb_mem_from_dtb(&base, &size) ||
+	    base != 0x7d800000ULL || size != 0x180000ULL ||
+	    ((rd32(GPUEB_MBOX_SEND_STA) | rd32(GPUEB_MBOX_RECV_STA)) & pin)) {
+		out("zircon-gpu: mailbox test skipped (reservation or channel state)\n");
+		return;
+	}
+	for (uint32_t i = 0; i < GPUFREQ_MEM_SIZE; i += 4) {
+		wr32(base + i, 0);
+	}
+	dcache_clean_range(base, GPUFREQ_MEM_SIZE);
+	msg[2] = (uint32_t)base;
+	msg[4] = GPUFREQ_MEM_SIZE;
+	out("zircon-gpu: binding GPUFREQ status buffer\n");
+	if (!gpufreq_ipi(msg, ans) || ans[0] != msg[0] || ans[2] != 0) {
+		out("zircon-gpu: status binding not confirmed\n");
+		return;
+	}
+	msg[0] = 1; /* CMD_GET_FREQ_BY_IDX */
+	msg[1] = 1; /* TARGET_GPU */
+	msg[2] = msg[4] = 0;
+	out("zircon-gpu: querying GPU OPP 0\n");
+	if (gpufreq_ipi(msg, ans) && ans[0] == msg[0] && ans[2] > 0 && ans[2] <= 2000000u) {
+		out("zircon-gpu: verified frequency reply kHz=");
+		out_dec(ans[2]);
+		out("\n");
+	} else {
+		out("zircon-gpu: frequency reply not verified\n");
+		return;
+	}
+#if ZIRCON_GPU_MAILBOX >= 2
+#if ZIRCON_GPU_MAILBOX == 3
+	if (!csf_safe) {
+		out("zircon-gpu: CSF scratch not verified; skipping\n");
+		return;
+	}
+#else
+	(void)csf_safe;
+#endif
+	msg[0] = CMD_POWER_CONTROL;
+	msg[1] = 0;
+	msg[2] = 1; /* POWER_ON */
+	msg[3] = UINT32_MAX; /* Keep current OPP. */
+	out("zircon-gpu: requesting power on\n");
+	if (!gpufreq_ipi(msg, ans) || ans[0] != msg[0] || (int32_t)ans[2] <= 0) {
+		out("zircon-gpu: power-on reply not verified\n");
+		return;
+	}
+	uint32_t mfg1 = rd32(0x13f91070ULL), pll = rd32(0x13fa0008ULL);
+	out("zircon-gpu: powered MFG1_PWR_CON=");
+	out_hex(mfg1);
+	out(" MFG_PLL_CON0=");
+	out_hex(pll);
+	out("\n");
+	/* Both acknowledgments and reset deasserted; isolation and clock disable clear. */
+	if ((mfg1 & 0xc0000013u) == 0xc0000001u && (pll & 1u)) {
+		out("zircon-gpu: Mali GPU_ID=");
+		uint32_t id = rd32(0x13000000ULL);
+		out_hex(id);
+		out("\n");
+#if ZIRCON_GPU_MAILBOX == 3
+		if (id == 0xa8670004u) {
+			gpu_csf_boot();
+		}
+#endif
+	} else {
+		out("zircon-gpu: readiness check failed; Mali MMIO skipped\n");
+	}
+	msg[2] = 0; /* POWER_OFF: release this probe's reference. */
+	out("zircon-gpu: releasing power reference\n");
+	if (!gpufreq_ipi(msg, ans) || ans[0] != msg[0] || (int32_t)ans[2] < 0) {
+		out("zircon-gpu: power release not verified\n");
+	} else {
+		out("zircon-gpu: released MFG1_PWR_CON=");
+		out_hex(rd32(0x13f91070ULL));
+		out(" MFG_PLL_CON0=");
+		out_hex(rd32(0x13fa0008ULL));
+		out("\n");
+	}
+#endif
+}
+#endif
+#endif /* GPU mailbox helpers */
+
+#if GPU_PROBE >= 3 || ZIRCON_GPU_MAILBOX == 3
 /*
  * GPU_PROBE=3: with the GPU on, boot its MCU on the CSF firmware, as Linux's panthor does (panthor_fw.c, panthor_mmu.c,
  * panthor_gpu.c; register names from panthor_regs.h): the firmware (Isaac's own phone's mali_csffw.bin, the payload's
@@ -626,7 +719,7 @@ static uint64_t csf_load(const uint8_t *fw, uint32_t fw_size)
 		}
 		off += esz;
 	}
-#if GPU_PROBE >= 4
+#if GPU_PROBE >= 4 || ZIRCON_GPU_MAILBOX == 3
 	if (csf_nsec >= CSF_MAX_SECTIONS || next + 0x1000ULL * CSF_JOB_PAGES > CSF_SEC_POOL_END) {
 		out("  no room for the job's pages\n");
 		return 0;
@@ -702,7 +795,7 @@ static void csf_stop(void)
 	plog_flush();
 }
 
-#if GPU_PROBE >= 4
+#if GPU_PROBE >= 4 || ZIRCON_GPU_MAILBOX == 3
 static uint64_t csf_cs_instr(uint32_t op, uint64_t data)
 {
 	return ((uint64_t)op << 56) | (data & 0x00ffffffffffffffULL);
@@ -1037,7 +1130,7 @@ static void gpu_csf_boot(void)
 			out(" us (GLB_ACK ");
 			out_hex(rd32(outp));
 			out(")\n");
-#if GPU_PROBE >= 4
+#if GPU_PROBE >= 4 || ZIRCON_GPU_MAILBOX == 3
 			plog_flush();
 			csf_job(ctl, in, outp);
 #endif
@@ -1066,8 +1159,9 @@ static void gpu_csf_boot(void)
 	csf_faults();
 	csf_stop();
 }
-#endif /* GPU_PROBE >= 3 */
+#endif /* CSF firmware probe */
 
+#if GPU_PROBE >= 2 || XNU_GPU
 static void gpu_power_test(void)
 {
 	uint64_t mem = 0, mem_size = 0;

@@ -11,6 +11,7 @@ fn main() {
         "--help" | "-h" | "help" => help(),
         "boot-log" | "panic" => boot_log(&args[1..], cmd == "panic"),
         "usb-log" => usb_log(&args[1..]),
+        "return-fastboot" => return_fastboot(&args[1..]),
         "doctor" => doctor(),
         "image" => image(&args[1..]),
         other => {
@@ -29,6 +30,7 @@ fn help() {
          boot-log   read and decode the loader/XNU console from ramoops (root adb)\n  \
          panic      boot-log, filtered to the last panic\n  \
          usb-log    stream boot logs over WinUSB into an append-only file\n  \
+         return-fastboot wait for Android after an XNU test, then enter Fastboot\n  \
          doctor     check platform.h values against the live device tree\n  \
          image      pack a loader in front of Android's kernel (header v4) or unpack a boot image\n"
     );
@@ -130,6 +132,53 @@ fn image(args: &[String]) {
     eprintln!("zircontool: no python3 on PATH; image packing needs it");
     exit(1);
 }
+fn return_fastboot(args: &[String]) {
+    use std::time::{Duration, Instant};
+
+    let [flag, serial, limit] = args else {
+        eprintln!("usage: zircontool return-fastboot --serial <serial> <timeout-seconds>");
+        exit(2);
+    };
+    let Ok(seconds @ 1..=3600) = limit.parse::<u64>() else {
+        eprintln!("zircontool: timeout must be 1–3600 seconds");
+        exit(2);
+    };
+    if flag != "--serial" || serial.is_empty() {
+        eprintln!("zircontool: return-fastboot requires an explicit --serial");
+        exit(2);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    for (tool, args) in [
+        ("adb", &["wait-for-device"][..]),
+        ("adb", &["reboot", "bootloader"][..]),
+        ("fastboot", &["getvar", "product"][..]),
+    ] {
+        let result = (|| -> std::io::Result<()> {
+            if Instant::now() >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            let mut child = Command::new(tool).args(["-s", serial]).args(args).spawn()?;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() { Ok(()) } else { Err(std::io::Error::other(status.to_string())) };
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let _ = child.kill();
+                    child.wait()?;
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            }
+        })();
+        if let Err(error) = result {
+            eprintln!("zircontool: {tool} {}: {error}", args.join(" "));
+            exit(1);
+        }
+    }
+}
+
 fn usb_log(args: &[String]) {
     let usage = "usage: zircontool usb-log --output <file>";
     let mut output = None;
