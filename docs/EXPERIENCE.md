@@ -1455,6 +1455,16 @@ sustained more than 11 frames per second in those intervals. The later freeze fo
 The detector saw eight alternating frames before the fault and 51 of 51 after it. The
 post-fault flicker alone cannot explain the earlier icon flicker.
 
+### 14.39 Wallpaper and Control Center are distinct failures
+
+The JPEG run rejected `fixed_frag_lph_cph` for a depth store without a depth attachment.
+[Metal validation](https://github.com/gpuweb/gpuweb/issues/3728) rules out simply dropping that
+check. The replacement image, cropped to 1125 × 2436 and encoded as opaque RGB PNG, displayed
+correctly. The Control Center run logged successful tiler retries, then 65536-byte allocations
+failed with `0xe00002ca`. [XNU IOReturn.h](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReturn.h)
+defines this as a generic I/O error, not proof of memory exhaustion. A quarantined client also
+returns it. The first failing GPU operation was not captured.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

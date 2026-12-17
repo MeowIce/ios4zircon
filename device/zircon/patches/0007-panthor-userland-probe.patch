@@ -501,7 +501,7 @@ index 6c6b503..99856e7 100644
     /* One target per render target the shader writes: a shader whose outputs
      * outnumber the framebuffer's attachments draws nothing at all, which
 diff --git a/tools/mesa/redwood-drm/redwood_drm.c b/tools/mesa/redwood-drm/redwood_drm.c
-index 4c75fb0..6efc3c6 100644
+index 4c75fb0..e21c4e9 100644
 --- a/tools/mesa/redwood-drm/redwood_drm.c
 +++ b/tools/mesa/redwood-drm/redwood_drm.c
 @@ -20,7 +20,9 @@
@@ -583,7 +583,7 @@ index 4c75fb0..6efc3c6 100644
  	return dup(connection_fd);
  }
  
-@@ -383,11 +416,333 @@ parked_put(uint32_t handle)
+@@ -383,11 +416,334 @@ parked_put(uint32_t handle)
  	return kept;
  }
  
@@ -718,8 +718,9 @@ index 4c75fb0..6efc3c6 100644
 +		}
 +		t->point = sync.timeline_value;
 +		t->signaled = true;
-+		fprintf(stderr, "panthor: %s retired %llu point %llu\n", setup ? "setup" : "draw",
-+		    (unsigned long long)completed, (unsigned long long)t->point);
++		if (setup || completed == 1 || !(completed % 1024))
++			fprintf(stderr, "panthor: %s retired %llu point %llu\n", setup ? "setup" : "draw",
++			    (unsigned long long)completed, (unsigned long long)t->point);
 +		return 0;
 +	}
 +	if (request == DRM_IOCTL_PANTHOR_GROUP_CREATE) {
@@ -917,7 +918,7 @@ index 4c75fb0..6efc3c6 100644
  	if (mali && (request & 0xff) == 0x42 && IOCPARM_LEN(request) >= sizeof(struct panfrost_create) &&
  	    parked_take(arg)) {
  		return 0;
-@@ -466,11 +821,11 @@ drmGetVersion(int fd)
+@@ -466,11 +822,11 @@ drmGetVersion(int fd)
  	(void)fd;
  	if (version != NULL) {
  		version->version_major = 1;
@@ -932,7 +933,7 @@ index 4c75fb0..6efc3c6 100644
  		version->desc_len = (int)strlen(version->desc);
  	}
  	return version;
-@@ -514,7 +869,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
+@@ -514,7 +870,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
  	void *address;
  
  	(void)fd;
@@ -942,7 +943,7 @@ index 4c75fb0..6efc3c6 100644
  		return redwood_drm_map_new(handle, size);
  	}
  	pthread_mutex_lock(&maps_lock);
-@@ -586,8 +942,8 @@ void
+@@ -586,8 +943,8 @@ void
  redwood_drm_unmap(int fd, uint32_t handle, void *address)
  {
  	(void)fd;
@@ -953,7 +954,7 @@ index 4c75fb0..6efc3c6 100644
  	}
  	IOConnectUnmapMemory64(connection, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
  }
-@@ -647,6 +1003,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
+@@ -647,6 +1004,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
  int
  drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  {
@@ -975,7 +976,7 @@ index 4c75fb0..6efc3c6 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -659,6 +1030,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
+@@ -659,6 +1031,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  int
  drmSyncobjDestroy(int fd, uint32_t handle)
  {
@@ -990,7 +991,7 @@ index 4c75fb0..6efc3c6 100644
  	(void)fd;
  	(void)handle;
  	return mali ? 0 : none();
-@@ -668,6 +1047,15 @@ int
+@@ -668,6 +1048,15 @@ int
  drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  {
  	(void)fd;
@@ -1006,7 +1007,7 @@ index 4c75fb0..6efc3c6 100644
  	for (uint32_t i = 0; mali && i < count; i++) {
  		syncobj_seq[handles[i] % FENCES] = 0;
  	}
-@@ -677,6 +1065,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
+@@ -677,6 +1066,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  int
  drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
  {
@@ -1014,7 +1015,7 @@ index 4c75fb0..6efc3c6 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -732,13 +1121,35 @@ int
+@@ -732,13 +1122,35 @@ int
  drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned count, int64_t timeout, unsigned flags,
      uint32_t *first)
  {
@@ -1051,7 +1052,7 @@ index 4c75fb0..6efc3c6 100644
  	(void)fd;
  	(void)dst_point;
  	(void)src_point;
-@@ -756,6 +1167,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
+@@ -756,6 +1168,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
  	uint32_t request[2] = { handle, 0 };
  
  	(void)fd;

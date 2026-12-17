@@ -55,7 +55,7 @@ SOFTWARE.
  	redwood_mtkcam_init();
 --- /dev/null
 +++ b/bsd/dev/redwood_mtkgpu.c
-@@ -0,0 +1,1266 @@
+@@ -0,0 +1,1267 @@
 +/*
 + * duchamp (POCO X6 Pro, MT6897): the GPU, a Mali-G615 MC6, brought up from the kernel. Only with boot-arg mtkgpu=1:
 + * every address below belongs to this phone.
@@ -863,7 +863,7 @@ SOFTWARE.
 +		panthor_snapshot[4] = (cs_features & 0xff) + 1;
 +		panthor_snapshot[5] = (cs_features >> 8) & 0xff;
 +	}
-+	printf("mtkgpu: caps streams %u work registers %u scoreboard slots %u\n",
++	if (!stream) printf("mtkgpu: caps streams %u work registers %u scoreboard slots %u\n",
 +	    mg_rd(csg_ctl, 0x14), (cs_features & 0xff) + 1, (cs_features >> 8) & 0xff);
 +	/* The job root must not map firmware or MCU control pages. */
 +	uint64_t job_root = probe_roots[as - 1];
@@ -998,7 +998,7 @@ SOFTWARE.
 +	ran = extracted && mg_rd(cso, 0x80) == 0 && mg_rd(cso, 0x84) == 0 &&
 +	    mg_readback[0] == (stream ? (uint32_t)stream[1] : JOB_MAGIC0) &&
 +	    mg_readback[1] == (stream ? (uint32_t)stream[2] : JOB_MAGIC1);
-+	printf("mtkgpu: the command stream %s: target %#x %#x, extract %#x, CS ack %#x, fault %#x, fatal %#x\n",
++	if (!stream || !ran) printf("mtkgpu: the command stream %s: target %#x %#x, extract %#x, CS ack %#x, fault %#x, fatal %#x\n",
 +	    ran ? "RAN ON THE GPU" : "did not run", mg_rd(target, 0), mg_rd(target, 4), mg_rd(qout, 0), mg_rd(cso, 0),
 +	    mg_rd(cso, 0x80), mg_rd(cso, 0x84));
 +
@@ -1134,6 +1134,7 @@ SOFTWARE.
 +		if (mg_as_park(slot + 2)) error = 0;
 +		else mg_fail("client address space could not be parked");
 +	}
++	if (error) printf("mtkgpu: AS%u batch %u words stopped: %s\n", slot + 2, count, mg_failure);
 +	if (error) redwood_keep("mtkgpu: AS%u batch %u words stopped: %s", slot + 2, count, mg_failure);
 +	__atomic_store_n(&panthor_busy, 0, __ATOMIC_RELEASE);
 +	return error;
@@ -1324,7 +1325,7 @@ SOFTWARE.
 +}
 --- /dev/null
 +++ b/iokit/Kernel/RedwoodCSF.cpp
-@@ -0,0 +1,545 @@
+@@ -0,0 +1,548 @@
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOLocks.h>
@@ -1432,6 +1433,7 @@ SOFTWARE.
 +		uint64_t *pages;
 +		bool shader;
 +		bool noMap;
++		bool cpuExposed;
 +		IOBufferMemoryDescriptor *backing;
 +	} *buffers;
 +	unsigned count;
@@ -1473,7 +1475,7 @@ SOFTWARE.
 +	{
 +		for (unsigned i = 0; i < count; ++i) {
 +			Buffer &b = buffers[i];
-+			if (b.va && !b.noMap) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
++			if (b.va && b.cpuExposed) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
 +		}
 +	}
 +
@@ -1525,6 +1527,7 @@ SOFTWARE.
 +			}
 +			b.size = bytes;
 +			b.noMap = selector == 12 && in[1];
++			b.cpuExposed = false;
 +			b.va = 0;
 +			b.handle = __atomic_add_fetch(&panthorSerial, 1, __ATOMIC_RELAXED);
 +			b.pages = IONew(uint64_t, bytes / PAGE_SIZE);
@@ -1544,8 +1547,8 @@ SOFTWARE.
 +				return error;
 +			}
 +			bzero(b.backing->getBytesNoCopy(), bytes);
-+			// GPU-only buffers have no user mapping. Publish the initial zeroing once.
-+			if (b.noMap) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), bytes);
++			// Publish zeros once. Only CPU-exposed buffers need per-submit maintenance.
++			FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), bytes);
 +			ownsSlot = true;
 +			++count;
 +			memcpy(args->structureOutput, &b.handle, sizeof(b.handle));
@@ -1738,6 +1741,7 @@ SOFTWARE.
 +				for (unsigned i = 0; i < count; ++i) {
 +					if (buffers[i].handle != type || buffers[i].noMap) continue;
 +					*options = kIOMapDefaultCache;
++					buffers[i].cpuExposed = true;
 +					buffers[i].backing->retain();
 +					*memory = buffers[i].backing;
 +					result = kIOReturnSuccess;
