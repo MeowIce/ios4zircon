@@ -1110,7 +1110,7 @@ index 8d5ea75..07f8386 100755
  		ln -s libOSMesa.8.dylib root/lib/libredwoodair.dylib
  		# QC_METALLIB=FILE: QuartzCore's shaders in AIR for CoreAnimation's Metal renderer (boot-arg
 diff --git a/userland/src/inject.c b/userland/src/inject.c
-index 60c07ac..6f8ee8f 100644
+index 60c07ac..72f95ff 100644
 --- a/userland/src/inject.c
 +++ b/userland/src/inject.c
 @@ -591,6 +591,32 @@ keep_metal_from_core_animation(void)
@@ -1156,20 +1156,21 @@ index 60c07ac..6f8ee8f 100644
  	}
  	orig_detect_displays(server, selector);
  }
-@@ -1108,6 +1135,12 @@ window_server_keeps_opengl_es(void)
+@@ -1108,6 +1135,13 @@ window_server_keeps_opengl_es(void)
  	IMP original;
  
  	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "camtl=1") != NULL) {
 +		compositor_metal = strcmp(getprogname(), "backboardd") == 0 && strstr(arguments, "mtkgpu=2");
 +		if (compositor_metal) {
 +			setenv("RWA_REQUIRE_PANTHOR", "1", 1);
-+			setenv("pan_csf_initial_chunks", "16", 1);
++			setenv("pan_csf_chunk_size", "8388608", 1);
++			setenv("pan_csf_initial_chunks", "4", 1);
 +			setenv("PAN_MESA_DEBUG", "linear,nocache", 1);
 +		}
  		say("redwood: camtl=1: CoreAnimation may have the Metal device\n");
  		give_quartzcore_its_shaders();
  		if (strstr(arguments, "bbd_prof=1") != NULL) {
-@@ -1115,7 +1148,7 @@ window_server_keeps_opengl_es(void)
+@@ -1115,7 +1149,7 @@ window_server_keeps_opengl_es(void)
  
  			pthread_create(&profiler, NULL, prof_main, NULL);
  		}
@@ -1178,6 +1179,55 @@ index 60c07ac..6f8ee8f 100644
  	}
  	cls = objc_getClass("CAWindowServer");
  	method = cls ? class_getInstanceMethod(cls, sel_registerName("_detectDisplays")) : NULL;
+diff --git a/userland/src/metal/texture.cpp b/userland/src/metal/texture.cpp
+index 64077ea..1aa90e6 100644
+--- a/userland/src/metal/texture.cpp
++++ b/userland/src/metal/texture.cpp
+@@ -381,33 +381,22 @@ rwm_texture_sync_surface(struct rwm_texture *texture, char *why, size_t why_size
+ 	if (surface == nullptr || air->texture_read == nullptr) {
+ 		return 0;
+ 	}
+-	/* one buffer per call: the window server commits from more than one thread, and a buffer
+-	   shared between them was freed under a copy (signal 11 in memmove) */
+-	block scratch((uint8_t *)malloc(row * rows));
+-
+-	if (scratch == nullptr || air->texture_read(texture->texture, 0, 0, origin, size, scratch.get(),
+-						     row /* bytes per row */, inner, sizeof(inner)) != 0) {
+-		snprintf(why, why_size, "the frame could not be read: %s", inner);
+-		return -1;
+-	}
+-
+ 	surface_lock lock(surface, 0);
+-
+ 	if (!lock.held()) {
+ 		snprintf(why, why_size, "the surface could not be locked");
+ 		return -1;
+ 	}
+-	/* a surface without planes answers the plane calls with zero: the whole-surface ones */
+-	const bool planar = IOSurfaceGetPlaneCount(surface) > 0;
+-	uint8_t *base = (uint8_t *)(planar ? IOSurfaceGetBaseAddressOfPlane(surface, 0)
+-					   : IOSurfaceGetBaseAddress(surface));
+-	const size_t pitch = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 0) : IOSurfaceGetBytesPerRow(surface);
+-	const size_t height = planar ? IOSurfaceGetHeightOfPlane(surface, 0) : IOSurfaceGetHeight(surface);
+-	const size_t alloc = IOSurfaceGetAllocSize(surface), copy = row < pitch ? row : pitch;
+-
+-	for (size_t y = 0; base != nullptr && pitch != 0 && y < rows && y < height &&
+-	     y * pitch + copy <= alloc; y++) {
+-		memcpy(base + y * pitch, scratch.get() + y * row, copy);
++	const plane dst = plane_of(surface, 0);
++	if (texel_bytes(texture->shape.pixel_format) != 4 || dst.width < size[0] ||
++	    !covers(surface, dst, row, rows)) {
++		snprintf(why, why_size, "the frame does not fit the destination surface");
++		return -1;
++	}
++	// Mesa reads row by row. Use the locked surface pitch, including padding.
++	if (air->texture_read(texture->texture, 0, 0, origin, size, const_cast<uint8_t *>(dst.base),
++	                      dst.row, inner, sizeof(inner)) != 0) {
++		snprintf(why, why_size, "the frame could not be read: %s", inner);
++		return -1;
+ 	}
+ 	return 0;
+ }
 diff --git a/userland/src/metal_drv_test.m b/userland/src/metal_drv_test.m
 index 7d3fa25..b049508 100644
 --- a/userland/src/metal_drv_test.m
@@ -1382,7 +1432,7 @@ index 7d3fa25..b049508 100644
 +     * idea. */
 ++#if defined(__APPLE__) && PAN_ARCH >= 10
 ++   /* Keep the validated stream in its root chunk; the transport rejects jumps. */
-++   if (unlikely(batch->draw_count >= 32)) {
+++   if (unlikely(batch->draw_count >= 16)) {
 ++#else
 +    if (unlikely(batch->draw_count > 10000)) {
 ++#endif
