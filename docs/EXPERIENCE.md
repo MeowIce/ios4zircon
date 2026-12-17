@@ -1424,6 +1424,37 @@ The test checked 112 colour and 48 clear target pairs, not the 96 integer
 pairs. The framebuffer copy compared equal and the owner saw the palette.
 This proves GPU rendering and CPU presentation, not accelerated SpringBoard.
 
+### 14.38 Native Metal compositor on 20H392
+
+The first compositor image missed the 20H392 `_detectDisplays` address, `0x1884e3150`.
+The window-server overlay restored device registration. Without the UIKit session overlay,
+launchd rejected Preferences with error 134 before it could run. This was not an app crash.
+
+[Panthor's firmware interface](https://codebrowser.dev/linux/linux/drivers/gpu/drm/panthor/panthor_fw.h.html)
+identifies bit 26 in the request/acknowledgement difference as tiler OOM. The stalled stream
+had `CS ack 0x4000001` with zero fault and fatal status. Those two zeros did not mean the
+GPU was idle. The [Linux scheduler](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/panthor/panthor_sched.c)
+returns zero heap bounds when growth is unavailable so firmware can reclaim fragments or
+invoke Mesa's incremental renderer. The fixed heap uses 16 chunks of 2 MiB each.
+
+The old 112-page table pool filled. The 4 MiB workspace holds 320 table pages and a 64 KiB
+ring. A 32,760-byte submission was rejected before a later stream reported fatal `0x49`
+([invalid instruction](https://lists.freedesktop.org/archives/dri-devel/2023-February/390214.html)).
+These were separate observations. With Mesa v10 batches capped at 32 draws, a timed boot
+logged 1,843 distinct draw retirements, 66 tiler OOM recoveries and no recorded submission
+failure or compositor exit. This is not a frame rate. The owner saw scrolling, Settings and
+blur. The owner confirmed opening and dismissing Spotlight and scrolling to App Library
+and back. A still reached `_SBWallpaperSecureWindow` at 375×812. The RGB control chart
+showed red, green and blue in order and a black-to-white ramp. This rules out a simple
+red/blue swap, not a brightness difference. The wave artwork itself has hard boundaries.
+
+With five framebuffer workers, 51 frames in 5,012 ms took 12,118 µs each in the driver,
+compared with 20,655 µs for 51 frames in 5,022 ms on the previous profile. Neither run
+sustained more than 11 frames per second in those intervals. The later freeze followed
+`AS2 stream 3176 extract 0xc18 req 0x501 ack 0x40000001 OOM 1 fault 0 fatal 0x49`.
+The detector saw eight alternating frames before the fault and 51 of 51 after it. The
+post-fault flicker alone cannot explain the earlier icon flicker.
+
 ## 15. The dyld blocker, measured precisely (2026-12-11, after section 14)
 
 Section 14 pointed at the shared region. This is what was done with that, and what it showed.

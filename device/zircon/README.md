@@ -121,6 +121,22 @@ patch -d "${MESA_SRC:?}" -p1 < "$HAKIOS_ROOT/tools/mesa/panthor-flush.patch"
 The probe checks the GPU and CSIF query layouts, the read-only flush ID
 mapping, and bounded command-stream readback. It does not verify rendering.
 
+For the experimental 20H392 compositor, apply the Panthor userland patch before
+`0006-window-server-20H392.patch` and `0007-uikit-session.patch`. Keep the SpringBoard
+patch and both injection entries described above. Build the patched Panfrost Mesa library
+and set `GL=1 METAL=1` for the ramdisk. Set `QC_METALLIB` to the local 20H392
+`System/Library/Frameworks/QuartzCore.framework/default.metallib` and set
+`ZIRCON_WALLPAPER` to the absolute path of `device/zircon/waves.png` or another local still.
+SpringBoard loads it by content from `/redwood/share/wallpaper.jpg`. `sb_wallpaper=0`
+disables the still. This does not enable animated posters.
+
+Use the matching loader and XNU overlay together. The loader needs `ZIRCON_GPU_SNAPSHOT=1`,
+`ZIRCON_GPU_MAILBOX=4`, a local `gpufw` payload entry and `camtl=1` in `XNU_EXTRA_ARGS`.
+It reserves 4 MiB and passes `mtkgpu_mb=4`. The compositor path admits the launchd-started
+`backboardd` executable, not all mobile processes. Confirm `Panthor screen Mali-G610
+(Panfrost) via RedwoodPanthor`, GPU retirements and framebuffer swaps together. The panel
+copy still uses the CPU. See [hardware results](../../docs/EXPERIENCE.md#1438-native-metal-compositor-on-20h392).
+
 ## USB-C logging in XNU
 
 A loader with USB support can only stream until handoff unless the **same XNU tree used for the
