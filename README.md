@@ -16,10 +16,20 @@ dumps.
 
 **Bring-up goal reached:** native XNU boots iOS 16.7.16 (20H392) to an interactive Home Screen on
 Redmi Note 13 Pro+ 5G. Settings opens and scrolls, and General → About displays device information.
-The Lock Screen and swipe to unlock have not been independently verified.
+The Lock Screen, swipe to unlock, tap to wake and keyboard input work. Control Center opened
+without a compositor restart on the latest retest. Connectivity toggles have caused freezes;
+some Settings pages still crash and the volume buttons do not work.
 
-Debug boots have taken over 15 minutes. Some icons are missing, some Settings pages crash, and
-Control Center can freeze when toggling Airplane Mode, Personal Hotspot or AirDrop.
+### Native Metal on zircon (2026-12-17)
+
+On model `23090RA98G`, Core Animation renders the iOS interface through Redwood Metal, Mesa
+Panfrost and Panthor on the Mali-G610 MC4. The CPU still copies and scales frames for the panel.
+Wallpaper and blur display correctly in the tested configuration. Icons, widgets and the dock
+can flicker during transitions.
+
+The 3× profile presented 31 frames in 5,010 ms and 65 in 5,010 ms in separate USB log samples
+(about **6–13 FPS**, not a sustained rate). One busy interval submitted 596 batches for 30
+command buffers. The 60 Hz display refresh rate is not the interactive frame rate.
 
 | Area | State | Evidence |
 |---|---|---|
@@ -32,7 +42,7 @@ Control Center can freeze when toggling Airplane Mode, Personal Hotspot or AirDr
 | SpringBoard | **Interactive Home Screen** | Six active CPUs; touch confirmed in iOS. |
 | Input | Working | Goodix GT9916R over SPI3; MT6363 power key press and release verified in XNU. |
 | Applications | Partial | Settings launches and scrolls. About shows iPhone X, LL/A, the iPhone name and iOS version. |
-| GPU acceleration | Native Metal test verified; UI still CPU rendered | The Mali-G610 MC4 rendered a 64-shader mosaic through Redwood Metal and Panthor. A CPU copy presented it on the panel. |
+| GPU acceleration | [Native Metal, in progress](#native-metal-on-zircon-2026-12-17) | SpringBoard renders on Mali. Presentation still uses the CPU. |
 
 Detailed record, including every withdrawn claim: [`docs/EXPERIENCE.md`](docs/EXPERIENCE.md).
 
