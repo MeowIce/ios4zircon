@@ -863,7 +863,7 @@ SOFTWARE.
 +		panthor_snapshot[4] = (cs_features & 0xff) + 1;
 +		panthor_snapshot[5] = (cs_features >> 8) & 0xff;
 +	}
-+	if (!stream) printf("mtkgpu: caps streams %u work registers %u scoreboard slots %u\n",
++	if (!setup) printf("mtkgpu: caps streams %u work registers %u scoreboard slots %u\n",
 +	    mg_rd(csg_ctl, 0x14), (cs_features & 0xff) + 1, (cs_features >> 8) & 0xff);
 +	/* The job root must not map firmware or MCU control pages. */
 +	uint64_t job_root = probe_roots[as - 1];
@@ -998,7 +998,7 @@ SOFTWARE.
 +	ran = extracted && mg_rd(cso, 0x80) == 0 && mg_rd(cso, 0x84) == 0 &&
 +	    mg_readback[0] == (stream ? (uint32_t)stream[1] : JOB_MAGIC0) &&
 +	    mg_readback[1] == (stream ? (uint32_t)stream[2] : JOB_MAGIC1);
-+	if (!stream || !ran) printf("mtkgpu: the command stream %s: target %#x %#x, extract %#x, CS ack %#x, fault %#x, fatal %#x\n",
++	if (!setup || !ran) printf("mtkgpu: the command stream %s: target %#x %#x, extract %#x, CS ack %#x, fault %#x, fatal %#x\n",
 +	    ran ? "RAN ON THE GPU" : "did not run", mg_rd(target, 0), mg_rd(target, 4), mg_rd(qout, 0), mg_rd(cso, 0),
 +	    mg_rd(cso, 0x80), mg_rd(cso, 0x84));
 +
@@ -1325,13 +1325,14 @@ SOFTWARE.
 +}
 --- /dev/null
 +++ b/iokit/Kernel/RedwoodCSF.cpp
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,566 @@
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOLocks.h>
 +#include <IOKit/IOMemoryDescriptor.h>
 +#include <IOKit/IOPlatformExpert.h>
 +#include <IOKit/IOUserClient.h>
++#include <kern/clock.h>
 +#include <kern/task.h>
 +#include <sys/errno.h>
 +#include <sys/systm.h>
@@ -1470,6 +1471,8 @@ SOFTWARE.
 +	}
 +	uint64_t *batch;
 +	bool configured;
++	uint64_t cacheTicks, submitTicks;
++	unsigned timedBatches;
 +
 +	void syncBuffers()
 +	{
@@ -1619,13 +1622,28 @@ SOFTWARE.
 +					default: return kIOReturnUnsupported;
 +					}
 +				}
-+				syncBuffers();
 +			}
++			uint64_t start = mach_absolute_time();
++			if (!setup) syncBuffers();
++			uint64_t submit = mach_absolute_time();
 +			int status = redwood_panthor_batch(slot, batch, setup ? n : n + 5);
 +			if (status == EBUSY) return kIOReturnBusy;
 +			if (status) { quarantined = true; return kIOReturnIOError; }
 +			configured = true;
-+			if (!setup) syncBuffers();
++			if (!setup) {
++				uint64_t done = mach_absolute_time();
++				syncBuffers();
++				cacheTicks += (submit - start) + (mach_absolute_time() - done);
++				submitTicks += done - submit;
++				if (++timedBatches == 256) {
++					uint64_t cacheNs, submitNs;
++					absolutetime_to_nanoseconds(cacheTicks, &cacheNs);
++					absolutetime_to_nanoseconds(submitTicks, &submitNs);
++					printf("panthor: 256 batches avg cache %llu us submit %llu us\n",
++					    cacheNs / 256000, submitNs / 256000);
++					cacheTicks = submitTicks = timedBatches = 0;
++				}
++			}
 +			uint64_t completed = __atomic_add_fetch(&panthorSerial, 1, __ATOMIC_RELAXED);
 +			memcpy(args->structureOutput, &completed, sizeof(completed));
 +			return kIOReturnSuccess;
