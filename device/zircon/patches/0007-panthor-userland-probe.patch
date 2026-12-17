@@ -212,8 +212,8 @@
 +	if (IOConnectCallStructMethod(clients[0], 10, replacement, sizeof(replacement), NULL, &size) != kIOReturnNotFound)
 +		goto out;
 +	// Mesa's CSF queue is 64 KiB and its default tiler chunk is 2 MiB.
-+	const uint64_t sizes[] = {65536, 2097152};
-+	for (unsigned i = 0; i < 2; ++i) {
++	const uint64_t sizes[] = {65536, 2097152, 16ULL << 20};
++	for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
 +		uint64_t alloc[2] = {sizes[i], 1};
 +		uint64_t range[2] = {0, 0x7fffffdff000ULL};
 +		step = 12;
@@ -239,7 +239,7 @@
 +		if (IOConnectCallStructMethod(clients[0], 10, range, sizeof(range), NULL, &size) != KERN_SUCCESS)
 +			goto out;
 +	}
-+	puts("panthor_probe: 64 KiB and 2 MiB GPU-only bind, CPU denial and release passed");
++	puts("panthor_probe: GPU-only bind, CPU denial and release passed through 16 MiB");
 +	puts("panthor_probe: bound close rejected, unbound close passed, stale close rejected");
 +	puts("panthor_probe: close with live bindings, stale handle rejection and slot reuse passed");
 +	result = 0;
@@ -501,7 +501,7 @@ index 6c6b503..99856e7 100644
     /* One target per render target the shader writes: a shader whose outputs
      * outnumber the framebuffer's attachments draws nothing at all, which
 diff --git a/tools/mesa/redwood-drm/redwood_drm.c b/tools/mesa/redwood-drm/redwood_drm.c
-index 4c75fb0..4ed9623 100644
+index 4c75fb0..6efc3c6 100644
 --- a/tools/mesa/redwood-drm/redwood_drm.c
 +++ b/tools/mesa/redwood-drm/redwood_drm.c
 @@ -20,7 +20,9 @@
@@ -529,7 +529,7 @@ index 4c75fb0..4ed9623 100644
 +	struct drm_panthor_queue_create queue;
 +} group;
 +static uint32_t next_group;
-+static struct { uint32_t handle; uint64_t va, size; } bos[64];
++static struct { uint32_t handle; uint64_t va, size; } bos[512];
 +static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
  static int mali;                                /* the GPU is a Mali, and its driver panfrost */
  static uint32_t next_syncobj = 1;
@@ -583,7 +583,7 @@ index 4c75fb0..4ed9623 100644
  	return dup(connection_fd);
  }
  
-@@ -383,11 +416,326 @@ parked_put(uint32_t handle)
+@@ -383,11 +416,333 @@ parked_put(uint32_t handle)
  	return kept;
  }
  
@@ -591,7 +591,7 @@ index 4c75fb0..4ed9623 100644
 + * bring-up VM; chunk link encoding follows Linux panthor_heap.c (reference). */
 +static struct {
 +	uint32_t id, count;
-+	uint64_t handles[9]; /* context plus up to eight chunks */
++	uint64_t handles[17]; /* context and up to 16 chunks; no asynchronous heap growth */
 +} tiler;
 +static uint32_t next_heap;
 +
@@ -616,7 +616,7 @@ index 4c75fb0..4ed9623 100644
 +	uint64_t page = getpagesize(), chunk = h->chunk_size;
 +	if (tiler.count) return EBUSY;
 +	if (!vm_id || h->vm_id != vm_id || !h->target_in_flight || !h->initial_chunk_count ||
-+	    h->initial_chunk_count > h->max_chunks || h->initial_chunk_count > 8 ||
++	    h->initial_chunk_count > h->max_chunks || h->initial_chunk_count >= sizeof(tiler.handles) / sizeof(tiler.handles[0]) ||
 +	    chunk < 128 * 1024 || chunk > 8 * 1024 * 1024 || chunk % page || vm_limit % page ||
 +	    vm_limit > (1ULL << 48) - page - chunk * h->initial_chunk_count) return EINVAL;
 +	if (next_heap == UINT32_MAX) return ENOSPC;
@@ -671,7 +671,7 @@ index 4c75fb0..4ed9623 100644
 +		struct drm_panthor_vm_destroy *vm = arg;
 +		if (!vm_id || vm->id != vm_id || vm->pad) return EINVAL;
 +		if (group.handle || tiler.count) return EBUSY;
-+		for (unsigned i = 0; i < 64; ++i) if (bos[i].handle) return EBUSY;
++		for (unsigned i = 0; i < sizeof(bos) / sizeof(bos[0]); ++i) if (bos[i].handle) return EBUSY;
 +		vm_id = 0;
 +		return 0;
 +	}
@@ -688,8 +688,12 @@ index 4c75fb0..4ed9623 100644
 +		if (!group.handle || !tiler.id || g->group_handle != group.handle || g->pad ||
 +		    g->queue_submits.count != 1 || g->queue_submits.stride != sizeof(q) || !g->queue_submits.array) return EINVAL;
 +		memcpy(&q, (void *)(uintptr_t)g->queue_submits.array, sizeof(q));
-+		if (q.queue_index || q.pad || !q.stream_size || q.stream_size > 1024 || !q.syncs.count ||
-+		    q.syncs.count > 65 || q.syncs.stride != sizeof(sync) || !q.syncs.array) return ENOTSUP;
++		if (q.queue_index || q.pad || !q.stream_size || q.stream_size > (8192 - 11) * 8 || !q.syncs.count ||
++		    q.syncs.count > sizeof(bos) / sizeof(bos[0]) + 1 || q.syncs.stride != sizeof(sync) || !q.syncs.array) {
++			fprintf(stderr, "panthor: rejected queue %u stream %u bytes syncs %u stride %u\n",
++			    q.queue_index, q.stream_size, q.syncs.count, q.syncs.stride);
++			return ENOTSUP;
++		}
 +		/* Mesa appends the signal after all BO and VM dependencies. */
 +		for (unsigned i = 0; i < q.syncs.count; ++i) {
 +			memcpy(&sync, (char *)(uintptr_t)q.syncs.array + i * sizeof(sync), sizeof(sync));
@@ -765,7 +769,7 @@ index 4c75fb0..4ed9623 100644
 +	if (request == DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET) {
 +		struct drm_panthor_bo_mmap_offset *map = arg;
 +		if (!map->handle || map->pad) return EINVAL;
-+		for (unsigned i = 0; i < 64; ++i) {
++		for (unsigned i = 0; i < sizeof(bos) / sizeof(bos[0]); ++i) {
 +			if (bos[i].handle == map->handle) {
 +				map->offset = (uint64_t)map->handle * getpagesize();
 +				return 0;
@@ -799,13 +803,16 @@ index 4c75fb0..4ed9623 100644
 +		if ((!unmap && !shader && op.flags != DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC) || op.bo_offset ||
 +		    !op.size || !op.va || op.va >= vm_limit || op.size > vm_limit - op.va ||
 +		    (unmap ? op.bo_handle != 0 : !op.bo_handle)) return EINVAL;
-+		for (unsigned i = 0; i < 64; ++i) {
++		for (unsigned i = 0; i < sizeof(bos) / sizeof(bos[0]); ++i) {
 +			if (unmap ? bos[i].va != op.va : bos[i].handle != op.bo_handle) continue;
 +			if (op.size != bos[i].size) return EINVAL;
 +			uint64_t args[2] = {bos[i].handle, unmap ? 0 : op.va};
 +			size_t size = 0;
 +			kern_return_t status = IOConnectCallStructMethod(connection, shader ? 11 : 4, args, sizeof(args), NULL, &size);
-+			if (status != KERN_SUCCESS) return status == kIOReturnBusy ? EBUSY : EIO;
++			if (status != KERN_SUCCESS) {
++			fprintf(stderr, "panthor: VM operation failed %#x\n", status);
++			return status == kIOReturnBusy ? EBUSY : EIO;
++		}
 +			bos[i].va = args[1];
 +			if (signal) {
 +				signal->point = point;
@@ -827,7 +834,7 @@ index 4c75fb0..4ed9623 100644
 +		if (request == DRM_IOCTL_PANTHOR_BO_CREATE) {
 +			struct drm_panthor_bo_create *bo = arg;
 +			pthread_mutex_lock(&vm_lock);
-+			if (!bo->size || bo->size > 8 * 1024 * 1024 || (bo->flags & ~DRM_PANTHOR_BO_NO_MMAP) || bo->pad ||
++			if (!bo->size || bo->size > 16 * 1024 * 1024 || (bo->flags & ~DRM_PANTHOR_BO_NO_MMAP) || bo->pad ||
 +			    (bo->exclusive_vm_id && bo->exclusive_vm_id != vm_id)) {
 +				pthread_mutex_unlock(&vm_lock);
 +				errno = EINVAL;
@@ -846,7 +853,7 @@ index 4c75fb0..4ed9623 100644
 +			}
 +			bo->handle = (uint32_t)handle;
 +			bo->size = allocation[0];
-+			for (unsigned i = 0; i < 64; ++i) {
++			for (unsigned i = 0; i < sizeof(bos) / sizeof(bos[0]); ++i) {
 +				if (!bos[i].handle) {
 +					bos[i].handle = bo->handle;
 +					bos[i].size = bo->size;
@@ -910,7 +917,7 @@ index 4c75fb0..4ed9623 100644
  	if (mali && (request & 0xff) == 0x42 && IOCPARM_LEN(request) >= sizeof(struct panfrost_create) &&
  	    parked_take(arg)) {
  		return 0;
-@@ -466,11 +814,11 @@ drmGetVersion(int fd)
+@@ -466,11 +821,11 @@ drmGetVersion(int fd)
  	(void)fd;
  	if (version != NULL) {
  		version->version_major = 1;
@@ -925,7 +932,7 @@ index 4c75fb0..4ed9623 100644
  		version->desc_len = (int)strlen(version->desc);
  	}
  	return version;
-@@ -514,7 +862,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
+@@ -514,7 +869,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
  	void *address;
  
  	(void)fd;
@@ -935,7 +942,7 @@ index 4c75fb0..4ed9623 100644
  		return redwood_drm_map_new(handle, size);
  	}
  	pthread_mutex_lock(&maps_lock);
-@@ -586,8 +935,8 @@ void
+@@ -586,8 +942,8 @@ void
  redwood_drm_unmap(int fd, uint32_t handle, void *address)
  {
  	(void)fd;
@@ -946,7 +953,7 @@ index 4c75fb0..4ed9623 100644
  	}
  	IOConnectUnmapMemory64(connection, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
  }
-@@ -647,6 +996,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
+@@ -647,6 +1003,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
  int
  drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  {
@@ -968,7 +975,7 @@ index 4c75fb0..4ed9623 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -659,6 +1023,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
+@@ -659,6 +1030,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  int
  drmSyncobjDestroy(int fd, uint32_t handle)
  {
@@ -983,7 +990,7 @@ index 4c75fb0..4ed9623 100644
  	(void)fd;
  	(void)handle;
  	return mali ? 0 : none();
-@@ -668,6 +1040,15 @@ int
+@@ -668,6 +1047,15 @@ int
  drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  {
  	(void)fd;
@@ -999,7 +1006,7 @@ index 4c75fb0..4ed9623 100644
  	for (uint32_t i = 0; mali && i < count; i++) {
  		syncobj_seq[handles[i] % FENCES] = 0;
  	}
-@@ -677,6 +1058,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
+@@ -677,6 +1065,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  int
  drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
  {
@@ -1007,7 +1014,7 @@ index 4c75fb0..4ed9623 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -732,13 +1114,35 @@ int
+@@ -732,13 +1121,35 @@ int
  drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned count, int64_t timeout, unsigned flags,
      uint32_t *first)
  {
@@ -1044,7 +1051,7 @@ index 4c75fb0..4ed9623 100644
  	(void)fd;
  	(void)dst_point;
  	(void)src_point;
-@@ -756,6 +1160,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
+@@ -756,6 +1167,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
  	uint32_t request[2] = { handle, 0 };
  
  	(void)fd;
@@ -1059,7 +1066,7 @@ index 4c75fb0..4ed9623 100644
 +			errno = status == kIOReturnBusy ? EBUSY : status == kIOReturnNotFound ? ENOENT : EIO;
 +			return -1;
 +		}
-+		for (unsigned i = 0; i < 64; ++i) {
++		for (unsigned i = 0; i < sizeof(bos) / sizeof(bos[0]); ++i) {
 +			if (bos[i].handle == handle) memset(&bos[i], 0, sizeof(bos[i]));
 +		}
 +		maps_forget(handle);
@@ -1070,7 +1077,7 @@ index 4c75fb0..4ed9623 100644
  		return 0;
  	}
 diff --git a/userland/build.sh b/userland/build.sh
-index 8d5ea75..1d47c17 100755
+index 8d5ea75..07f8386 100755
 --- a/userland/build.sh
 +++ b/userland/build.sh
 @@ -227,6 +227,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
@@ -1081,7 +1088,19 @@ index 8d5ea75..1d47c17 100755
  		fi
  		$DYN -o obj/shm_test src/shm_test.c
  		$DYN -o obj/apfs_mmap_test src/apfs_mmap_test.c
-@@ -346,7 +347,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
+@@ -326,7 +327,10 @@ if [ -d $IOS/rootfs/usr/lib ]; then
+ 	# QuartzCore (../tools/render-ca-wallpaper.m), and not kept in the repository, being Apple's. Half the
+ 	# screen's size and JPEG quality 0.4: about 15 KB, what boot_a has room for (SpringBoard scales it up)
+ 	WALLPAPER="$IOS/rootfs/Library/Wallpaper/Collections/iOS_16~iphone.wallpaperCollection/Wallpapers/7400.WWDC_2022-375w-812h@3x~iphone.wallpaper"
+-	if [ "$(uname)" = Darwin ] && [ -d "$WALLPAPER" ] && [ ! -f root/share/wallpaper.jpg ]; then
++	if [ -n "${ZIRCON_WALLPAPER:-}" ]; then
++		mkdir -p root/share
++		install -m644 "$ZIRCON_WALLPAPER" root/share/wallpaper.jpg
++	elif [ "$(uname)" = Darwin ] && [ -d "$WALLPAPER" ] && [ ! -f root/share/wallpaper.jpg ]; then
+ 		clang -fobjc-arc -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \
+ 			-o obj/render-ca-wallpaper ../tools/render-ca-wallpaper.m &&
+ 			mkdir -p root/share && obj/render-ca-wallpaper "$WALLPAPER" root/share/wallpaper.jpg 375 812 0.4 | tail -1
+@@ -346,7 +350,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
  		mkdir -p root/lib/RedwoodMetal.bundle
  		cp obj/RedwoodMetal root/lib/RedwoodMetal.bundle/
  		cp src/metal_plugin.plist root/lib/RedwoodMetal.bundle/Info.plist
@@ -1090,6 +1109,75 @@ index 8d5ea75..1d47c17 100755
  		# on the Mali the driver's compiler is inside libOSMesa (tools/mesa/panfrost-osmesa-air.patch)
  		ln -s libOSMesa.8.dylib root/lib/libredwoodair.dylib
  		# QC_METALLIB=FILE: QuartzCore's shaders in AIR for CoreAnimation's Metal renderer (boot-arg
+diff --git a/userland/src/inject.c b/userland/src/inject.c
+index 60c07ac..6f8ee8f 100644
+--- a/userland/src/inject.c
++++ b/userland/src/inject.c
+@@ -591,6 +591,32 @@ keep_metal_from_core_animation(void)
+  * which builds the EAGLServer whose constructor asks for the device: the last Objective-C method on
+  * the way in, and the only hook on this path that does not mean writing to Apple's code.
+  */
++static bool compositor_metal;
++
++static void
++register_compositor_metal(void)
++{
++	id (*create)(void) = (id (*)(void))dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
++	if (!create || create()) return;
++	Dl_info registration;
++	uintptr_t estimate = (uintptr_t)create - 0x181a34b3cUL + 0x181a1875cUL;
++	if (!dladdr((void *)estimate, &registration) || !registration.dli_sname ||
++	    strcmp(registration.dli_sname, "MTLAddDevice") || !registration.dli_saddr) return;
++	if (!dlopen("/redwood/lib/RedwoodMetal.bundle/RedwoodMetal", RTLD_NOW)) {
++		say("redwood: compositor bundle failed: %s\n", dlerror());
++		return;
++	}
++	Class cls = objc_getClass("RedwoodMetalDevice");
++	io_service_t service = IOServiceGetMatchingService(0, IOServiceMatching("IOAcceleratorES"));
++	if (!service) return;
++	id instance = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
++	id device = ((id (*)(id, SEL, io_service_t))objc_msgSend)(instance, sel_registerName("initWithAcceleratorPort:"), service);
++	IOObjectRelease(service);
++	if (!device) return;
++	((void (*)(id))registration.dli_saddr)(device);
++	say("redwood: compositor registered Metal device %s\n", create() == device ? object_getClassName(device) : "FAILED");
++}
++
+ static void
+ my_detect_displays(id server, SEL selector)
+ {
+@@ -598,7 +624,8 @@ my_detect_displays(id server, SEL selector)
+ 
+ 	if (!once) {
+ 		once = 1;
+-		keep_metal_from_core_animation();
++		if (compositor_metal) register_compositor_metal();
++		else keep_metal_from_core_animation();
+ 	}
+ 	orig_detect_displays(server, selector);
+ }
+@@ -1108,6 +1135,12 @@ window_server_keeps_opengl_es(void)
+ 	IMP original;
+ 
+ 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "camtl=1") != NULL) {
++		compositor_metal = strcmp(getprogname(), "backboardd") == 0 && strstr(arguments, "mtkgpu=2");
++		if (compositor_metal) {
++			setenv("RWA_REQUIRE_PANTHOR", "1", 1);
++			setenv("pan_csf_initial_chunks", "16", 1);
++			setenv("PAN_MESA_DEBUG", "linear,nocache", 1);
++		}
+ 		say("redwood: camtl=1: CoreAnimation may have the Metal device\n");
+ 		give_quartzcore_its_shaders();
+ 		if (strstr(arguments, "bbd_prof=1") != NULL) {
+@@ -1115,7 +1148,7 @@ window_server_keeps_opengl_es(void)
+ 
+ 			pthread_create(&profiler, NULL, prof_main, NULL);
+ 		}
+-		return;
++		if (!compositor_metal) return;
+ 	}
+ 	cls = objc_getClass("CAWindowServer");
+ 	method = cls ? class_getInstanceMethod(cls, sel_registerName("_detectDisplays")) : NULL;
 diff --git a/userland/src/metal_drv_test.m b/userland/src/metal_drv_test.m
 index 7d3fa25..b049508 100644
 --- a/userland/src/metal_drv_test.m
@@ -1238,7 +1326,7 @@ index 7d3fa25..b049508 100644
  		add_device(dev);
 --- /dev/null
 +++ b/tools/mesa/panthor-flush.patch
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,61 @@
 +--- a/src/panfrost/lib/kmod/panthor_kmod.c
 ++++ b/src/panfrost/lib/kmod/panthor_kmod.c
 +@@ -151,5 +151,9 @@
@@ -1287,3 +1375,16 @@ index 7d3fa25..b049508 100644
 ++#endif
 ++
 +    /* Snapshot the last rendering out fence. We'd rather have another
++--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
+++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
++@@ -3175,5 +3175,10 @@
++     * (arbitrary) to avoid the risk of timeouts. This might not be a good
++     * idea. */
+++#if defined(__APPLE__) && PAN_ARCH >= 10
+++   /* Keep the validated stream in its root chunk; the transport rejects jumps. */
+++   if (unlikely(batch->draw_count >= 32)) {
+++#else
++    if (unlikely(batch->draw_count > 10000)) {
+++#endif
++       batch = panfrost_get_fresh_batch_for_fbo(ctx, "Too many draws");
++       if (!batch)

@@ -55,7 +55,7 @@ SOFTWARE.
  	redwood_mtkcam_init();
 --- /dev/null
 +++ b/bsd/dev/redwood_mtkgpu.c
-@@ -0,0 +1,1228 @@
+@@ -0,0 +1,1266 @@
 +/*
 + * duchamp (POCO X6 Pro, MT6897): the GPU, a Mali-G615 MC6, brought up from the kernel. Only with boot-arg mtkgpu=1:
 + * every address below belongs to this phone.
@@ -82,7 +82,7 @@ SOFTWARE.
 + *                       file) to the start of the GPU's memory
 + *   mtkgpu_eb=A         the GPUEB's memory (gpueb_mem_addr in LK's device tree, 0x7fe30000 on Isaac's phone)
 + *
-+ * The GPU's memory: 3 MB at 0x230000000, System RAM above XNU's window and the loader's 2 MB (mtkloader/platform.h),
++ * The GPU's memory: 4 MB at 0x230000000, System RAM above XNU's window and the loader's 2 MB (mtkloader/platform.h),
 + * that XNU does not manage. It is mapped uncached (ml_io_map): the GPU is not coherent with the processors (its
 + * device-tree node says system-coherency = 0), and this way nothing needs a cache cleaned. Device memory takes only
 + * aligned accesses, so everything here reads and writes it 32 bits (or a byte) at a time; never bzero or memcpy,
@@ -135,16 +135,16 @@ SOFTWARE.
 +#define MFG_RPC_PHYS            0x13f91000UL
 +
 +/*
-+ * The GPU's memory: 3 MB. Run 25 asked ml_io_map for 64 MB and the kernel panicked (kmem_alloc ... failed with 3, no
++ * The GPU's memory: 4 MB. Run 25 asked ml_io_map for 64 MB and the kernel panicked (kmem_alloc ... failed with 3, no
 + * room): device mappings come out of a small map, so this asks for what is used and no more.
 + */
 +#define MEM_PHYS                mg_mem_phys
-+#define MEM_SIZE                0x300000UL
++#define MEM_SIZE                0x400000UL
 +#define MEM_FW                  0x0             /* the firmware file, as the loader left it: up to 1 MB */
 +#define MEM_FW_MAX              0x60000u
-+#define MEM_PT                  0x60000         /* page tables: 64 pages of 4 KB */
-+#define MEM_PT_PAGES            64u
-+#define MEM_SECTIONS            0xa0000         /* the firmware's sections (0xb0000 of them), then the job's pages (0x104000) */
++#define MEM_PT                  ((fw_size + 0xfffu) & ~0xfffu)
++#define MEM_PT_PAGES            320u
++#define MEM_SECTIONS            (MEM_PT + MEM_PT_PAGES * 0x1000u)         /* the firmware's sections (0x137000 bytes), then the job's pages (0x114000) */
 +
 +/* the GPUEB's mailbox (gpufreq's IPI pin) */
 +#define MBOX_SEND_STA           0x00
@@ -206,12 +206,12 @@ SOFTWARE.
 + * 0x10001000 was read at 0x1000), so they sit in the shared region's window, as panthor's do.
 + */
 +#define JOB_VA                  0x05000000u
-+#define JOB_RING_VA             (JOB_VA + 0x0000)
++#define JOB_RING_VA             (JOB_VA + 0x104000)
 +#define JOB_QIN_VA              (JOB_VA + 0x1000)
 +#define JOB_QOUT_VA             (JOB_VA + 0x2000)
 +#define JOB_TARGET_VA           (JOB_VA + 0x3000)
 +#define JOB_SUSPEND_VA          (JOB_VA + 0x4000)
-+#define JOB_PAGES               (4u + 256u)
++#define JOB_PAGES               (4u + 256u + 16u)
 +#define JOB_MAGIC0              0xc0ffee01u
 +#define JOB_MAGIC1              0x600dcafeu
 +
@@ -224,6 +224,7 @@ SOFTWARE.
 +static uint32_t panthor_snapshot[7];
 +static uint32_t fw_size, mg_reached, gpu_id, iface_version, mcu_us;
 +static char mg_failure[160];
++extern void redwood_keep(const char *format, ...) __printflike(1, 2);
 +
 +SYSCTL_UINT(_kern_redwood, OID_AUTO, mtkgpu, CTLFLAG_RD | CTLFLAG_LOCKED, &mg_reached, 0,
 +    "how far the Mali-G615 came up: 6 is a command stream run by the GPU");
@@ -377,6 +378,7 @@ SOFTWARE.
 +mg_pt_alloc(uint64_t root)
 +{
 +	if (mg_pt_used >= MEM_PT_PAGES) {
++		printf("mtkgpu: all %u page-table pages in use\n", mg_pt_used);
 +		return 0;
 +	}
 +	unsigned index = 0;
@@ -880,14 +882,14 @@ SOFTWARE.
 +		mg_fail("cannot allocate an isolated job address space");
 +		goto discard_root;
 +	}
-+	uint64_t job_pa = MEM_PHYS + (ring - mg_mem);
++	uint64_t job_pa = MEM_PHYS + (ring - mg_mem - (JOB_RING_VA - JOB_VA));
 +	for (uint32_t page = 0; !job_mapped[as - 1] && page < JOB_PAGES; ++page) {
 +		/* AS1 needs the ring, readback buffer and group suspend storage. */
-+		if (page == 1 || page == 2) {
++		if (page < 3) {
 +			continue;
 +		}
 +		if (!mg_map_page(job_root, JOB_VA + page * 0x1000u,
-+		    job_pa + page * 0x1000u, page == 0 ? SEC_RD : SEC_RD | SEC_WR)) {
++		    job_pa + page * 0x1000u, page >= (JOB_RING_VA - JOB_VA) / 0x1000u ? SEC_RD : SEC_RD | SEC_WR)) {
 +			mg_fail("cannot map isolated job pages");
 +			goto discard_root;
 +		}
@@ -928,7 +930,7 @@ SOFTWARE.
 +
 +	/* the queue, as cs_slot_prog_locked: priority 0, doorbell 1 */
 +	mg_wr64(csi, 0x10, JOB_RING_VA);
-+	mg_wr(csi, 0x18, 0x1000);
++	mg_wr(csi, 0x18, 0x10000);
 +	mg_wr64(csi, 0x30, JOB_QIN_VA);
 +	mg_wr64(csi, 0x38, JOB_QOUT_VA);
 +	mg_wr(csi, 0x04, 1u << 8);
@@ -965,7 +967,29 @@ SOFTWARE.
 +	mg_wr64(qin, 0, 8 * n);
 +	mg_wr(mg_mali, DOORBELL(1), 1);
 +	/* The store can become visible before firmware consumes the final WAIT. */
-+	bool extracted = mg_wait_for(qout, 0, ~0u, 8 * n, 500000);
++	/* Linux v6.12 panthor_sched.c: a full fixed heap returns no new chunk.
++	 * Let firmware reclaim fragments or invoke Mesa's incremental renderer. */
++	const uint32_t oom = 1u << 26;
++	unsigned retries = 0;
++	bool extracted = false;
++	for (unsigned remaining = 500000; remaining; remaining -= 10) {
++		if (mg_rd(qout, 0) == 8 * n) {
++			extracted = true;
++			break;
++		}
++		uint32_t pending = mg_rd(csi, 0) ^ mg_rd(cso, 0);
++		if (setup && (pending & oom) && !(pending & (3u << 30))) {
++			mg_wr64(csi, 0x20, 0);
++			mg_wr64(csi, 0x28, 0);
++			mg_wr(csi, 0, mg_rd(csi, 0) ^ oom);
++			mg_toggle(csgi + 0x08, mg_rd(csgo, 0x08), 1u);
++			mg_toggle(mg_glb_in + 0x08, mg_rd(mg_glb_out, 0x08), 1u);
++			mg_wr(mg_mali, DOORBELL(0), 1);
++			++retries;
++		}
++		delay(10);
++	}
++	if (retries) printf("mtkgpu: tiler OOM events %u extracted %u\n", retries, extracted);
 +	if (target_pa) {
 +		FlushPoC_DcacheRegion(target, 8);
 +	}
@@ -978,6 +1002,15 @@ SOFTWARE.
 +	    ran ? "RAN ON THE GPU" : "did not run", mg_rd(target, 0), mg_rd(target, 4), mg_rd(qout, 0), mg_rd(cso, 0),
 +	    mg_rd(cso, 0x80), mg_rd(cso, 0x84));
 +
++	if (!ran) {
++		snprintf(mg_failure, sizeof(mg_failure), "stream %u extract %#x req %#x ack %#x OOM %u fault %#x fatal %#x",
++		    8 * n, mg_rd(qout, 0), mg_rd(csi, 0), mg_rd(cso, 0), retries, mg_rd(cso, 0x80), mg_rd(cso, 0x84));
++		mg_show_faults();
++		redwood_keep("mtkgpu: AS%u stream %u extract %#x req %#x ack %#x OOM %u fault %#x fatal %#x MMU %#x AS fault %#x VA %#x",
++		    as, 8 * n, mg_rd(qout, 0), mg_rd(csi, 0), mg_rd(cso, 0), retries,
++		    mg_rd(cso, 0x80), mg_rd(cso, 0x84), mg_rd(mg_mali, MMU_INT_RAWSTAT),
++		    mg_rd(mg_mali, AS(as) + AS_FAULTSTATUS), mg_rd(mg_mali, AS(as) + AS_FAULTADDRESS_LO));
++	}
 +terminate_group:
 +	/* START may take effect after its acknowledgement times out. */
 +	mg_wr(csgi, 0, mg_rd(csgi, 0) & ~7u);
@@ -1094,11 +1127,14 @@ SOFTWARE.
 +int
 +redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count)
 +{
-+	if (count < 5 || count > 133) return EINVAL;
++	if (count < 5 || count > 8186) return EINVAL;
 +	if (__atomic_exchange_n(&panthor_busy, 1, __ATOMIC_ACQUIRE)) return EBUSY;
 +	int error = EIO;
-+	if (!mg_failure[0] && mg_first_stream(NULL, slot + 2, 0, JOB_TARGET_VA, words, count) && mg_as_park(slot + 2))
-+		error = 0;
++	if (!mg_failure[0] && mg_first_stream(NULL, slot + 2, 0, JOB_TARGET_VA, words, count)) {
++		if (mg_as_park(slot + 2)) error = 0;
++		else mg_fail("client address space could not be parked");
++	}
++	if (error) redwood_keep("mtkgpu: AS%u batch %u words stopped: %s", slot + 2, count, mg_failure);
 +	__atomic_store_n(&panthor_busy, 0, __ATOMIC_RELEASE);
 +	return error;
 +}
@@ -1270,7 +1306,9 @@ SOFTWARE.
 +	PE_parse_boot_argn("mtkgpu_fw", &fw_size, sizeof(fw_size));
 +	PE_parse_boot_argn("mtkgpu_eb", &eb_mem_phys, sizeof(eb_mem_phys));
 +	PE_parse_boot_argn("mtkgpu_mem", &mg_mem_phys, sizeof(mg_mem_phys));
-+	if (fw_size == 0 || eb_mem_phys != 0x7d800000ULL || !mg_mem_phys || (mg_mem_phys & PAGE_MASK)) {
++	uint32_t workspace_mb = 0;
++	PE_parse_boot_argn("mtkgpu_mb", &workspace_mb, sizeof(workspace_mb));
++	if (workspace_mb != (MEM_SIZE >> 20) || fw_size == 0 || eb_mem_phys != 0x7d800000ULL || !mg_mem_phys || (mg_mem_phys & PAGE_MASK)) {
 +		printf("mtkgpu: the loader gave no firmware (mtkgpu_fw=) or no GPUEB memory (mtkgpu_eb=)\n");
 +		return;
 +	}
@@ -1286,7 +1324,7 @@ SOFTWARE.
 +}
 --- /dev/null
 +++ b/iokit/Kernel/RedwoodCSF.cpp
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,545 @@
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOLocks.h>
@@ -1296,6 +1334,10 @@ SOFTWARE.
 +#include <kern/task.h>
 +#include <sys/errno.h>
 +#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/vnode.h>
++#include <sys/kauth.h>
++#include <pexpert/pexpert.h>
 +#include <IOKit/IOLib.h>
 +#include <console/video_console.h>
 +extern "C" struct vc_info vinfo;
@@ -1391,7 +1433,7 @@ SOFTWARE.
 +		bool shader;
 +		bool noMap;
 +		IOBufferMemoryDescriptor *backing;
-+	} buffers[64];
++	} *buffers;
 +	unsigned count;
 +	bool ownsSlot;
 +	uint64_t fence;
@@ -1399,14 +1441,39 @@ SOFTWARE.
 +	bool quarantined;
 +	bool closed;
 +	uint32_t readback;
-+	uint64_t batch[5 + 128];
++	uint64_t compositor;
++
++	bool compositorTask(task_t task)
++	{
++		if (task != current_task() || kauth_cred_getuid(kauth_cred_get()) != 501) return false;
++		proc_t p = proc_self();
++		if (!p) return false;
++		vnode_t image = proc_ppid(p) == 1 ? proc_getexecutablevnode(p) : nullptr;
++		proc_rele(p);
++		if (!image) return false;
++		vnode_t expected = nullptr;
++		bool match = false;
++		if (!vnode_lookup("/usr/libexec/backboardd", 0, &expected, vfs_context_kernel())) {
++			match = image == expected;
++			vnode_put(expected);
++		}
++		vnode_put(image);
++		return match;
++	}
++
++	bool allowed()
++	{
++		if (!compositor) return clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
++		return get_task_uniqueid(current_task()) == compositor && compositorTask(current_task());
++	}
++	uint64_t *batch;
 +	bool configured;
 +
 +	void syncBuffers()
 +	{
 +		for (unsigned i = 0; i < count; ++i) {
 +			Buffer &b = buffers[i];
-+			if (b.va) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
++			if (b.va && !b.noMap) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
 +		}
 +	}
 +
@@ -1439,9 +1506,9 @@ SOFTWARE.
 +		case 3:
 +		case 12: {
 +			uint64_t bytes = selector == 3 ? PAGE_SIZE : in[0];
-+			if (!bytes || bytes > 8 * 1024 * 1024 || (bytes % PAGE_SIZE) || (selector == 12 && in[1] > 1))
++			if (!bytes || bytes > 16 * 1024 * 1024 || (bytes % PAGE_SIZE) || (selector == 12 && in[1] > 1))
 +				return kIOReturnBadArgument;
-+			if (count == sizeof(buffers) / sizeof(buffers[0])) return kIOReturnNoResources;
++			if (count == 512) return kIOReturnNoResources;
 +			if (!ownsSlot) {
 +				for (slot = 0; slot < 2; ++slot) {
 +					if (!__atomic_exchange_n(&panthorSlots[slot], 1, __ATOMIC_ACQUIRE)) break;
@@ -1477,6 +1544,8 @@ SOFTWARE.
 +				return error;
 +			}
 +			bzero(b.backing->getBytesNoCopy(), bytes);
++			// GPU-only buffers have no user mapping. Publish the initial zeroing once.
++			if (b.noMap) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), bytes);
 +			ownsSlot = true;
 +			++count;
 +			memcpy(args->structureOutput, &b.handle, sizeof(b.handle));
@@ -1493,7 +1562,7 @@ SOFTWARE.
 +			if (va) {
 +				// Exclude the CSF ring, queue interfaces and suspend storage.
 +				if (va < 0x2000000 || va > (1ULL << 48) - b->size || (va & 0xfff) ||
-+				    (va < 0x05104000 && va + b->size > 0x05000000))
++				    (va < 0x05114000 && va + b->size > 0x05000000))
 +					return kIOReturnBadArgument;
 +				if (b->va) return kIOReturnBusy;
 +				for (unsigned i = 0; i < count; ++i) {
@@ -1520,7 +1589,7 @@ SOFTWARE.
 +		case 13: {
 +			// Mesa v10 pan_csf.c: MOVE, HEAP_SET, MOVE, MOVE32, SET_EXCEPTION_HANDLER.
 +			Buffer *cs = mapped(in[0], in[1]);
-+			if (!cs || cs->noMap || in[1] > 1024 || ((in[0] | in[1]) & 7)) return kIOReturnBadArgument;
++			if (!cs || cs->noMap || in[1] > (8186 - 5) * sizeof(batch[0]) || ((in[0] | in[1]) & 7)) return kIOReturnBadArgument;
 +			unsigned n = in[1] / 8;
 +			bool setup = n == 5;
 +			uint64_t *words = setup ? batch : batch + 5;
@@ -1607,11 +1676,20 @@ SOFTWARE.
 +public:
 +	bool initWithTask(task_t task, void *token, UInt32 type, OSDictionary *properties) override
 +	{
-+		if (!RedwoodCSFUserClient::initWithTask(task, token, type, properties)) {
-+			return false;
++		if (clientHasPrivilege(task, kIOClientPrivilegeAdministrator) == kIOReturnSuccess) {
++			if (!RedwoodCSFUserClient::initWithTask(task, token, type, properties)) return false;
++		} else {
++			uint32_t enabled = 0;
++			if (type || !PE_parse_boot_argn("camtl", &enabled, sizeof(enabled)) || enabled != 1 ||
++			    !compositorTask(task) || !get_task_uniqueid(task)) return false;
++			compositor = get_task_uniqueid(task);
++			if (!IOUserClient::initWithTask(task, token, type, properties)) return false;
++			IOLog("RedwoodPanthor: verified backboardd renderer opened\n");
 +		}
 +		lock = IOLockAlloc();
-+		return lock != nullptr;
++		buffers = IONewZero(Buffer, 512);
++		batch = IONewZeroData(uint64_t, 8186);
++		return lock && buffers && batch;
 +	}
 +
 +	void releaseBuffers()
@@ -1644,14 +1722,15 @@ SOFTWARE.
 +		if (lock) {
 +			IOLockFree(lock);
 +		}
++		if (buffers) IODelete(buffers, Buffer, 512);
++		if (batch) IODeleteData(batch, uint64_t, 8186);
 +		RedwoodCSFUserClient::free();
 +	}
 +
 +	IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options,
 +	    IOMemoryDescriptor **memory) override
 +	{
-+		if (clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
-+			return kIOReturnNotPrivileged;
++		if (!allowed()) return kIOReturnNotPrivileged;
 +		if (type != 0) {
 +			IOReturn result = kIOReturnNotPermitted;
 +			IOLockLock(lock);
@@ -1677,9 +1756,8 @@ SOFTWARE.
 +	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
 +	    IOExternalMethodDispatch *, OSObject *, void *) override
 +	{
-+		if (clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
++		if (!allowed() || (compositor && (selector < 3 || selector == 5 || selector == 6 || selector > 13)))
 +			return kIOReturnNotPrivileged;
-+		}
 +		if (args->asyncReference || args->scalarInputCount || args->scalarOutputCount ||
 +		    args->structureInputDescriptor || args->structureOutputDescriptor) {
 +			return kIOReturnBadArgument;

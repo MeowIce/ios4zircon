@@ -3887,7 +3887,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 #endif
 #if ZIRCON_GPU_MAILBOX == 4
 		/* Reserve the workspace in XNU's normal physical map, not an IO alias. */
-		const uint64_t workspace_size = 0x300000;
+		const uint64_t workspace_size = 0x400000;
 		uint32_t firmware_size = 0;
 		const uint8_t *firmware = payload_entry("gpufw", &firmware_size);
 		struct lk_facts gpu_lk;
@@ -3895,7 +3895,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 		if (gpu_lk.have_gpueb_reservation && firmware && firmware_size >= 20 &&
 		    firmware_size <= 0x60000 && top >= kern_hi && top >= rd_pa + rd_size &&
 		    top <= XNU_PHYS_BASE + XNU_MEM_SIZE - workspace_size &&
-		    at + sizeof(" mtkgpu=0x1 mtkgpu_fw=0x00000000 mtkgpu_eb=0x7d800000 mtkgpu_mem=0x0000000000000000") <= BOOT_LINE_LENGTH) {
+		    at + sizeof(" mtkgpu=0x1 mtkgpu_fw=0x00000000 mtkgpu_eb=0x7d800000 mtkgpu_mem=0x0000000000000000 mtkgpu_mb=0x4") <= BOOT_LINE_LENGTH) {
 			memcpy((void *)(uintptr_t)top, firmware, firmware_size);
 			dcache_clean_range(top, firmware_size);
 			ba->topOfKernelData = top + workspace_size;
@@ -3903,6 +3903,7 @@ static void __attribute__((noreturn)) run_xnu(void)
 			at = boot_arg_add(ba->commandLine, at, " mtkgpu_fw=", firmware_size);
 			at = boot_arg_add(ba->commandLine, at, " mtkgpu_eb=", 0x7d800000ULL);
 			at = boot_arg_add(ba->commandLine, at, " mtkgpu_mem=", top);
+			at = boot_arg_add(ba->commandLine, at, " mtkgpu_mb=", workspace_size >> 20);
 		}
 #endif
 #if XNU_GPU
