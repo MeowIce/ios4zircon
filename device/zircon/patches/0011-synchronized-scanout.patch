@@ -1,0 +1,106 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -39,6 +39,8 @@
+ 
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <machine/machine_routines.h>
++#include <arm/memory_types.h>
++#include <vm/memory_types.h>
+ #include <kern/cpu_number.h>
+ 
+ /*
+@@ -473,20 +475,15 @@
+ }
+ 
+ /*
+- * Boot-arg fb_flip=1: no frame copied into the picture the panel is scanning out. The panel is the
+- * framebuffer LK left, which the display engine reads continuously (OVL0 layer 0, video mode); a
+- * frame copied into it while it is read shows on the panel as part this frame, part the last -- in
+- * bands, the copy being split between fb_threads processors -- the strips of the slow-motion video
+- * of 27 October. LK's framebuffer holds three pictures and a half (0x1050000 bytes at 0x787b0000,
+- * mtkloader/mtkdbg.h): the second one is drawn while the first is shown, and then OVL0 is pointed at
+- * it. Only when OVL0 reads where the console's framebuffer is and the second picture fits.
++ * fb_flip=2: the loader verified the spare range and OVL0's other active layer.
++ * OVL1_2L reads the console picture; switch only at a new WAIT_SOF edge.
+  */
+-#define FLIP_OVL0               0x1400b000ULL           /* mtkloader/mtkdbg.h: OVL0_BASE */
+-#define FLIP_OVL_L0_ADDR        0xf40
+-#define FLIP_LK_FB_BASE         0x787b0000ULL
+-#define FLIP_LK_FB_SIZE         0x1050000ULL
++#define FLIP_OVL1_2L 0x14004000ULL
++#define FLIP_OVL_L0_ADDR 0xf40
++#define FLIP_LK_FB_BASE 0xfd91f000ULL
++#define FLIP_BACK 0xff2b4000ULL
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+-extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
+ static TUNABLE(uint32_t, gFlipOn, "fb_flip", 0);
+ 
+ void
+@@ -499,25 +496,26 @@
+ 	if (!gFlipOn) {
+ 		return;
+ 	}
+-	fOvl = (volatile uint32_t *) ml_io_map(FLIP_OVL0, PAGE_SIZE);
+-	scanned = fOvl != NULL ? fOvl[FLIP_OVL_L0_ADDR / 4] : 0;
+-	picture = (picture + PAGE_SIZE - 1) & ~(uint64_t) (PAGE_SIZE - 1);
+-	if (scanned != (uint32_t) vinfo.v_physaddr || scanned < FLIP_LK_FB_BASE ||
+-	    scanned + 2 * picture > FLIP_LK_FB_BASE + FLIP_LK_FB_SIZE) {
+-		IOLog("MiniIOMobileFramebuffer: fb_flip: OVL0 reads %#x, the console's framebuffer is at %#llx: "
+-		    "not flipping\n", scanned, (unsigned long long) vinfo.v_physaddr);
++	if (gFlipOn != 2 || fRowBytes != 4992 || fPanelWidth != 1220 ||
++	    vinfo.v_height < 2712 || vinfo.v_height > 2715 || vinfo.v_physaddr != FLIP_LK_FB_BASE) {
++		IOLog("MiniIOMobileFramebuffer: unexpected scanout geometry, not flipping\n");
+ 		return;
+ 	}
+-	second = ml_io_map_wcomb(scanned + picture, (vm_size_t) picture);
+-	if (second == 0) {
+-		IOLog("MiniIOMobileFramebuffer: fb_flip: the second picture could not be mapped\n");
++	fOvl = (volatile uint32_t *) ml_io_map(FLIP_OVL1_2L, PAGE_SIZE);
++	scanned = fOvl != NULL ? fOvl[FLIP_OVL_L0_ADDR / 4] : 0;
++	if (scanned != FLIP_LK_FB_BASE || fOvl[0x2c / 4] != 1 || (fOvl[0xf4c / 4] & 0xf) ||
++	    fOvl[0x38 / 4] != 0x0a9804c4 || (fOvl[0x44 / 4] & 0xffff) != fRowBytes) {
++		IOLog("MiniIOMobileFramebuffer: OVL1_2L layout mismatch, not flipping\n");
+ 		return;
+ 	}
++	/* The 13 MiB picture exceeds arm/io_map.c's 8 MiB permanent io_submap. */
++	second = ml_io_map_unmappable(FLIP_BACK, (vm_size_t) picture, VM_WIMG_WCOMB);
++	if (!second) return;
+ 	memcpy((void *) second, (const void *) vinfo.v_baseaddr, (size_t) picture);
+ 	fFlipVA[0] = fBase;
+ 	fFlipVA[1] = (uint8_t *) second + offset;
+ 	fFlipPA[0] = scanned;
+-	fFlipPA[1] = (uint32_t) (scanned + picture);
++	fFlipPA[1] = FLIP_BACK;
+ 	fFront = 0;
+ 	fFlip = true;
+ 	redwood_keep("MiniIOMobileFramebuffer: fb_flip: two pictures, at %#x and %#x", fFlipPA[0], fFlipPA[1]);
+@@ -1425,9 +1423,26 @@
+ 		}
+ 	}
+ 	if (fFlip) {
+-		fFront ^= 1;
+-		fOvl[FLIP_OVL_L0_ADDR / 4] = fFlipPA[fFront];
++		/* Only publish after an observed active-to-WAIT_SOF edge. On timeout
++		 * keep ownership unchanged, so the next draw never touches the front. */
++		uint64_t limit;
++		nanoseconds_to_absolutetime(35 * NSEC_PER_MSEC, &limit);
++		const uint64_t start = mach_absolute_time();
++		bool active = false;
+ 		__builtin_arm_dsb(0xf);
++		while (mach_absolute_time() - start < limit) {
++			uint32_t state = fOvl[0x240 / 4] & 0x3ff;
++			if (active && state == 2) {
++				fOvl[FLIP_OVL_L0_ADDR / 4] = fFlipPA[fFront ^ 1];
++				__builtin_arm_dsb(0xf);
++				if (fOvl[FLIP_OVL_L0_ADDR / 4] == fFlipPA[fFront ^ 1]) {
++					fFront ^= 1;
++				}
++				break;
++			}
++			active |= state == 0x20;
++		}
++		if (report) IOLog("zircon-flip: front %u address %#x\n", fFront, fFlipPA[fFront]);
+ 	}
+ 	drawn = mach_absolute_time();
+ 	/*

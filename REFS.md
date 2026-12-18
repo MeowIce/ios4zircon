@@ -28,6 +28,7 @@ Every port, driver and record this project starts from. Commits verified with `g
 
 | Repo | Branch | Commit | Why |
 |---|---|---|---|
+| [oosexgang/hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel/tree/common/graphics/arcturus) | `common` | `e0a081abc507a8856b09576efbfb901dfc7497de` | Arcturus (MIT): Adreno A6xx/A7xx pass timing, draw-state reuse, IOSurface caching and shadow writeback |
 | [open-mapple/mapple_gpu_mali](https://github.com/open-mapple/mapple_gpu_mali) | `main` | `f893fed9bd8ff26daf1a3303e42b96ac29335b8b` | Metal front end, AIR→NIR, Valhall compiler (GPL-3-or-later + 7(b)) |
 | [open-mapple/mapple_loader](https://github.com/open-mapple/mapple_loader) | `main` | `c716e66bb5f742caed897a6b8751cd95e1b1fb00` | mtkloader dual-boot, bring-up probes (MIT) |
 | [open-mapple/manifest](https://github.com/open-mapple/manifest) | `main` | `52602bca8c75bb569e113e365240a60fa6f589e2` | tree layout for the Mapple build |

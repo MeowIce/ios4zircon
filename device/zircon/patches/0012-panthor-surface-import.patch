@@ -1,0 +1,462 @@
+--- a/iokit/Kernel/RedwoodCSF.cpp
++++ b/iokit/Kernel/RedwoodCSF.cpp
+@@ -1,5 +1,6 @@
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <IOKit/IOKitKeys.h>
++#include "MiniIOSurface.h"
+ #include <IOKit/IOLocks.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOPlatformExpert.h>
+@@ -97,6 +98,7 @@
+ extern "C" int redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count, uint64_t *reserve);
+ extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
+ static unsigned panthorSlots[2];
++static uint32_t fbWCDiagnostic;
+ static uint64_t panthorSerial;
+ 
+ class RedwoodPanthorUserClient : public RedwoodCSFUserClient {
+@@ -110,8 +112,10 @@
+ 		bool noMap;
+ 		bool reserve;
+ 		bool cpuExposed;
+-		bool writeCombined;
+-		IOBufferMemoryDescriptor *backing;
++bool writeCombined;
++bool writeCombinedVerified;
++IOBufferMemoryDescriptor *backing;
++MiniIOSurface *surface;
+ 	} *buffers;
+ 	static constexpr unsigned maxBuffers = 1024;
+ 	unsigned count;
+@@ -150,12 +154,20 @@
+ 	bool configured;
+ 	uint64_t cacheTicks, submitTicks;
+ 	unsigned timedBatches;
++void assignHandle(Buffer &b)
++{
++	if (!b.handle) b.handle = count + 1;
++}
+ 
+ 	void syncBuffers()
+ 	{
+ 		for (unsigned i = 0; i < count; ++i) {
+ 			Buffer &b = buffers[i];
+-			if (!b.va || !b.cpuExposed || b.writeCombined) continue;
++			if (b.surface) {
++if (!b.writeCombined) FlushPoC_DcacheRegion((vm_offset_t)b.surface->pixels(), b.size);
++continue;
++}
++if (!b.va || !b.cpuExposed || b.writeCombined) continue;
+ 			// The descriptor owns the cache mode for its lifetime. Check every physical
+ 			// page before omitting cache maintenance, not just the requested map flags.
+ 			uint64_t page = 0;
+@@ -177,10 +189,10 @@
+ 	}
+ 
+ 	IOReturn storeMethod(uint32_t selector, IOExternalMethodArguments *args)
+-	{
+-		const bool query = selector == 3 || selector == 9;
++{
++const bool query = selector == 3 || selector == 9;
+ 		const bool noOutput = selector == 4 || selector == 10 || selector == 11;
+-		if (selector > 13 || args->structureInputSize != (query ? 0 : 16) ||
++		if (selector > 14 || args->structureInputSize != (query ? 0 : 16) ||
+ 		    (!query && !args->structureInput) ||
+ 		    args->structureOutputSize != (noOutput ? 0 : selector == 6 ? 4 : 8) ||
+ 		    (!noOutput && !args->structureOutput)) {
+@@ -193,6 +205,82 @@
+ 		if (closed) return kIOReturnNotOpen;
+ 		if (quarantined) return kIOReturnIOError;
+ 		switch (selector) {
++case 14: {
++uint32_t enabled = 0;
++if (!compositor || !compositorTask(current_task()) ||
++get_task_uniqueid(current_task()) != compositor ||
++!PE_parse_boot_argn("fb_import", &enabled, sizeof(enabled)) || enabled != 1 ||
++in[0] == 0 || in[0] > UINT32_MAX || in[1] > 1)
++return kIOReturnNotPermitted;
++MiniIOSurface *surface = MiniIOSurfaceCopy((uint32_t)in[0]);
++if (!surface) return kIOReturnNotFound;
++uint32_t width = surface->info.width, height = surface->info.height;
++uint32_t pitch = surface->info.bytesPerRow;
++bool geometry = (width == 1125 && height == 2436 && (pitch == 4544 || pitch == 4608)) ||
++(width == 1220 && height == 2712 && (pitch == 4928 || pitch == 4992 || pitch == 5120));
++uint64_t pixelBytes = (uint64_t)pitch * height;
++uint64_t bytes = (pixelBytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
++if (surface->creatorUniqueID == 0 || surface->creatorUniqueID != compositor ||
++!surface->memory || surface->client || !geometry ||
++surface->info.pixelFormat != 'BGRA' || surface->info.bytesPerElement != 4 ||
++surface->info.offset || surface->info.planeCount != 0 ||
++surface->planes[0].offset || surface->planes[0].width != width ||
++surface->planes[0].height != height || surface->planes[0].bytesPerRow != pitch ||
++surface->planes[0].bytesPerElement != 4 ||
++pixelBytes > UINT32_MAX || surface->info.allocSize < bytes ||
++surface->memory->getLength() < PAGE_SIZE + surface->info.allocSize) {
++MiniIOSurfaceDrop(surface);
++return kIOReturnNotPermitted;
++}
++if (!in[1]) {
++memcpy(args->structureOutput, &bytes, sizeof(bytes));
++MiniIOSurfaceDrop(surface);
++return kIOReturnSuccess;
++}
++for (unsigned i = 0; i < count; ++i) {
++if (buffers[i].surface == surface || (buffers[i].surface && buffers[i].surface->sid == surface->sid)) {
++MiniIOSurfaceDrop(surface);
++return kIOReturnBusy;
++}
++}
++if (count == maxBuffers) { MiniIOSurfaceDrop(surface); return kIOReturnNoResources; }
++if (!ownsSlot) {
++for (slot = 0; slot < 2; ++slot) {
++if (!__atomic_exchange_n(&panthorSlots[slot], 1, __ATOMIC_ACQUIRE)) break;
++}
++if (slot == 2) { MiniIOSurfaceDrop(surface); return kIOReturnNoResources; }
++}
++Buffer &b = buffers[count];
++b.size = bytes;
++b.pages = IONew(uint64_t, bytes / PAGE_SIZE);
++IOReturn error = b.pages ? kIOReturnSuccess : kIOReturnNoMemory;
++for (unsigned i = 0; !error && i < bytes / PAGE_SIZE; ++i) {
++IOByteCount length = 0;
++uint64_t pa = surface->memory->getPhysicalSegment(PAGE_SIZE + (uint64_t)i * PAGE_SIZE, &length, kIOMemoryMapperNone);
++if (!pa || pa > (1ULL << 40) - PAGE_SIZE || (pa & (PAGE_SIZE - 1)) || length < PAGE_SIZE)
++error = kIOReturnVMError;
++b.pages[i] = pa;
++}
++if (error) {
++if (b.pages) IODelete(b.pages, uint64_t, bytes / PAGE_SIZE);
++b = {};
++if (!ownsSlot) __atomic_store_n(&panthorSlots[slot], 0, __ATOMIC_RELEASE);
++MiniIOSurfaceDrop(surface);
++return error;
++}
++b.noMap = true;
++b.cpuExposed = false;
++b.writeCombined = false;
++b.va = 0;
++b.shader = false;
++b.reserve = false;
++b.surface = surface;
++assignHandle(b);
++ownsSlot = true;
++++count;
++memcpy(args->structureOutput, &b.handle, sizeof(b.handle));
++return kIOReturnSuccess;
++}
+ 		case 3:
+ 		case 12: {
+ 			uint64_t bytes = selector == 3 ? PAGE_SIZE : in[0];
+@@ -220,8 +308,7 @@
+ 			b.writeCombined = false;
+ 			b.va = 0;
+ 			// Handles index the client's mapping cache. Submissions only advance fences.
+-			if (!b.handle) b.handle = count + 1;
+-			b.pages = IONew(uint64_t, bytes / PAGE_SIZE);
++b.pages = IONew(uint64_t, bytes / PAGE_SIZE);
+ 			IOReturn error = b.pages ? kIOReturnSuccess : kIOReturnNoMemory;
+ 			for (unsigned i = 0; !error && i < bytes / PAGE_SIZE; ++i) {
+ 				IOByteCount length = 0;
+@@ -240,8 +327,9 @@
+ 			bzero(b.backing->getBytesNoCopy(), bytes);
+ 			// Publish zeros once. Only CPU-exposed buffers need per-submit maintenance.
+ 			FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), bytes);
+-			ownsSlot = true;
+-			++count;
++assignHandle(b);
++ownsSlot = true;
++++count;
+ 			if (count == 513 || count == maxBuffers) printf("panthor: %u live buffers on slot %u\n", count, slot);
+ 			memcpy(args->structureOutput, &b.handle, sizeof(b.handle));
+ 			return kIOReturnSuccess;
+@@ -265,9 +353,25 @@
+ 					if (other && va < other + buffers[i].size && other < va + b->size) return kIOReturnNoSpace;
+ 				}
+ 			} else if (!b->va) return kIOReturnNotFound;
+-			bool shader = selector == 11;
++bool shader = selector == 11;
++if (b->surface && shader) return kIOReturnNotPermitted;
+ 			if (shader && !va) return kIOReturnBadArgument;
+-			int status = redwood_panthor_bind(slot, va ? va : b->va, b->pages, b->size / PAGE_SIZE, va != 0, shader);
++			if (b->surface && va) {
++if (!b->writeCombinedVerified) {
++uint64_t page = 0;
++const uint64_t pageCount = b->size / PAGE_SIZE;
++while (page < pageCount &&
++pmap_cache_attributes(b->pages[page] >> PAGE_SHIFT) == VM_WIMG_WCOMB) ++page;
++b->writeCombined = page == pageCount;
++b->writeCombinedVerified = true;
++if (OSCompareAndSwap(0, 1, &fbWCDiagnostic)) {
++IOLog("RedwoodCSF: verified surface write-combined pages %llu/%llu\n", page, pageCount);
++}
++}
++if (!b->writeCombined) FlushPoC_DcacheRegion((vm_offset_t)b->surface->pixels(), b->size);
++__asm__ volatile ("dsb sy" ::: "memory");
++}
++int status = redwood_panthor_bind(slot, va ? va : b->va, b->pages, b->size / PAGE_SIZE, va != 0, shader);
+ 			if (status == EBUSY) return kIOReturnBusy;
+ 			if (status == ENOMEM) return kIOReturnNoMemory;
+ 			if (status) {
+@@ -284,7 +388,7 @@
+ 		case 13: {
+ 			// Mesa v10 pan_csf.c: MOVE, HEAP_SET, MOVE, MOVE32, SET_EXCEPTION_HANDLER.
+ 			Buffer *cs = mapped(in[0], in[1]);
+-			if (!cs || cs->noMap || in[1] > (8186 - 5) * sizeof(batch[0]) || ((in[0] | in[1]) & 7)) return kIOReturnBadArgument;
++if (!cs || cs->noMap || in[1] > (8186 - 5) * sizeof(batch[0]) || ((in[0] | in[1]) & 7)) return kIOReturnBadArgument;
+ 			unsigned n = in[1] / 8;
+ 			bool setup = n == 5;
+ 			uint64_t *words = setup ? batch : batch + 5;
+@@ -294,7 +398,7 @@
+ 				uint64_t heap = words[0] & 0xffffffffffffULL, handler = words[2] & 0xffffffffffffULL;
+ 				uint32_t bytes = (uint32_t)words[3];
+ 				Buffer *ctx = mapped(heap, 64);
+-				if (words[0] >> 48 != 0x0148 || words[1] != 0x3000480000000000ULL ||
++if (words[0] >> 48 != 0x0148 || words[1] != 0x3000480000000000ULL ||
+ 				    words[2] >> 48 != 0x0156 || words[3] >> 32 != 0x02580000 ||
+ 				    words[4] != 0x1900565800000002ULL || !ctx || ctx->shader || (heap & 63) ||
+ 				    ((handler | bytes) & 7) || !mapped(handler, bytes)) return kIOReturnBadArgument;
+@@ -355,8 +459,8 @@
+ 				if (buffers[i].va == in[0]) b = &buffers[i];
+ 			}
+ 			if (!b) return kIOReturnBadArgument;
+-			if (b->shader) return kIOReturnNotPermitted;
+-			fence = 0;
++if (b->shader || b->surface) return kIOReturnNotPermitted;
++fence = 0;
+ 			int status = redwood_panthor_store(slot, b->pages[0], b->va, static_cast<uint32_t>(in[1]), &readback);
+ 			if (status) {
+ 				// A failed store may leave the firmware using this slot's backing.
+@@ -375,9 +479,9 @@
+ 				if (buffers[i].handle != in[0]) continue;
+ 				if (buffers[i].va) return kIOReturnBusy;
+ 				IODelete(buffers[i].pages, uint64_t, buffers[i].size / PAGE_SIZE);
+-				buffers[i].backing->complete();
+-				buffers[i].backing->release();
+-				buffers[i] = buffers[--count];
++if (buffers[i].surface) MiniIOSurfaceDrop(buffers[i].surface);
++else { buffers[i].backing->complete(); buffers[i].backing->release(); }
++buffers[i] = buffers[--count];
+ 				// The first free slot inherits the released ID, including a tail removal.
+ 				buffers[count] = {};
+ 				buffers[count].handle = in[0];
+@@ -420,11 +524,11 @@
+ 	{
+ 		if (ownsSlot && !quarantined) {
+ 			redwood_panthor_release_slot(slot);
+-			for (unsigned i = 0; i < count; ++i) {
+-				IODelete(buffers[i].pages, uint64_t, buffers[i].size / PAGE_SIZE);
+-				buffers[i].backing->complete();
+-				buffers[i].backing->release();
+-			}
++for (unsigned i = 0; i < count; ++i) {
++IODelete(buffers[i].pages, uint64_t, buffers[i].size / PAGE_SIZE);
++if (buffers[i].surface) MiniIOSurfaceDrop(buffers[i].surface);
++else { buffers[i].backing->complete(); buffers[i].backing->release(); }
++}
+ 			count = 0;
+ 			ownsSlot = false;
+ 			__atomic_store_n(&panthorSlots[slot], 0, __ATOMIC_RELEASE);
+@@ -481,7 +585,7 @@
+ 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+ 	    IOExternalMethodDispatch *, OSObject *, void *) override
+ 	{
+-		if (!allowed() || (compositor && (selector < 3 || selector == 5 || selector == 6 || selector > 13)))
++		if (!allowed() || (compositor && (selector < 3 || selector == 5 || selector == 6 || (selector > 13 && selector != 14))))
+ 			return kIOReturnNotPrivileged;
+ 		if (args->asyncReference || args->scalarInputCount || args->scalarOutputCount ||
+ 		    args->structureInputDescriptor || args->structureOutputDescriptor) {
+@@ -542,7 +646,7 @@
+ 			return status;
+ 		}
+ 		if (!args->structureOutput ||
+-		    args->structureOutputSize != (selector == 0 ? 6 : selector == 1 ? 1 : 2) * sizeof(uint32_t)) {
++args->structureOutputSize != (selector == 0 ? 6 : selector == 1 ? 1 : 2) * sizeof(uint32_t)) {
+ 			return kIOReturnBadArgument;
+ 		}
+ 		if (selector == 2) {
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -553,10 +553,14 @@
+ 		thread_deallocate(thread);
+ 	}
+ 	fBase = (uint8_t *) vinfo.v_baseaddr;
+-	fPanelWidth = vinfo.v_width;
+-	fPanelHeight = vinfo.v_height;
+-	fRowBytes = vinfo.v_rowbytes;
+-	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
++fPanelWidth = vinfo.v_width;
++fPanelHeight = vinfo.v_height;
++fRowBytes = vinfo.v_rowbytes;
++if (gFBWidth == 1220 && gFBHeight == 2712 && fRowBytes == 4992 &&
++    fPanelWidth == 1220 && fPanelHeight >= 2712 && fPanelHeight <= 2715) {
++fPanelHeight = 2712;
++}
++fWidth = gFBWidth ? gFBWidth : fPanelWidth;
+ 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
+ 	/*
+ 	 * A panel taller for its width than the iPhone's screen gets the picture at the iPhone's
+@@ -1416,6 +1420,21 @@
+ 				fGraphics = true;
+ 				PE_initialize_console(NULL, kPEGraphicsMode);
+ 			}
++			if (layer == 0 && gFlipOn == 2 && fSwapsShown >= 10) {
++				static uint32_t flipSamples;
++				if (++flipSamples <= 12 || (flipSamples - 12) % 120 == 0) {
++					uint32_t active = 0;
++					for (unsigned i = 0; i < SWAP_LAYERS; i++)
++						active |= swapWord(swap, SWAP_SURFACE(i)) != 0 ? 1u << i : 0;
++					IOByteCount contiguous = 0;
++					if (s->client == NULL && s->memory != NULL)
++						s->memory->getPhysicalSegment(PAGE_SIZE + s->info.offset, &contiguous, kIOMemoryMapperNone);
++					IOLog("MiniIOMobileFramebuffer: fb_flip=2 sample %u: surface %u pitch %u size %ux%u format %#x src %dx%d dst %dx%d active 0x%x backing %s offset %u contiguous %llu\n",
++						flipSamples, sid, s->info.bytesPerRow, s->info.width, s->info.height, s->info.pixelFormat,
++						src[2], src[3], dst[2], dst[3], active, s->client != NULL ? "client" : "owned", s->info.offset,
++						(uint64_t) contiguous);
++				}
++			}
+ 			drawLayer(s, src, dst);
+ 			if (layer == 0) {
+ 				recorded = s;   /* (recorded once the frame is in the panel's memory: see below) */
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -25,6 +25,7 @@
+ #include <libkern/c++/OSString.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <kern/thread_call.h>
++#include <kern/task.h>
+ #include <sys/systm.h>
+ #include <sys/proc.h>
+ 
+@@ -77,6 +78,7 @@
+ #define MINISURF_TABLE_SIZE     16384
+ #define MINISURF_MAX_DIMENSION  16384
+ #define MINISURF_MAX_ALLOC      (512u << 20)
++static TUNABLE(uint32_t, gFBWriteCombined, "fb_wc", 0);
+ #define MINISURF_ROW_ALIGN      64
+ /* boot-arg surf_align=0: a row as long as the client asks for, as it was */
+ static TUNABLE(uint32_t, gRowAlignAsked, "surf_align", 1);
+@@ -185,12 +187,12 @@
+ 
+ /* Memory for a surface: the state page and `bytes` after it, all zeroes. */
+ static IOBufferMemoryDescriptor *
+-surfaceMemory(vm_size_t bytes)
++surfaceMemory(vm_size_t bytes, bool writeCombined)
+ {
+ 	IOBufferMemoryDescriptor * memory = NULL;
+ 	bool clear = false;
+ 
+-	if (bytes >= SURFACE_KEEP_FROM && gSurfaceKeptLock != NULL) {
++	if (!writeCombined && bytes >= SURFACE_KEEP_FROM && gSurfaceKeptLock != NULL) {
+ 		IOLockLock(gSurfaceKeptLock);
+ 		for (int pass = 0; pass < 2 && memory == NULL; pass++) {
+ 			/* one that is clear already, if there is one */
+@@ -210,8 +212,8 @@
+ 		}
+ 	}
+ 	if (memory == NULL) {
+-		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, bytes,
+-		    PAGE_SIZE);
++		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
++(writeCombined ? kIOMapWriteCombineCache : 0), bytes, PAGE_SIZE);
+ 	}
+ 	return memory;
+ }
+@@ -223,14 +225,14 @@
+  * was kept any more -- each made afresh and freed (2 to 4 ms, and 1 to 2) instead of 0.3 and 0.05.
+  */
+ static void
+-surfaceMemoryBack(IOBufferMemoryDescriptor * memory)
++surfaceMemoryBack(IOBufferMemoryDescriptor * memory, bool writeCombined)
+ {
+ 	IOBufferMemoryDescriptor * evicted = NULL;
+ 
+-	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
+-		OSIncrementAtomic(&gSurfacesNotKept[0]);
+-	}
+-	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL) {
++	if (!writeCombined && memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
++OSIncrementAtomic(&gSurfacesNotKept[0]);
++}
++if (!writeCombined && memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL) {
+ 		int oldest = -1;
+ 
+ 		IOLockLock(gSurfaceKeptLock);
+@@ -293,7 +295,7 @@
+ 		client = NULL;
+ 	}
+ 	if (memory != NULL) {
+-		surfaceMemoryBack(memory);
++surfaceMemoryBack(memory, writeCombined);
+ 		memory = NULL;
+ 	}
+ 	OSObject::free();
+@@ -617,13 +619,17 @@
+ 		return NULL;
+ 	}
+ 	if (wrapped == NULL) {
+-		alloc = alignUp(alloc, (uint32_t) PAGE_SIZE);
+-	} else {
++alloc = alignUp(alloc, (uint32_t) PAGE_SIZE);
++} else {
+ 		/* (the memory is as big as its owner says, and not a byte of ours is added to it) */
+ 		alloc = dictNumber(props, "IOSurfaceAllocSize", (uint32_t) needed);
+ 	}
+ 
+-	s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc));
++	s->writeCombined = gFBWriteCombined && wrapped == NULL &&
++((width == 1125 && height == 2436 && (bpr == 4544 || bpr == 4608)) ||
++ (width == 1220 && height == 2712 && (bpr == 4928 || bpr == 4992 || bpr == 5120))) &&
++format == FOURCC('B', 'G', 'R', 'A') && planeCount == 0 && offset == 0 && bpe == 4;
++s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), s->writeCombined);
+ 	if (s->memory == NULL) {
+ 		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
+ 		    gSurfaceBytes >> 20);
+@@ -698,7 +704,8 @@
+ 		return NULL;
+ 	}
+ 	s->sid = sid;
+-	s->holders = 1;
++s->creatorUniqueID = get_task_uniqueid(current_task());
++s->holders = 1;
+ 	info->sid = sid;
+ 	info->traceID = sid;
+ 	gSurfaceTable[sid] = s;                 /* the table owns the object until the last holder goes */
+@@ -819,10 +826,10 @@
+ 	MiniIOSurface * surface;
+ 
+ 	virtual bool
+-	init(void) APPLE_KEXT_OVERRIDE
+-	{
+-		return OSObject::init();
+-	}
++init(void) APPLE_KEXT_OVERRIDE
++{
++return OSObject::init();
++}
+ 	virtual void free(void) APPLE_KEXT_OVERRIDE;
+ };
+ 
+--- a/iokit/Kernel/MiniIOSurface.h
++++ b/iokit/Kernel/MiniIOSurface.h
+@@ -103,8 +103,9 @@
+ 	OSDeclareDefaultStructors(MiniIOSurface);
+ 
+ public:
+-	uint32_t                        sid;
+-	uint32_t                        holders;        /* clients, send rights, kernel users */
++	uint32_t sid;
++uint64_t creatorUniqueID;
++uint32_t holders; /* clients, send rights, kernel users */
+ 	IOBufferMemoryDescriptor *      memory;         /* one page of shared state, then the pixels */
+ 	uint8_t *                       kbase;          /* the same, in the kernel */
+ 	/*
+@@ -123,7 +124,8 @@
+ 	OSDictionary *                  values;
+ 	uint32_t                        useCount[2];
+ 	uint64_t                        maliSeq;        /* the last Mali job that draws into it (RedwoodMali) */
+-	uint32_t                        purgeable;
++	uint32_t purgeable;
++bool writeCombined;
+ 	bool                            traced;         /* made by a program of boot-arg surftrace_of: its ports are said too */
+ 
+ 	virtual bool

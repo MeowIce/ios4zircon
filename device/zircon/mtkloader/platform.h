@@ -47,12 +47,13 @@
 #define PLAT_FIRST_BIG_CORE     2
 #define PLAT_MPIDR(core)        ((uint32_t)(core) << 8)
 
-/* ---- display: 1220x2712 CSOT "n16u_42_02_0a_dsc_vdo", DSC video mode [dtb]. OVL0 at 0x14402000,
+/* ---- display: 1220x2712 CSOT "n16u_42_02_0a_dsc_vdo", DSC video mode [dtb]. OVL0 at 0x14002000,
  * disp-mutex0 at 0x14001000 [dtb]; OVL registers unproven on this SoC, so PLAT_OVL_TOUCH stays 0. ---- */
 #define PANEL_W                 1220u
 #define PANEL_H                 2712u
 #define PLAT_FB_SCALE           2
-#define PLAT_OVL0_BASE          0x14402000ULL
+#define PLAT_OVL0_BASE 0x14002000ULL
+#define PLAT_OVL1_2L_BASE 0x14004000ULL
 #define PLAT_OVL_TOUCH          0
 #define PLAT_DISP_MUTEX_BASE    0x14001000ULL
 /* LK's framebuffer [phone: measured 2026-12-11 from /proc/device-tree/chosen/atag,videolfb:

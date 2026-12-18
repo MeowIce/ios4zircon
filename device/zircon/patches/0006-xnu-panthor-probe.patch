@@ -55,7 +55,7 @@ SOFTWARE.
  	redwood_mtkcam_init();
 --- /dev/null
 +++ b/bsd/dev/redwood_mtkgpu.c
-@@ -0,0 +1,1267 @@
+@@ -0,0 +1,1279 @@
 +/*
 + * duchamp (POCO X6 Pro, MT6897): the GPU, a Mali-G615 MC6, brought up from the kernel. Only with boot-arg mtkgpu=1:
 + * every address below belongs to this phone.
@@ -839,7 +839,7 @@ SOFTWARE.
 +}
 +
 +static bool
-+mg_first_stream(const uint64_t *stream, unsigned as, uint64_t target_pa, uint64_t target_va, const uint64_t *setup, unsigned words)
++mg_first_stream(const uint64_t *stream, unsigned as, uint64_t target_pa, uint64_t target_va, const uint64_t *setup, unsigned words, uint64_t *reserve)
 +{
 +	vm_offset_t csg_ctl = mg_glb_ctl + 0x1000, cs_ctl = csg_ctl + 0x40;
 +	vm_offset_t csgi = mg_mcu_va(mg_rd(csg_ctl, 4)), csgo = mg_mcu_va(mg_rd(csg_ctl, 8));
@@ -967,7 +967,7 @@ SOFTWARE.
 +	mg_wr64(qin, 0, 8 * n);
 +	mg_wr(mg_mali, DOORBELL(1), 1);
 +	/* The store can become visible before firmware consumes the final WAIT. */
-+	/* Linux v6.12 panthor_sched.c: a full fixed heap returns no new chunk.
++	/* Linux v6.12 panthor_sched.c: supply the same encoded chunk in both fields.
 +	 * Let firmware reclaim fragments or invoke Mesa's incremental renderer. */
 +	const uint32_t oom = 1u << 26;
 +	unsigned retries = 0;
@@ -979,9 +979,20 @@ SOFTWARE.
 +		}
 +		uint32_t pending = mg_rd(csi, 0) ^ mg_rd(cso, 0);
 +		if (setup && (pending & oom) && !(pending & (3u << 30))) {
-+			mg_wr64(csi, 0x20, 0);
-+			mg_wr64(csi, 0x28, 0);
-+			mg_wr(csi, 0, mg_rd(csi, 0) ^ oom);
++			// Linux panthor_fw.h: heap progress and context follow fatal_info.
++			uint32_t start = mg_rd(cso, 0xc0), end = mg_rd(cso, 0xc4), frag = mg_rd(cso, 0xcc);
++			uint64_t heap = ((uint64_t)mg_rd(cso, 0xd4) << 32) | mg_rd(cso, 0xd0);
++			if (frag > end || end >= start || heap != (setup[0] & 0xffffffffffffULL)) {
++				printf("mtkgpu: invalid heap event %u/%u/%u match %u\n", start, end, frag,
++				    heap == (setup[0] & 0xffffffffffffULL));
++				break;
++			}
++			uint64_t chunk = reserve ? *reserve : 0;
++			if (reserve) *reserve = 0;
++			mg_wr64(csi, 0x20, chunk);
++			mg_wr64(csi, 0x28, chunk);
++			printf("mtkgpu: tiler progress %u/%u/%u spare %u\n", start, end, frag, chunk != 0);
++			mg_wr(csi, 0, (mg_rd(csi, 0) & ~oom) | (mg_rd(cso, 0) & oom));
 +			mg_toggle(csgi + 0x08, mg_rd(csgo, 0x08), 1u);
 +			mg_toggle(mg_glb_in + 0x08, mg_rd(mg_glb_out, 0x08), 1u);
 +			mg_wr(mg_mali, DOORBELL(0), 1);
@@ -1003,6 +1014,7 @@ SOFTWARE.
 +	    mg_rd(cso, 0x80), mg_rd(cso, 0x84));
 +
 +	if (!ran) {
++		printf("mtkgpu: fatal info %08x%08x\n", mg_rd(cso, 0x94), mg_rd(cso, 0x90));
 +		snprintf(mg_failure, sizeof(mg_failure), "stream %u extract %#x req %#x ack %#x OOM %u fault %#x fatal %#x",
 +		    8 * n, mg_rd(qout, 0), mg_rd(csi, 0), mg_rd(cso, 0), retries, mg_rd(cso, 0x80), mg_rd(cso, 0x84));
 +		mg_show_faults();
@@ -1069,7 +1081,7 @@ SOFTWARE.
 +		return;
 +	}
 +	mg_reached = 4;
-+	if (mg_first_stream(NULL, 1, 0, JOB_TARGET_VA, NULL, 0)) {
++	if (mg_first_stream(NULL, 1, 0, JOB_TARGET_VA, NULL, 0, NULL)) {
 +		mg_reached = 6;
 +	}
 +}
@@ -1123,14 +1135,14 @@ SOFTWARE.
 +int redwood_panthor_submit(const uint64_t stream[5], uint32_t output[2]);
 +int redwood_panthor_store(unsigned slot, uint64_t target_pa, uint64_t target_va, uint32_t value, uint32_t *readback);
 +static unsigned panthor_busy;
-+int redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count);
++int redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count, uint64_t *reserve);
 +int
-+redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count)
++redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count, uint64_t *reserve)
 +{
 +	if (count < 5 || count > 8186) return EINVAL;
 +	if (__atomic_exchange_n(&panthor_busy, 1, __ATOMIC_ACQUIRE)) return EBUSY;
 +	int error = EIO;
-+	if (!mg_failure[0] && mg_first_stream(NULL, slot + 2, 0, JOB_TARGET_VA, words, count)) {
++	if (!mg_failure[0] && mg_first_stream(NULL, slot + 2, 0, JOB_TARGET_VA, words, count, reserve)) {
 +		if (mg_as_park(slot + 2)) error = 0;
 +		else mg_fail("client address space could not be parked");
 +	}
@@ -1154,7 +1166,7 @@ SOFTWARE.
 +		return EBUSY;
 +	}
 +	int result = EIO;
-+	if (!mg_failure[0] && mg_first_stream(stream, 1, 0, JOB_TARGET_VA, NULL, 0)) {
++	if (!mg_failure[0] && mg_first_stream(stream, 1, 0, JOB_TARGET_VA, NULL, 0, NULL)) {
 +		output[0] = mg_readback[0];
 +		output[1] = mg_readback[1];
 +		result = 0;
@@ -1176,7 +1188,7 @@ SOFTWARE.
 +		return EBUSY;
 +	}
 +	int result = EIO;
-+	if (!mg_failure[0] && mg_first_stream(stream, slot + 2, target_pa, target_va, NULL, 0)) {
++	if (!mg_failure[0] && mg_first_stream(stream, slot + 2, target_pa, target_va, NULL, 0, NULL)) {
 +		if (mg_as_park(slot + 2)) {
 +			*readback = mg_readback[0];
 +			result = 0;
@@ -1325,7 +1337,7 @@ SOFTWARE.
 +}
 --- /dev/null
 +++ b/iokit/Kernel/RedwoodCSF.cpp
-@@ -0,0 +1,566 @@
+@@ -0,0 +1,597 @@
 +#include <IOKit/IOBufferMemoryDescriptor.h>
 +#include <IOKit/IOKitKeys.h>
 +#include <IOKit/IOLocks.h>
@@ -1333,6 +1345,8 @@ SOFTWARE.
 +#include <IOKit/IOPlatformExpert.h>
 +#include <IOKit/IOUserClient.h>
 +#include <kern/clock.h>
++#include <vm/memory_types.h>
++extern "C" unsigned int pmap_cache_attributes(ppnum_t);
 +#include <kern/task.h>
 +#include <sys/errno.h>
 +#include <sys/systm.h>
@@ -1420,7 +1434,7 @@ SOFTWARE.
 +extern "C" int redwood_panthor_store(unsigned slot, uint64_t target_pa, uint64_t target_va, uint32_t value, uint32_t *readback);
 +extern "C" void redwood_panthor_release_slot(unsigned slot);
 +extern "C" int redwood_panthor_bind(unsigned slot, uint64_t va, const uint64_t *pages, unsigned count, bool map, bool shader);
-+extern "C" int redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count);
++extern "C" int redwood_panthor_batch(unsigned slot, const uint64_t *words, unsigned count, uint64_t *reserve);
 +extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 +static unsigned panthorSlots[2];
 +static uint64_t panthorSerial;
@@ -1434,9 +1448,12 @@ SOFTWARE.
 +		uint64_t *pages;
 +		bool shader;
 +		bool noMap;
++		bool reserve;
 +		bool cpuExposed;
++		bool writeCombined;
 +		IOBufferMemoryDescriptor *backing;
 +	} *buffers;
++	static constexpr unsigned maxBuffers = 1024;
 +	unsigned count;
 +	bool ownsSlot;
 +	uint64_t fence;
@@ -1478,8 +1495,16 @@ SOFTWARE.
 +	{
 +		for (unsigned i = 0; i < count; ++i) {
 +			Buffer &b = buffers[i];
-+			if (b.va && b.cpuExposed) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
++			if (!b.va || !b.cpuExposed || b.writeCombined) continue;
++			// The descriptor owns the cache mode for its lifetime. Check every physical
++			// page before omitting cache maintenance, not just the requested map flags.
++			uint64_t page = 0;
++			while (page < b.size / PAGE_SIZE &&
++			    pmap_cache_attributes(b.pages[page] >> PAGE_SHIFT) == VM_WIMG_WCOMB) ++page;
++			b.writeCombined = page == b.size / PAGE_SIZE;
++			if (!b.writeCombined) FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), b.size);
 +		}
++		__asm__ volatile ("dsb sy" ::: "memory");
 +	}
 +
 +	Buffer *mapped(uint64_t va, uint64_t bytes)
@@ -1511,9 +1536,9 @@ SOFTWARE.
 +		case 3:
 +		case 12: {
 +			uint64_t bytes = selector == 3 ? PAGE_SIZE : in[0];
-+			if (!bytes || bytes > 16 * 1024 * 1024 || (bytes % PAGE_SIZE) || (selector == 12 && in[1] > 1))
++			if (!bytes || bytes > 16 * 1024 * 1024 || (bytes % PAGE_SIZE) || (selector == 12 && (in[1] > 2 || (in[1] == 2 && (bytes < 128 * 1024 || bytes > 8 * 1024 * 1024)))))
 +				return kIOReturnBadArgument;
-+			if (count == 512) return kIOReturnNoResources;
++			if (count == maxBuffers) return kIOReturnNoResources;
 +			if (!ownsSlot) {
 +				for (slot = 0; slot < 2; ++slot) {
 +					if (!__atomic_exchange_n(&panthorSlots[slot], 1, __ATOMIC_ACQUIRE)) break;
@@ -1522,7 +1547,7 @@ SOFTWARE.
 +			}
 +			Buffer &b = buffers[count];
 +			b.backing = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
-+			    kIODirectionInOut, bytes, PAGE_SIZE);
++			    kIODirectionInOut | kIOMapWriteCombineCache, bytes, PAGE_SIZE);
 +			if (!b.backing || b.backing->prepare() != kIOReturnSuccess) {
 +				OSSafeReleaseNULL(b.backing);
 +				if (!ownsSlot) __atomic_store_n(&panthorSlots[slot], 0, __ATOMIC_RELEASE);
@@ -1530,11 +1555,14 @@ SOFTWARE.
 +			}
 +			b.size = bytes;
 +			b.noMap = selector == 12 && in[1];
++			b.reserve = selector == 12 && in[1] == 2;
 +			b.cpuExposed = false;
++			b.writeCombined = false;
 +			b.va = 0;
-+			b.handle = __atomic_add_fetch(&panthorSerial, 1, __ATOMIC_RELAXED);
++			// Handles index the client's mapping cache. Submissions only advance fences.
++			if (!b.handle) b.handle = count + 1;
 +			b.pages = IONew(uint64_t, bytes / PAGE_SIZE);
-+			IOReturn error = !b.pages ? kIOReturnNoMemory : b.handle > UINT32_MAX ? kIOReturnNoResources : kIOReturnSuccess;
++			IOReturn error = b.pages ? kIOReturnSuccess : kIOReturnNoMemory;
 +			for (unsigned i = 0; !error && i < bytes / PAGE_SIZE; ++i) {
 +				IOByteCount length = 0;
 +				uint64_t pa = b.backing->getPhysicalSegment(i * PAGE_SIZE, &length, kIOMemoryMapperNone);
@@ -1554,6 +1582,7 @@ SOFTWARE.
 +			FlushPoC_DcacheRegion((vm_offset_t)b.backing->getBytesNoCopy(), bytes);
 +			ownsSlot = true;
 +			++count;
++			if (count == 513 || count == maxBuffers) printf("panthor: %u live buffers on slot %u\n", count, slot);
 +			memcpy(args->structureOutput, &b.handle, sizeof(b.handle));
 +			return kIOReturnSuccess;
 +		}
@@ -1626,7 +1655,18 @@ SOFTWARE.
 +			uint64_t start = mach_absolute_time();
 +			if (!setup) syncBuffers();
 +			uint64_t submit = mach_absolute_time();
-+			int status = redwood_panthor_batch(slot, batch, setup ? n : n + 5);
++			Buffer *spare = nullptr;
++			uint64_t reserve = 0;
++			for (unsigned i = 0; !setup && i < count; ++i) {
++				Buffer &b = buffers[i];
++				if (b.reserve && b.va && !b.shader) {
++					spare = &b;
++					reserve = b.va | (b.size >> 12);
++					break;
++				}
++			}
++			int status = redwood_panthor_batch(slot, batch, setup ? n : n + 5, &reserve);
++			if (spare && !reserve) spare->reserve = false;
 +			if (status == EBUSY) return kIOReturnBusy;
 +			if (status) { quarantined = true; return kIOReturnIOError; }
 +			configured = true;
@@ -1678,6 +1718,9 @@ SOFTWARE.
 +				buffers[i].backing->complete();
 +				buffers[i].backing->release();
 +				buffers[i] = buffers[--count];
++				// The first free slot inherits the released ID, including a tail removal.
++				buffers[count] = {};
++				buffers[count].handle = in[0];
 +				return kIOReturnSuccess;
 +			}
 +			return kIOReturnNotFound;
@@ -1708,7 +1751,7 @@ SOFTWARE.
 +			IOLog("RedwoodPanthor: verified backboardd renderer opened\n");
 +		}
 +		lock = IOLockAlloc();
-+		buffers = IONewZero(Buffer, 512);
++		buffers = IONewZero(Buffer, maxBuffers);
 +		batch = IONewZeroData(uint64_t, 8186);
 +		return lock && buffers && batch;
 +	}
@@ -1743,7 +1786,7 @@ SOFTWARE.
 +		if (lock) {
 +			IOLockFree(lock);
 +		}
-+		if (buffers) IODelete(buffers, Buffer, 512);
++		if (buffers) IODelete(buffers, Buffer, maxBuffers);
 +		if (batch) IODeleteData(batch, uint64_t, 8186);
 +		RedwoodCSFUserClient::free();
 +	}
@@ -1758,7 +1801,7 @@ SOFTWARE.
 +			if (!closed && !quarantined) {
 +				for (unsigned i = 0; i < count; ++i) {
 +					if (buffers[i].handle != type || buffers[i].noMap) continue;
-+					*options = kIOMapDefaultCache;
++					*options = kIOMapWriteCombineCache;
 +					buffers[i].cpuExposed = true;
 +					buffers[i].backing->retain();
 +					*memory = buffers[i].backing;
