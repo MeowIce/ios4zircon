@@ -694,6 +694,153 @@ static uint32_t marker_get(void)
 static uint64_t fb_base;
 static uint32_t fb_pitch;
 
+#if ZIRCON_OVL_SNAPSHOT
+/* MT6886 FLOW_CTRL_DBG[9:0] is the overlay state, not a latched interrupt. */
+static void display_cadence(uint64_t ovl)
+{
+	const uint64_t freq = dbg_freq(), start = dbg_ticks();
+	uint64_t previous = 0, shortest = ~0ULL, longest = 0, min_wait = ~0ULL;
+	uint32_t states = 0, edges = 0;
+	/* Count only observed transitions, not a partial wait already in progress. */
+	int waiting = (rd32(ovl + 0x240) & 0x3ff) == 2;
+	while (dbg_ticks() - start < freq / 8) {
+		const uint32_t state = rd32(ovl + 0x240) & 0x3ff;
+		states |= state;
+		if ((state == 2) == waiting) {
+			continue;
+		}
+		const uint64_t now = dbg_ticks();
+		waiting = state == 2;
+		if (waiting) {
+			if (previous) {
+				const uint64_t period = now - previous;
+				if (period < shortest) shortest = period;
+				if (period > longest) longest = period;
+			}
+			previous = now;
+			edges++;
+		} else if (edges && now - previous < min_wait) {
+			min_wait = now - previous;
+		}
+	}
+	out("zircon-ovl: states ");
+	out_hex(states);
+	out(" wait_sof entries ");
+	out_dec(edges);
+	out(" period ticks ");
+	out_dec(edges > 1 ? shortest : 0);
+	out("..");
+	out_dec(longest);
+	out(" min wait ");
+	out_dec(min_wait == ~0ULL ? 0 : min_wait);
+	out(" hz ");
+	out_dec(freq);
+	out(" reserved ");
+	out_hex(lk_fb_size);
+	out("\n");
+}
+
+#define ZIRCON_SPARE_FB 0xff2b4000ULL
+/* Test the proposed back buffer without changing the inherited display or its contents. */
+static uint32_t display_spare(void)
+{
+	const uint64_t spare = ZIRCON_SPARE_FB;
+	const uint64_t size = (uint64_t)PANEL_H * fb_pitch;
+	if (fb_base != PLAT_LK_FB_BASE || lk_fb_base != fb_base || lk_fb_size != PLAT_LK_FB_SIZE ||
+	    fb_pitch != LK_FB_PITCH || spare + size > lk_fb_base + lk_fb_size) {
+		return ~0u;
+	}
+	const volatile uint64_t *words = (const volatile uint64_t *)spare;
+	uint32_t populated = 0;
+	for (uint64_t i = 0; i < size / sizeof(*words); i++) {
+		populated += words[i] != 0;
+	}
+	return populated;
+}
+
+#if ZIRCON_OVL_FLIP_TEST
+/* Observe processing, then the leading edge of WAIT_SOF, never a partial wait. */
+static int display_wait_edge(void)
+{
+	const uint64_t start = dbg_ticks(), limit = dbg_freq() / 20;
+	int active = 0;
+	while (dbg_ticks() - start < limit) {
+		uint32_t state = rd32(PLAT_OVL1_2L_BASE + 0x240) & 0x3ff;
+		if (active && state == 2) return 1;
+		active |= state == 0x20;
+	}
+	return 0;
+}
+
+static void display_flip_test(uint32_t spare_words)
+{
+	const uint64_t ovl = PLAT_OVL1_2L_BASE, addr = ovl + OVL_L0_ADDR;
+	if (spare_words || rd32(ovl + OVL_SRC_CON) != 1 || rd32(ovl + 0xf4c) & 0xf ||
+	    rd32(addr) != fb_base || rd32(ovl + 0x038) != ((PANEL_H << 16) | PANEL_W) ||
+	    (rd32(ovl + OVL_L0_PITCH) & 0xffff) != fb_pitch ||
+	    rd32(OVL0_BASE + OVL_SRC_CON) != 2 || rd32(OVL0_BASE + OVL_L0_ADDR + 0x20) != 0xfe612000 ||
+	    (rd32(OVL0_BASE + 0x064) & 0xffff) != 4880 || rd32(OVL0_BASE + 0x058) != 0x0a9804c4) {
+		out("zircon-flip: layout mismatch\n");
+		return;
+	}
+	/* Keep the two pictures identical. Restore the original even after a timeout. */
+	const uint64_t bytes = (uint64_t)fb_pitch * PANEL_H;
+	memcpy((void *)ZIRCON_SPARE_FB, (const void *)fb_base, bytes);
+	for (uint64_t p = ZIRCON_SPARE_FB; p < ZIRCON_SPARE_FB + bytes; p += 64)
+		__asm__ volatile("dc cvac, %0" : : "r"(p) : "memory");
+	__asm__ volatile("dsb sy" ::: "memory");
+	unsigned flips = 0;
+	while (flips < 4 && display_wait_edge()) {
+		uint32_t next = flips & 1 ? (uint32_t)fb_base : (uint32_t)ZIRCON_SPARE_FB;
+		wr32(addr, next);
+		__asm__ volatile("dsb sy" ::: "memory");
+		if (rd32(addr) != next) break;
+		flips++;
+	}
+	if (rd32(addr) != fb_base) {
+		display_wait_edge();
+		wr32(addr, (uint32_t)fb_base);
+		__asm__ volatile("dsb sy" ::: "memory");
+	}
+	out("zircon-flip: readbacks ");
+	out_dec(flips);
+	out(" final ");
+	out_hex(rd32(addr));
+	out("\n");
+}
+#endif
+
+static void display_snapshot(uint64_t ovl, unsigned layers)
+{
+	/* MT6886 mtk_disp_ovl.c: each physical layer's DMA address spans two registers. */
+	const uint32_t sources = rd32(ovl + OVL_SRC_CON);
+	out("zircon-ovl: base ");
+	out_hex(ovl);
+	out(" src ");
+	out_hex(sources);
+	out(" fb ");
+	out_hex(fb_base);
+	out("\n");
+	for (unsigned layer = 0; layer < layers; ++layer) {
+		if (!(sources & (1u << layer))) {
+			continue;
+		}
+		const uint64_t base = ovl + 0x20 * layer;
+		out("zircon-ovl: layer ");
+		out_dec(layer);
+		out(" con ");
+		out_hex(rd32(base + OVL_L0_CON));
+		out(" size ");
+		out_hex(rd32(base + 0x038));
+		out(" pitch ");
+		out_dec(rd32(base + OVL_L0_PITCH) & 0xffff);
+		out(" dma ");
+		out_hex(((uint64_t)(rd32(base + 0xf4c) & 0xf) << 32) | rd32(base + OVL_L0_ADDR));
+		out("\n");
+	}
+}
+#endif
+
 /* LK's layer as OVL0 scans it, if it is where LK said; LK's values otherwise. */
 static void display_find(void)
 {
@@ -3872,6 +4019,14 @@ static void __attribute__((noreturn)) run_xnu(void)
 	memcpy(ba->commandLine, XNU_BOOT_ARGS, sizeof(XNU_BOOT_ARGS));
 	{
 		size_t at = sizeof(XNU_BOOT_ARGS) - 1;
+		/* No RTC driver yet. Keep an explicit epoch= supplied by the caller. */
+		size_t i = 0;
+		while (i + 7 <= at && memcmp_n(ba->commandLine + i, " epoch=", 7)) {
+			i++;
+		}
+		if (i + 7 > at) {
+			at = boot_arg_add(ba->commandLine, at, " epoch=", XNU_BUILD_EPOCH);
+		}
 
 		if (ufs_xnu_ok) {
 			/* where the partition is, for bsd/dev/redwood_mtkufs.c */
@@ -4017,9 +4172,31 @@ static void __attribute__((noreturn)) run_xnu(void)
 		__asm__ volatile("dc cvac, %0" : : "r"(at));
 	}
 	__asm__ volatile("dsb sy");
+#if ZIRCON_OVL_SNAPSHOT
+	const uint32_t spare_words = display_spare();
+#if ZIRCON_XNU_FLIP
+	if (!spare_words && rd32(OVL0_BASE + OVL_SRC_CON) == 2 &&
+	    rd32(OVL0_BASE + OVL_L0_ADDR + 0x20) == 0xfe612000 &&
+	    !(rd32(OVL0_BASE + 0xf6c) & 0xf) && rd32(OVL0_BASE + 0x058) == 0x0a9804c4 &&
+	    (rd32(OVL0_BASE + 0x064) & 0xffff) == 4880) {
+		boot_arg_add(ba->commandLine, strlen(ba->commandLine), " fb_flip=", 2);
+	}
+#endif
+#endif
 	boot_time("usb-start");
 	usb_console_handoff();
 	boot_time("usb-done");
+#if ZIRCON_OVL_SNAPSHOT
+#if ZIRCON_OVL_FLIP_TEST
+	display_flip_test(spare_words);
+#endif
+	out("zircon-ovl: spare nonzero words ");
+	out_hex(spare_words);
+	out("\n");
+	display_snapshot(OVL0_BASE, 4);
+	display_snapshot(PLAT_OVL1_2L_BASE, 2);
+	display_cadence(PLAT_OVL1_2L_BASE);
+#endif
 #if ZIRCON_GPU_SNAPSHOT
 	/* MT6886 GPUFREQ register header and Android gpueb_status. Do not read the Mali aperture yet. */
 	struct lk_facts gpu_lk;

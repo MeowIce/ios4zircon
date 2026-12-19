@@ -1,0 +1,14 @@
+diff --git a/tools/apfs/mkapfs.py b/tools/apfs/mkapfs.py
+--- a/tools/apfs/mkapfs.py
++++ b/tools/apfs/mkapfs.py
+@@ -152,6 +152,10 @@ def apply_manifest(root, manifest):
+                 break
+         else:
+             leaf = node.children.get(parts[-1])
++            # Some IPSW links extract as empty regular files. Preserve real overrides.
++            if (leaf is not None and stat.S_ISLNK(mode) and len(fields) > 4 and fields[4]
++                    and stat.S_ISREG(leaf.mode) and os.path.getsize(leaf.source) == 0):
++                leaf = None
+             if leaf is None:
+                 if stat.S_ISDIR(mode):
+                     leaf = node.children[parts[-1]] = Node(parts[-1], mode)

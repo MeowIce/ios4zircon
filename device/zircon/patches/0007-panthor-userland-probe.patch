@@ -381,10 +381,18 @@
 +	return check_isolation();
 +}
 diff --git a/tools/mesa/air/air_metal.c b/tools/mesa/air/air_metal.c
-index 63ca96c..5fb253e 100644
+index 63ca96c..3831c9c 100644
 --- a/tools/mesa/air/air_metal.c
 +++ b/tools/mesa/air/air_metal.c
-@@ -519,7 +519,18 @@ rwa_device_open(char *why, size_t why_size)
+@@ -93,6 +93,7 @@
+ struct rwa_device {
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
++   struct pipe_resource *quad;
+ 
+    /* NIR's options for this screen, asked once: the translator needs them to know what
+     * the consumer can be handed (what it may leave for the backend to lower).
+@@ -519,7 +520,18 @@ rwa_device_open(char *why, size_t why_size)
      * is the Adreno's, and if there is none, saying so is more use than quietly
      * computing the answer on the processor at a thousandth of the speed.
      */
@@ -403,7 +411,7 @@ index 63ca96c..5fb253e 100644
     device->software = software;
  
  #ifdef GALLIUM_FREEDRENO
-@@ -575,7 +586,11 @@ rwa_device_open(char *why, size_t why_size)
+@@ -575,7 +587,11 @@ rwa_device_open(char *why, size_t why_size)
      * reason freedreno's is above.
      */
     if (!software) {
@@ -416,7 +424,7 @@ index 63ca96c..5fb253e 100644
        if (fd < 0) {
           say(why, why_size, "there is no GPU here: no panfrost device to open, which is "
                              "what a kernel booted without mali=1 looks like");
-@@ -610,6 +625,10 @@ rwa_device_open(char *why, size_t why_size)
+@@ -610,6 +626,10 @@ rwa_device_open(char *why, size_t why_size)
     }
  #endif
  
@@ -427,7 +435,7 @@ index 63ca96c..5fb253e 100644
     if (!device->screen)
        device->screen = sw_screen_create(null_sw_create());
     if (!device->screen) {
-@@ -632,6 +651,9 @@ rwa_device_open(char *why, size_t why_size)
+@@ -632,6 +652,9 @@ rwa_device_open(char *why, size_t why_size)
      * across a dispatch (rwa_buffer_map) is a direct mapping of the kernel's buffer only
      * while that is true.
      */
@@ -437,6 +445,89 @@ index 63ca96c..5fb253e 100644
     device->pipe = device->screen->context_create(device->screen, NULL, 0);
     if (!device->pipe) {
        say(why, why_size, "%s gave no context, so nothing can be dispatched on it",
+@@ -696,6 +719,7 @@ rwa_device_close(struct rwa_device *device)
+          pipe_resource_reference(&device->blank_res[t][d], NULL);
+       }
+    }
++   pipe_resource_reference(&device->quad, NULL);
+    device->pipe->destroy(device->pipe);
+    device->screen->destroy(device->screen);
+    free(device);
+@@ -1985,6 +2009,25 @@ rwa_texture_mipmaps(struct rwa_texture *texture, char *why, size_t why_size)
+    return 0;
+ }
+ 
++#ifdef __APPLE__
++#include <dispatch/dispatch.h>
++
++struct rwa_copy_rows {
++   uint8_t *dst;
++   const uint8_t *src;
++   size_t pitch, stride, bytes, rows;
++};
++
++static void
++rwa_copy_stripe(void *data, size_t index)
++{
++   const struct rwa_copy_rows *copy = data;
++   const size_t end = copy->rows * (index + 1) / 4;
++   for (size_t y = copy->rows * index / 4; y < end; ++y)
++      memcpy(copy->dst + y * copy->pitch, copy->src + y * copy->stride, copy->bytes);
++}
++#endif
++
+ int
+ rwa_texture_read(struct rwa_texture *texture, unsigned level, unsigned layer,
+                  const unsigned origin[3], const unsigned size[3], void *bytes,
+@@ -2048,10 +2091,19 @@ rwa_texture_read(struct rwa_texture *texture, unsigned level, unsigned layer,
+     */
+    size_t texel_row = (size_t)box.width * util_format_get_blocksize(texture->res->format);
+    uint8_t *dst = bytes;
+-   for (int z = 0; z < box.depth; z++)
+-      for (int y = 0; y < box.height; y++)
+-         memcpy(dst + ((size_t)z * box.height + y) * row,
+-                map + (size_t)z * xfer->layer_stride + (size_t)y * xfer->stride, texel_row);
++#ifdef __APPLE__
++   /* Finish every stripe before unmapping the texture or unlocking its IOSurface. */
++   if (box.depth == 1 && box.height >= 512 && texel_row >= 2048) {
++      struct rwa_copy_rows copy = {dst, map, row, xfer->stride, texel_row, (size_t)box.height};
++      dispatch_apply_f(4, DISPATCH_APPLY_AUTO, &copy, rwa_copy_stripe);
++   } else
++#endif
++   {
++      for (int z = 0; z < box.depth; z++)
++         for (int y = 0; y < box.height; y++)
++            memcpy(dst + ((size_t)z * box.height + y) * row,
++                   map + (size_t)z * xfer->layer_stride + (size_t)y * xfer->stride, texel_row);
++   }
+ 
+    pipe->texture_unmap(pipe, xfer);
+    return 0;
+@@ -6992,15 +7044,20 @@ rwa_render_create(struct rwa_device *device,
+            &(struct pipe_vertex_element){
+               .src_offset = 0, .src_stride = 16, .vertex_buffer_index = 0,
+               .src_format = PIPE_FORMAT_R32G32B32A32_FLOAT });
+-   render->vbuf = pipe_buffer_create(device->screen, PIPE_BIND_VERTEX_BUFFER,
+-                                     PIPE_USAGE_DEFAULT, sizeof(rwa_quad_verts));
++   /* All pipelines on this device read the same immutable fallback vertices. */
++   if (!device->quad) {
++      device->quad = pipe_buffer_create(device->screen, PIPE_BIND_VERTEX_BUFFER,
++                                        PIPE_USAGE_DEFAULT, sizeof(rwa_quad_verts));
++      if (device->quad)
++         pipe_buffer_write(device->pipe, device->quad, 0, sizeof(rwa_quad_verts),
++                           rwa_quad_verts);
++   }
++   pipe_resource_reference(&render->vbuf, device->quad);
+    if (!render->velem || !render->vbuf) {
+       say(why, why_size, "%s would not make the quad a draw covers the attachment with",
+           rwa_device_name(device));
+       goto fail;
+    }
+-   pipe_buffer_write(device->pipe, render->vbuf, 0, sizeof(rwa_quad_verts),
+-                     rwa_quad_verts);
+ 
+    /* What the layout became, for a driver that has to fill the stream slots and for a
+     * caller that wants to compare the mapping with the shader's own interface rather
 diff --git a/tools/mesa/air/air_run.c b/tools/mesa/air/air_run.c
 index 6c6b503..99856e7 100644
 --- a/tools/mesa/air/air_run.c
@@ -501,7 +592,7 @@ index 6c6b503..99856e7 100644
     /* One target per render target the shader writes: a shader whose outputs
      * outnumber the framebuffer's attachments draws nothing at all, which
 diff --git a/tools/mesa/redwood-drm/redwood_drm.c b/tools/mesa/redwood-drm/redwood_drm.c
-index 4c75fb0..e21c4e9 100644
+index 4c75fb0..9d31651 100644
 --- a/tools/mesa/redwood-drm/redwood_drm.c
 +++ b/tools/mesa/redwood-drm/redwood_drm.c
 @@ -20,7 +20,9 @@
@@ -529,7 +620,7 @@ index 4c75fb0..e21c4e9 100644
 +	struct drm_panthor_queue_create queue;
 +} group;
 +static uint32_t next_group;
-+static struct { uint32_t handle; uint64_t va, size; } bos[512];
++static struct { uint32_t handle; uint64_t va, size; } bos[1024];
 +static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
  static int mali;                                /* the GPU is a Mali, and its driver panfrost */
  static uint32_t next_syncobj = 1;
@@ -583,14 +674,16 @@ index 4c75fb0..e21c4e9 100644
  	return dup(connection_fd);
  }
  
-@@ -383,11 +416,334 @@ parked_put(uint32_t handle)
+@@ -383,11 +416,344 @@ parked_put(uint32_t handle)
  	return kept;
  }
  
 +/* Mesa reserves the upper VA range for kernel objects. One initial heap per
 + * bring-up VM; chunk link encoding follows Linux panthor_heap.c (reference). */
 +static struct {
-+	uint32_t id, count;
++	uint32_t id, count, first;
++	mach_vm_address_t cpu[17];
++	uint64_t link[17];
 +	uint64_t handles[17]; /* context and up to 16 chunks; no asynchronous heap growth */
 +} tiler;
 +static uint32_t next_heap;
@@ -600,6 +693,9 @@ index 4c75fb0..e21c4e9 100644
 +{
 +	while (tiler.count) {
 +		uint64_t args[2] = {tiler.handles[tiler.count - 1], 0};
++		mach_vm_address_t *addr = &tiler.cpu[tiler.count - 1];
++		if (*addr && IOConnectUnmapMemory64(connection, args[0], mach_task_self(), *addr) != KERN_SUCCESS) return EIO;
++		*addr = 0;
 +		size_t size = 0;
 +		if (IOConnectCallStructMethod(connection, 4, args, sizeof(args), NULL, &size) != KERN_SUCCESS ||
 +		    IOConnectCallStructMethod(connection, 10, args, sizeof(args), NULL, &size) != KERN_SUCCESS)
@@ -623,7 +719,9 @@ index 4c75fb0..e21c4e9 100644
 +	uint64_t prev = 0;
 +	for (unsigned i = 0; i <= h->initial_chunk_count; ++i) {
 +		uint64_t va = i ? vm_limit + page + (i - 1) * chunk : vm_limit;
-+		uint64_t alloc[2] = {i ? chunk : page, 0}, args[2] = {0, va};
++		// Keep the second half unlinked for one-shot firmware OOM requests.
++		bool reserve = i > (h->initial_chunk_count + 1) / 2;
++		uint64_t alloc[2] = {i ? chunk : page, reserve ? 2u : 0u}, args[2] = {0, va};
 +		size_t size = sizeof(args[0]);
 +		if (IOConnectCallStructMethod(connection, 12, alloc, sizeof(alloc), args, &size) != KERN_SUCCESS)
 +			goto fail;
@@ -634,15 +732,12 @@ index 4c75fb0..e21c4e9 100644
 +			goto fail;
 +		}
 +		tiler.handles[tiler.count++] = args[0];
-+		if (prev) {
-+			mach_vm_address_t addr = 0;
-+			mach_vm_size_t bytes = 0;
-+			if (IOConnectMapMemory64(connection, args[0], mach_task_self(), &addr, &bytes, kIOMapAnywhere) != KERN_SUCCESS)
-+				goto fail;
-+			if (bytes == chunk) *(uint64_t *)(uintptr_t)addr = prev | (chunk >> 12);
-+			if (IOConnectUnmapMemory64(connection, args[0], mach_task_self(), addr) != KERN_SUCCESS || bytes != chunk)
-+				goto fail;
-+		}
++		if (reserve) continue;
++		mach_vm_size_t bytes = 0;
++		if (IOConnectMapMemory64(connection, args[0], mach_task_self(), &tiler.cpu[i], &bytes, kIOMapAnywhere) != KERN_SUCCESS || bytes != alloc[0])
++			goto fail;
++		tiler.first = i;
++		tiler.link[i] = prev ? prev | (chunk >> 12) : 0;
 +		if (i) prev = va;
 +	}
 +	h->handle = tiler.id = ++next_heap;
@@ -709,6 +804,12 @@ index 4c75fb0..e21c4e9 100644
 +		uint32_t type = setup ? DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_SYNCOBJ : DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ;
 +		if (!t || sync.flags != (DRM_PANTHOR_SYNC_OP_SIGNAL | type) ||
 +		    (setup ? sync.timeline_value != 0 : sync.timeline_value <= t->point)) return EINVAL;
++		// Every synchronous submission starts a new group after terminating the old one.
++		// Restore the context and initial chain together with Mesa's heap descriptor.
++		for (unsigned i = 0; i <= tiler.first; ++i) {
++			memset((void *)(uintptr_t)tiler.cpu[i], 0, 64);
++			*(uint64_t *)(uintptr_t)tiler.cpu[i] = tiler.link[i];
++		}
 +		uint64_t args[2] = {q.stream_addr, q.stream_size}, completed = 0;
 +		size_t size = sizeof(completed);
 +		kern_return_t status = IOConnectCallStructMethod(connection, 13, args, sizeof(args), &completed, &size);
@@ -918,7 +1019,7 @@ index 4c75fb0..e21c4e9 100644
  	if (mali && (request & 0xff) == 0x42 && IOCPARM_LEN(request) >= sizeof(struct panfrost_create) &&
  	    parked_take(arg)) {
  		return 0;
-@@ -466,11 +822,11 @@ drmGetVersion(int fd)
+@@ -466,11 +832,11 @@ drmGetVersion(int fd)
  	(void)fd;
  	if (version != NULL) {
  		version->version_major = 1;
@@ -933,7 +1034,7 @@ index 4c75fb0..e21c4e9 100644
  		version->desc_len = (int)strlen(version->desc);
  	}
  	return version;
-@@ -514,7 +870,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
+@@ -514,7 +880,8 @@ redwood_drm_map(int fd, uint32_t handle, uint64_t size)
  	void *address;
  
  	(void)fd;
@@ -943,7 +1044,7 @@ index 4c75fb0..e21c4e9 100644
  		return redwood_drm_map_new(handle, size);
  	}
  	pthread_mutex_lock(&maps_lock);
-@@ -586,8 +943,8 @@ void
+@@ -586,8 +953,8 @@ void
  redwood_drm_unmap(int fd, uint32_t handle, void *address)
  {
  	(void)fd;
@@ -954,7 +1055,7 @@ index 4c75fb0..e21c4e9 100644
  	}
  	IOConnectUnmapMemory64(connection, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
  }
-@@ -647,6 +1004,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
+@@ -647,6 +1014,21 @@ NONE(drmSyncobjHandleToFD, __attribute__((unused)) int fd, __attribute__((unused
  int
  drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  {
@@ -976,7 +1077,7 @@ index 4c75fb0..e21c4e9 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -659,6 +1031,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
+@@ -659,6 +1041,14 @@ drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
  int
  drmSyncobjDestroy(int fd, uint32_t handle)
  {
@@ -991,7 +1092,7 @@ index 4c75fb0..e21c4e9 100644
  	(void)fd;
  	(void)handle;
  	return mali ? 0 : none();
-@@ -668,6 +1048,15 @@ int
+@@ -668,6 +1058,15 @@ int
  drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  {
  	(void)fd;
@@ -1007,7 +1108,7 @@ index 4c75fb0..e21c4e9 100644
  	for (uint32_t i = 0; mali && i < count; i++) {
  		syncobj_seq[handles[i] % FENCES] = 0;
  	}
-@@ -677,6 +1066,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
+@@ -677,6 +1076,7 @@ drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
  int
  drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
  {
@@ -1015,7 +1116,7 @@ index 4c75fb0..e21c4e9 100644
  	(void)fd;
  	(void)flags;
  	if (!mali) {
-@@ -732,13 +1122,35 @@ int
+@@ -732,13 +1132,35 @@ int
  drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned count, int64_t timeout, unsigned flags,
      uint32_t *first)
  {
@@ -1052,7 +1153,7 @@ index 4c75fb0..e21c4e9 100644
  	(void)fd;
  	(void)dst_point;
  	(void)src_point;
-@@ -756,6 +1168,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
+@@ -756,6 +1178,24 @@ drmCloseBufferHandle(int fd, uint32_t handle)
  	uint32_t request[2] = { handle, 0 };
  
  	(void)fd;
@@ -1111,7 +1212,7 @@ index 8d5ea75..07f8386 100755
  		ln -s libOSMesa.8.dylib root/lib/libredwoodair.dylib
  		# QC_METALLIB=FILE: QuartzCore's shaders in AIR for CoreAnimation's Metal renderer (boot-arg
 diff --git a/userland/src/inject.c b/userland/src/inject.c
-index 60c07ac..72f95ff 100644
+index 60c07ac..79cc125 100644
 --- a/userland/src/inject.c
 +++ b/userland/src/inject.c
 @@ -591,6 +591,32 @@ keep_metal_from_core_animation(void)
@@ -1157,21 +1258,23 @@ index 60c07ac..72f95ff 100644
  	}
  	orig_detect_displays(server, selector);
  }
-@@ -1108,6 +1135,13 @@ window_server_keeps_opengl_es(void)
+@@ -1108,6 +1135,15 @@ window_server_keeps_opengl_es(void)
  	IMP original;
  
  	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "camtl=1") != NULL) {
 +		compositor_metal = strcmp(getprogname(), "backboardd") == 0 && strstr(arguments, "mtkgpu=2");
 +		if (compositor_metal) {
 +			setenv("RWA_REQUIRE_PANTHOR", "1", 1);
++			// Partial redraws left stale app pixels during the App Switcher gesture.
++			setenv("CA_DISABLE_DIRTY_REGIONS", "1", 1);
 +			setenv("pan_csf_chunk_size", "8388608", 1);
-+			setenv("pan_csf_initial_chunks", "4", 1);
-+			setenv("PAN_MESA_DEBUG", "linear,nocache", 1);
++			setenv("pan_csf_initial_chunks", "8", 1);
++			setenv("PAN_MESA_DEBUG", "linear", 1);
 +		}
  		say("redwood: camtl=1: CoreAnimation may have the Metal device\n");
  		give_quartzcore_its_shaders();
  		if (strstr(arguments, "bbd_prof=1") != NULL) {
-@@ -1115,7 +1149,7 @@ window_server_keeps_opengl_es(void)
+@@ -1115,7 +1151,7 @@ window_server_keeps_opengl_es(void)
  
  			pthread_create(&profiler, NULL, prof_main, NULL);
  		}
@@ -1180,11 +1283,81 @@ index 60c07ac..72f95ff 100644
  	}
  	cls = objc_getClass("CAWindowServer");
  	method = cls ? class_getInstanceMethod(cls, sel_registerName("_detectDisplays")) : NULL;
+diff --git a/userland/src/metal/perf.cpp b/userland/src/metal/perf.cpp
+index 06599d6..7031994 100644
+--- a/userland/src/metal/perf.cpp
++++ b/userland/src/metal/perf.cpp
+@@ -152,6 +152,8 @@ rwm_perf_report(uint64_t now)
+ 			say(line);
+ 		}
+ 	}
++	snprintf(line, sizeof(line), "rwm copy-back: %.2f ms/cb", p.copyback_ns / 1e6 / cbs);
++	say(line);
+ 	memset(&p, 0, sizeof(p));
+ 	p.since = now;
+ }
+diff --git a/userland/src/metal/recipes.cpp b/userland/src/metal/recipes.cpp
+index 4fa4e8f..6d78690 100644
+--- a/userland/src/metal/recipes.cpp
++++ b/userland/src/metal/recipes.cpp
+@@ -233,7 +233,7 @@ rwm_xm_blend_apply(const char *label, struct rwa_render_shape *shape)
+ 		on = !rwm_boot_arg("rwm_xm_blend=0");
+ 	}
+ 	if (!on || label == nullptr || strncmp(label, "com.apple.coreanimation.draw.PBGRAXm_", 37) != 0 ||
+-	    shape->color_blend[0].blending_enabled) {
++	    shape->color_blend[0].blending_enabled || !strstr(label, "_Isrc")) {
+ 		return;
+ 	}
+ 	shape->color_blend[0].blending_enabled = 1;
+diff --git a/userland/src/metal/run.cpp b/userland/src/metal/run.cpp
+index ee448e4..0fcb413 100644
+--- a/userland/src/metal/run.cpp
++++ b/userland/src/metal/run.cpp
+@@ -151,6 +151,7 @@ rwm_run_works(struct rwa_device *device, struct rwm_work *const *works, unsigned
+ 		rwm_print("THE GPU DID NOT FINISH the command buffer: %s\n", why);
+ 	}
+ 	*waited_ns = rwm_ns() - began;
++	const uint64_t copyStart = rwm_ns();
+ 	for (unsigned k = 0; k < ndrawn; k++) {
+ 		static unsigned long times;
+ 		char reason[256] = { 0 };
+@@ -159,5 +160,6 @@ rwm_run_works(struct rwa_device *device, struct rwm_work *const *works, unsigned
+ 			say_again(times, "copy-back", reason);
+ 		}
+ 	}
++	rwm_perf.copyback_ns += rwm_ns() - copyStart;
+ 	return 0;
+ }
+diff --git a/userland/src/metal/rwm.h b/userland/src/metal/rwm.h
+index 28644c1..b2e34c8 100644
+--- a/userland/src/metal/rwm.h
++++ b/userland/src/metal/rwm.h
+@@ -43,6 +43,7 @@ bool rwm_boot_arg(const char *text);
+ struct rwm_perf {
+ 	uint64_t since, cbs, draws, encode, wait, worst, pipes, compile;
+ 	uint64_t recording, between, last_end;  /* buffer made to commit; one commit's end to the next's start */
++	uint64_t copyback_ns;
+ 	uint64_t copyins, copyin_bytes, copyin_ns;      /* surfaces copied into textures */
+ 	/* where the threads that make command buffers wait for this driver: a full worker queue at -commit, a
+ 	 * buffer's work at -waitUntilScheduled and the like, its GPU work at -waitUntilCompleted */
 diff --git a/userland/src/metal/texture.cpp b/userland/src/metal/texture.cpp
-index 64077ea..1aa90e6 100644
+index 64077ea..38dc5da 100644
 --- a/userland/src/metal/texture.cpp
 +++ b/userland/src/metal/texture.cpp
-@@ -381,33 +381,22 @@ rwm_texture_sync_surface(struct rwm_texture *texture, char *why, size_t why_size
+@@ -294,6 +294,12 @@ rwm_texture_copy_back_to(struct rwm_texture *texture, IOSurfaceRef surface)
+ 		CFRelease(texture->surface);
+ 	}
+ 	texture->surface = (IOSurfaceRef)CFRetain(surface);
++	// A private render target must start with the imported surface's existing pixels.
++	// A scissored load pass may leave most of the attachment untouched.
++	rwm_texture_copy_in_from(texture, surface, false);
++	rwm_copy_in(texture);
++	CFRelease(texture->source);
++	texture->source = nullptr;
+ }
+ 
+ extern "C" bool
+@@ -381,33 +387,22 @@ rwm_texture_sync_surface(struct rwm_texture *texture, char *why, size_t why_size
  	if (surface == nullptr || air->texture_read == nullptr) {
  		return 0;
  	}
@@ -1377,7 +1550,7 @@ index 7d3fa25..b049508 100644
  		add_device(dev);
 --- /dev/null
 +++ b/tools/mesa/panthor-flush.patch
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,95 @@
 +--- a/src/panfrost/lib/kmod/panthor_kmod.c
 ++++ b/src/panfrost/lib/kmod/panthor_kmod.c
 +@@ -151,5 +151,9 @@
@@ -1433,9 +1606,43 @@ index 7d3fa25..b049508 100644
 +     * idea. */
 ++#if defined(__APPLE__) && PAN_ARCH >= 10
 ++   /* Keep the validated stream in its root chunk; the transport rejects jumps. */
-++   if (unlikely(batch->draw_count >= 16)) {
+++   if (unlikely(batch->draw_count >= 32)) {
 ++#else
 +    if (unlikely(batch->draw_count > 10000)) {
 ++#endif
 +       batch = panfrost_get_fresh_batch_for_fbo(ctx, "Too many draws");
 +       if (!batch)
++--- a/src/gallium/drivers/panfrost/pan_csf.h
+++++ b/src/gallium/drivers/panfrost/pan_csf.h
++@@ -88,6 +88,7 @@
++    struct {
++       uint32_t handle;
++       struct panfrost_bo *desc_bo;
+++      uint64_t initial_base;
++    } heap;
++ 
++    /* Temporary geometry buffer. Used as a FIFO by the tiler. */
++--- a/src/gallium/drivers/panfrost/pan_csf.c
+++++ b/src/gallium/drivers/panfrost/pan_csf.c
++@@ -633,6 +633,13 @@
++       ctx, &qsubmit, 0, cs_start, cs_size, util_dynarray_begin(&syncops),
++       util_dynarray_num_elements(&syncops, struct drm_panthor_sync_op));
++    csf_prepare_gsubmit(ctx, &gsubmit, &qsubmit, 1);
+++   /* The synchronous transport terminates the group after every batch. */
+++   pan_cast_and_pack(ctx->csf.heap.desc_bo->ptr.cpu, TILER_HEAP, heap) {
+++      heap.size = pan_screen(ctx->base.screen)->csf_tiler_heap.chunk_size;
+++      heap.base = ctx->csf.heap.initial_base;
+++      heap.bottom = heap.base + 64;
+++      heap.top = heap.base + heap.size;
+++   }
++    ret = csf_submit_gsubmit(ctx, &gsubmit);
++    panthor_kmod_vm_sync_unlock(dev->kmod.vm,
++                                ret ? vm_sync_cur_point : vm_sync_signal_point);
++@@ -1437,6 +1444,7 @@
++    pan_cast_and_pack(ctx->csf.heap.desc_bo->ptr.cpu, TILER_HEAP, heap) {
++       heap.size = pan_screen(ctx->base.screen)->csf_tiler_heap.chunk_size;
++       heap.base = thc.first_heap_chunk_gpu_va;
+++      ctx->csf.heap.initial_base = heap.base;
++       heap.bottom = heap.base + 64;
++       heap.top = heap.base + heap.size;
++    }

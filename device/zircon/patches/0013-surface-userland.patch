@@ -1,0 +1,452 @@
+--- a/tools/mesa/redwood-drm/redwood_drm.c
++++ b/tools/mesa/redwood-drm/redwood_drm.c
+@@ -8,6 +8,7 @@
+  * there is one GPU and one connection to it in a process.
+  */
+ #include <errno.h>
++#include <limits.h>
+ #include <stdio.h>
+ #include <sys/sysctl.h>
+ #include <time.h>
+@@ -42,7 +43,7 @@
+ 	struct drm_panthor_queue_create queue;
+ } group;
+ static uint32_t next_group;
+-static struct { uint32_t handle; uint64_t va, size; } bos[1024];
++static struct { uint32_t handle, surface; uint64_t va, size; } bos[1024];
+ static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
+ static int mali;                                /* the GPU is a Mali, and its driver panfrost */
+ static uint32_t next_syncobj = 1;
+@@ -959,12 +960,33 @@
+ 	IOConnectUnmapMemory64(connection, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
+ }
+ 
++static int
++panthor_surface(uint32_t sid, uint64_t operation, uint64_t *result)
++{
++	uint64_t args[2] = {sid, operation};
++	size_t size = sizeof(*result);
++	kern_return_t status;
++
++	if (sid == 0 || sid > INT_MAX) return EINVAL;
++	status = IOConnectCallStructMethod(connection, 14, args, sizeof(args), result, &size);
++	if (status != KERN_SUCCESS || size != sizeof(*result)) return EIO;
++	return 0;
++}
++
+ int
+ redwood_drm_surface(int fd, struct redwood_drm_surface *surface)
+ {
+ 	int error;
+ 
+ 	(void)fd;
++	if (panthor) {
++		error = panthor_surface(surface->surface, 0, &surface->size);
++		if (error || !surface->size) {
++			errno = error ? error : EINVAL;
++			return -1;
++		}
++		return 0;
++	}
+ 	surface->handle = REDWOOD_GPU_DESCRIBE;
+ 	error = call(REDWOOD_GPU_SURFACE, surface, sizeof(*surface));
+ 	if (error != 0) {
+@@ -978,9 +1000,51 @@
+ drmPrimeFDToHandle(int fd, int surface, uint32_t *handle)
+ {
+ 	struct redwood_drm_surface request = { .surface = (uint32_t)surface };
+-	int error = call(REDWOOD_GPU_SURFACE, &request, sizeof(request));
+-
+-	(void)fd;
++	int error;
++
++	(void)fd;
++	if (panthor) {
++		uint64_t mapped, imported;
++		unsigned slot;
++		error = panthor_surface(request.surface, 0, &mapped);
++		if (error || !mapped || mapped % getpagesize()) {
++			errno = error ? error : EINVAL;
++			return -1;
++		}
++		pthread_mutex_lock(&vm_lock);
++		for (slot = 0; slot < sizeof(bos) / sizeof(bos[0]); ++slot) {
++			if (bos[slot].surface == request.surface && bos[slot].handle) {
++				*handle = bos[slot].handle;
++				pthread_mutex_unlock(&vm_lock);
++				return 0;
++			}
++		}
++		for (slot = 0; slot < sizeof(bos) / sizeof(bos[0]); ++slot)
++			if (!bos[slot].handle) break;
++		if (slot == sizeof(bos) / sizeof(bos[0])) {
++			pthread_mutex_unlock(&vm_lock);
++			errno = ENOSPC;
++			return -1;
++		}
++		error = panthor_surface(request.surface, 1, &imported);
++		if (error || !imported || imported > UINT32_MAX) {
++			if (!error && imported) {
++				uint64_t close[2] = {imported, 0};
++				size_t close_size = 0;
++				(void)IOConnectCallStructMethod(connection, 10, close, sizeof(close), NULL, &close_size);
++			}
++			pthread_mutex_unlock(&vm_lock);
++			errno = error ? error : EINVAL;
++			return -1;
++		}
++		bos[slot].handle = (uint32_t)imported;
++		bos[slot].surface = request.surface;
++		bos[slot].size = mapped;
++		*handle = (uint32_t)imported;
++		pthread_mutex_unlock(&vm_lock);
++		return 0;
++	}
++	error = call(REDWOOD_GPU_SURFACE, &request, sizeof(request));
+ 	if (error != 0) {
+ 		errno = error;
+ 		return -1;
+--- a/tools/mesa/panthor-flush.patch
++++ b/tools/mesa/panthor-flush.patch
+@@ -1,6 +1,7 @@
+ --- a/src/panfrost/lib/kmod/panthor_kmod.c
+ +++ b/src/panfrost/lib/kmod/panthor_kmod.c
+-@@ -151,5 +151,9 @@
++@@ -150,8 +150,12 @@
++    }
+  
+     /* Map the LATEST_FLUSH_ID register at device creation time. */
+ +#ifdef __APPLE__
+@@ -10,7 +11,10 @@
+                                     DRM_PANTHOR_USER_FLUSH_ID_MMIO_OFFSET);
+ +#endif
+     if (panthor_dev->flush_id == MAP_FAILED) {
+-@@ -195,5 +199,9 @@
++       mesa_loge("failed to mmap the LATEST_FLUSH_ID register (err=%d)", errno);
++       goto err_free_dev;
++@@ -194,7 +198,11 @@
++    struct panthor_kmod_dev *panthor_dev =
+        container_of(dev, struct panthor_kmod_dev, base);
+  
+ +#ifdef __APPLE__
+@@ -20,6 +24,64 @@
+ +#endif
+     pan_kmod_dev_cleanup(dev);
+     pan_kmod_free(dev->allocator, panthor_dev);
++ }
++@@ -396,10 +404,16 @@
++       return NULL;
++    }
++ 
+++#ifdef __APPLE__
+++   /* IOSurface imports use a timeline with signaled point zero. */
+++   int ret = drmSyncobjCreate(dev->fd, DRM_SYNCOBJ_CREATE_SIGNALED,
+++                              &panthor_bo->sync.handle);
+++#else
++    /* Create a unsignalled syncobj on import. Will serve as a
++     * temporary container for the exported dmabuf sync file.
++     */
++    int ret = drmSyncobjCreate(dev->fd, 0, &panthor_bo->sync.handle);
+++#endif
++    if (ret) {
++       mesa_loge("drmSyncobjCreate() failed (err=%d)", errno);
++       goto err_free_bo;
++@@ -485,6 +499,12 @@
++       container_of(bo, struct panthor_kmod_bo, base);
++    bool shared =
++       bo->flags & (PAN_KMOD_BO_FLAG_EXPORTED | PAN_KMOD_BO_FLAG_IMPORTED);
+++#ifdef __APPLE__
+++   /* IOSurface imports are not Linux dma-bufs; keep their local BO timeline. */
+++   if ((bo->flags & PAN_KMOD_BO_FLAG_IMPORTED) &&
+++       !(bo->flags & PAN_KMOD_BO_FLAG_EXPORTED))
+++      shared = false;
+++#endif
++ 
++    if (shared) {
++       /* If the object is shared, we have to do this export sync-file dance
++@@ -558,6 +578,12 @@
++          : NULL;
++    bool shared =
++       bo->flags & (PAN_KMOD_BO_FLAG_EXPORTED | PAN_KMOD_BO_FLAG_IMPORTED);
+++#ifdef __APPLE__
+++   /* IOSurface imports are not Linux dma-bufs; keep their local BO timeline. */
+++   if ((bo->flags & PAN_KMOD_BO_FLAG_IMPORTED) &&
+++       !(bo->flags & PAN_KMOD_BO_FLAG_EXPORTED))
+++      shared = false;
+++#endif
++ 
++    if (shared) {
++       /* Reconciling explicit/implicit sync again: we need to import the
++@@ -630,7 +656,12 @@
++       container_of(bo, struct panthor_kmod_bo, base);
++    bool shared =
++       bo->flags & (PAN_KMOD_BO_FLAG_EXPORTED | PAN_KMOD_BO_FLAG_IMPORTED);
++-
+++#ifdef __APPLE__
+++   /* IOSurface imports are not Linux dma-bufs; keep their local BO timeline. */
+++   if ((bo->flags & PAN_KMOD_BO_FLAG_IMPORTED) &&
+++       !(bo->flags & PAN_KMOD_BO_FLAG_EXPORTED))
+++      shared = false;
+++#endif
++    if (shared) {
++       /* Explicit/implicit sync reconciliation point. We need to export
++        * a sync-file from the dmabuf and make it a syncobj.
+ --- a/src/gallium/drivers/panfrost/pan_fence.c
+ +++ b/src/gallium/drivers/panfrost/pan_fence.c
+ @@ -129,4 +129,23 @@
+--- a/tools/mesa/panfrost-darwin.patch
++++ b/tools/mesa/panfrost-darwin.patch
+@@ -85,6 +85,81 @@
+  
+     bo->ptr.cpu = NULL;
+  }
++@@ -483,31 +487,57 @@
++ 
++    pthread_mutex_lock(&dev->bo_map_lock);
++    ret = drmPrimeFDToHandle(dev->kmod.dev->fd, fd, &gem_handle);
+++#ifdef __APPLE__
+++   if (ret) {
+++      mesa_loge("drmPrimeFDToHandle failed: %d", ret);
+++      goto err_unlock;
+++   }
+++#else
++    assert(!ret);
+++#endif
++ 
++    bo = pan_lookup_bo(dev, gem_handle);
++ 
++    if (!bo->dev) {
++-      bo->dev = dev;
++-      bo->kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd, 0);
+++      struct pan_kmod_bo *kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd, 0);
+++#ifdef __APPLE__
+++      if (!kmod_bo) {
+++         mesa_loge("pan_kmod_bo_import failed");
+++         goto err_unlock;
+++      }
+++#else
+++      bo->kmod_bo = kmod_bo;
+++#endif
++ 
++       struct pan_kmod_vm_op vm_op = {
++          .type = PAN_KMOD_VM_OP_TYPE_MAP,
++          .va =
++             {
++                .start = PAN_KMOD_VM_MAP_AUTO_VA,
++-               .size = bo->kmod_bo->size,
+++               .size = kmod_bo->size,
++             },
++          .map =
++             {
++-               .bo = bo->kmod_bo,
+++               .bo = kmod_bo,
++                .bo_offset = 0,
++             },
++       };
++ 
+++#ifdef __APPLE__
+++      ret = pan_kmod_vm_bind(dev->kmod.vm, PAN_KMOD_VM_OP_MODE_IMMEDIATE,
+++                             &vm_op, 1);
+++      if (ret) {
+++         mesa_loge("pan_kmod_vm_bind failed: %d", ret);
+++         pan_kmod_bo_put(kmod_bo);
+++         goto err_unlock;
+++      }
+++      bo->dev = dev;
+++      bo->kmod_bo = kmod_bo;
+++#else
++       ASSERTED int ret = pan_kmod_vm_bind(
++          dev->kmod.vm, PAN_KMOD_VM_OP_MODE_IMMEDIATE, &vm_op, 1);
++       assert(!ret);
+++#endif
++ 
++       bo->ptr.gpu = vm_op.va.start;
++       bo->flags = PAN_BO_SHARED;
++@@ -535,6 +565,12 @@
++    pthread_mutex_unlock(&dev->bo_map_lock);
++ 
++    return bo;
+++
+++#ifdef __APPLE__
+++err_unlock:
+++   pthread_mutex_unlock(&dev->bo_map_lock);
+++   return NULL;
+++#endif
++ }
++ 
++ int
+ --- a/src/gallium/targets/osmesa/osmesa_target.c
+ +++ b/src/gallium/targets/osmesa/osmesa_target.c
+ @@ -30,14 +30,18 @@
+@@ -183,8 +258,8 @@
+  libpanfrost_per_arch = []
+  
+ -foreach ver : ['4', '5', '6', '7', '9', '10']
+-+# Darwin: the Infinix's Mali-G52 is Bifrost v7, and the image the driver travels in is small
+-+foreach ver : host_machine.system() == 'darwin' ? ['7'] : ['4', '5', '6', '7', '9', '10']
+++# Darwin: Bifrost v7 (Mali-G52) and Valhall v10 (Mali-G610).
+++foreach ver : host_machine.system() == 'darwin' ? ['7', '10'] : ['4', '5', '6', '7', '9', '10']
+    libpanfrost_per_arch += static_library(
+      'pan-arch-v' + ver,
+      [
+@@ -195,8 +270,8 @@
+  ]
+  
+ -panfrost_versions = ['4', '5', '6', '7', '9', '10']
+-+# Darwin: Bifrost v7 only (the Infinix's Mali-G52), for the size of the image the driver travels in
+-+panfrost_versions = host_machine.system() == 'darwin' ? ['7'] : ['4', '5', '6', '7', '9', '10']
+++# Darwin: Bifrost v7 (Mali-G52) and Valhall v10 (Mali-G610).
+++panfrost_versions = host_machine.system() == 'darwin' ? ['7', '10'] : ['4', '5', '6', '7', '9', '10']
+  libpanfrost_versions = []
+  
+  foreach ver : panfrost_versions
+@@ -207,20 +282,22 @@
+   * compile once to avoid the GenXML dependency for calls.
+   */
+ -#if PAN_ARCH == 5
+-+#if PAN_ARCH == 5 || (defined(__APPLE__) && PAN_ARCH == 7)   /* Darwin builds v7 alone */
+++#if PAN_ARCH == 5 || (defined(__APPLE__) && PAN_ARCH == 7)   /* Darwin omits Midgard */
+  uint8_t
+  pan_raw_format_mask_midgard(enum pipe_format *formats)
+  {
+ --- a/src/gallium/drivers/panfrost/pan_screen.c
+ +++ b/src/gallium/drivers/panfrost/pan_screen.c
+-@@ -978,6 +978,15 @@
++@@ -978,6 +978,17 @@
+        return NULL;
+     }
+  
+ +#ifdef __APPLE__
+-+   /* Darwin builds Bifrost v7 alone, the Infinix's Mali-G52 */
+++   /* Darwin builds Bifrost v7 and Valhall v10. */
+ +   if (dev->arch == 7)
+ +      panfrost_cmdstream_screen_init_v7(screen);
+++   else if (dev->arch == 10)
+++      panfrost_cmdstream_screen_init_v10(screen);
+ +   else {
+ +      panfrost_destroy_screen(&(screen->base));
+ +      return NULL;
+@@ -229,7 +306,7 @@
+     if (dev->arch == 4)
+        panfrost_cmdstream_screen_init_v4(screen);
+     else if (dev->arch == 5)
+-@@ -992,6 +1001,7 @@
++@@ -992,6 +1003,7 @@
+        panfrost_cmdstream_screen_init_v10(screen);
+     else
+        unreachable("Unhandled architecture major");
+--- a/userland/src/metal/drawable.cpp
++++ b/userland/src/metal/drawable.cpp
+@@ -67,6 +67,7 @@
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <IOKit/IOKitLib.h>
+ #include <dlfcn.h>
++#include <limits.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -578,6 +579,59 @@
+ 	}
+ 	connection = rwd_shared_connection();
+ 	if (connection == 0) {
++		typedef size_t (*iosurface_size_call)(void *);
++		typedef size_t (*iosurface_row_bytes_call)(void *);
++		typedef size_t (*iosurface_dimension_call)(void *);
++		typedef size_t (*iosurface_plane_count_call)(void *);
++		typedef uint32_t (*iosurface_format_call)(void *);
++		static iosurface_size_call get_size;
++		static iosurface_row_bytes_call get_row_bytes;
++		static iosurface_dimension_call get_width, get_height;
++		static iosurface_plane_count_call get_plane_count;
++		static iosurface_format_call get_pixel_format;
++		static int looked;
++		size_t allocation, pitch;
++
++		if (!looked) {
++			*(void **)&get_size = dlsym(RTLD_DEFAULT, "IOSurfaceGetAllocSize");
++			*(void **)&get_row_bytes = dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRow");
++			*(void **)&get_width = dlsym(RTLD_DEFAULT, "IOSurfaceGetWidth");
++			*(void **)&get_height = dlsym(RTLD_DEFAULT, "IOSurfaceGetHeight");
++			*(void **)&get_plane_count = dlsym(RTLD_DEFAULT, "IOSurfaceGetPlaneCount");
++			*(void **)&get_pixel_format = dlsym(RTLD_DEFAULT, "IOSurfaceGetPixelFormat");
++			looked = 1;
++		}
++		size_t width = get_width != NULL ? get_width(iosurface) : 0;
++size_t height = get_height != NULL ? get_height(iosurface) : 0;
++if (id != 0 && id <= INT_MAX && plane == 0 && want->pixel_format == 80 &&
++((want->width == 1125 && want->height == 2436) ||
++ (want->width == 1220 && want->height == 2712)) &&
++want->width == width && want->height == height && (want->usage & 4) != 0 &&
++get_size != NULL && get_row_bytes != NULL && get_width != NULL &&
++get_height != NULL && get_plane_count != NULL && get_pixel_format != NULL &&
++get_plane_count(iosurface) == 0 && get_pixel_format(iosurface) == fourcc) {
++pitch = get_row_bytes(iosurface);
++allocation = get_size(iosurface);
++if (((width == 1125 && height == 2436 && (pitch == 4544 || pitch == 4608)) ||
++     (width == 1220 && height == 2712 && (pitch == 4928 || pitch == 4992 || pitch == 5120))) &&
++allocation >= pitch * height) {
++import = rwd_import();
++if (import != NULL) {
++texture = import(mesa_device, want, (int)id, 0, (unsigned)pitch,
++why, why_size);
++if (texture != NULL && took != NULL) {
++took->surface = id;
++took->size = allocation;
++took->rowBytes = (uint32_t)pitch;
++took->width = (uint32_t)width;
++took->height = (uint32_t)height;
++took->pixelFormat = fourcc;
++took->planes = 0;
++					}
++					return texture;
++				}
++			}
++		}
+ 		rwd_say(why, why_size, "no connection to RedwoodGPU: this kernel was booted "
+ 		    "without gpu=1, so a surface's memory cannot be given to the GPU");
+ 		return NULL;
+--- a/userland/mkjobs.py
++++ b/userland/mkjobs.py
+@@ -75,9 +75,18 @@
+     angel = not os.path.isfile(f'{src}/{label}.plist') and os.path.isfile(f'{angels}/{label}.plist')
+     with open(f'{angels if angel else src}/{label}.plist', 'rb') as f:
+         job = plistlib.load(f)
+-    # Zircon's system-domain clients cannot look up distributed notifications in user/501.
+-    if label == 'com.apple.distnoted.xpc.daemon':
++    # SpringBoard and sleepd exit with XPC reason 7/9 if these endpoints live in user/501.
++    if label in ('com.apple.distnoted.xpc.daemon', 'com.apple.mobiletimerd', 'com.apple.healthd',
++                 'com.apple.accountsd', 'com.apple.assetsd', 'com.apple.FileCoordination',
++                 'com.apple.nanoregistryd', 'com.apple.nanoregistrylaunchd',
++                 'com.apple.FileProvider', 'com.apple.email.maild', 'com.apple.remindd'):
+         job['LimitLoadToSessionType'] = 'System'
++    if label in ('com.apple.mobiletimerd', 'com.apple.healthd', 'com.apple.FileProvider',
++                 'com.apple.FileCoordination', 'com.apple.assetsd', 'com.apple.accountsd',
++                 'com.apple.email.maild', 'com.apple.remindd'):
++        # Start on Mach requests, as on the verified Clock boot.
++        for key in ('RunAtLoad', 'KeepAlive', 'LaunchEvents'):
++            job.pop(key, None)
+     if angel:
+         for key in ('RunAtLoad', 'KeepAlive'):
+             job.pop(key, None)
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -98,6 +98,9 @@
+ 	com.apple.powerd com.apple.analyticsd com.apple.logd_helper
+ 	com.apple.iconservices.iconservicesagent com.apple.pluginkit.pkd
+ 	com.apple.SpringBoard com.apple.chronod com.apple.sleepd com.apple.mediaremoted
++	com.apple.mobiletimerd com.apple.nanoregistryd com.apple.nanoregistrylaunchd
++	com.apple.healthd com.apple.FileCoordination com.apple.FileProvider com.apple.assetsd
++	com.apple.email.maild com.apple.remindd com.apple.accountsd
+ "}
+ # (com.apple.mediaremoted: without it SpringBoard's MediaRemote spins in its XPC handler -- two of the four
+ # cores on an idle home screen once mediaserverd runs, and the widgets with it; run 328-329, 400% -> 14%)
+@@ -409,6 +412,9 @@
+ 	# the prefix with the root on the flash, downloads every package and index there, and without it each
+ 	# download ended in "No such file or directory"
+ 	printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> root/etc/var.skel
++	for dir in Health Health/Client; do
++		printf 'd\t700\t501\t501\t/private/var/mobile/Library/%s\n' "$dir" >> root/etc/var.skel
++	done
+ 	# A key of ours for root, when there is one: ssh/authorized_keys, never in the repository (like
+ 	# fw-*). dropbear from the package manager's prefix reads it and lets us in over the phone's
+ 	# Wi-Fi, which saves rebuilding an image for every question one wants to ask a running iOS. It

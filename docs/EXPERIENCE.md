@@ -572,6 +572,20 @@ routine and the APFS driver talks to a normal device.
 
 ## 14. Sources consulted
 
+**2026-12-18 — MT6886 display scanout.** Zircon's live Android tree resolves both `aliases/ovl0` and `__symbols__/disp_ovl0` to `/soc/disp_ovl@14002000`. Its `reg` confirms `0x14002000` with a 4 KiB span, refuting the loader's `0x14402000` constant. The live node declares `iommus`; the connected DRM connector reports `1220x2712`. The [MediaTek MT6886 overlay driver data](https://github.com/oppo-source/android_kernel_oppo_mt6985/blob/oppo/mt6985_t_13.1_find_x6/drivers/gpu/drm/mediatek/mediatek_v2/mtk_disp_ovl.c#L4909) specifies 34-bit addressing and no shadow support. Neither source establishes the LK handoff's active scanout address or translation mode. Read those before enabling native flips; do not substitute a GPU buffer physical address for an unverified display DMA address.
+
+**2026-12-17 — iDroid comparisons for the five open issues.**
+
+- [Clock and Reminders #2255](https://github.com/tiann/iDroid/pull/2255) preserved `RunAtLoad` for scheduled alerts, not app launch. Zircon's Clock still failed with the calendar corrected. Starting `mobiletimerd` proved process creation, not launch recovery. [Safari #587](https://github.com/tiann/iDroid/pull/587) fixed stale tiles, not process exits.
+- [Variable blur #2559](https://github.com/tiann/iDroid/pull/2559) moved base mip copies and downsampling to render passes on Mali-G715. This reduced slow command buffers on iOS 27, not proof of a black-bar fix on iOS 16. Zircon already logged `variable_blur_downsample_frag_lph` and `variable_blur_frag_lph`.
+- [Surface alignment #894](https://github.com/tiann/iDroid/pull/894) corrected GPU sharing by respecting device-specific row and plane alignment. This argues against assuming 64-byte alignment works everywhere, not for hardcoding Adreno's 256 bytes on Mali. Check actual glyph surface formats and strides before blaming missing font assets.
+- [Wallpaper #2732](https://github.com/tiann/iDroid/pull/2732) preserved extended pixel margins in multi-plane surfaces. It addressed black wallpaper, not crossing lines in Settings. Compare preview crop, pitch and plane offsets separately from full-screen wallpaper.
+- [GPU presentation](https://github.com/tiann/iDroid/blob/main/gpu/README.md) shares Android hardware buffers with the display layer. This demonstrates that a CPU copy is not mandatory, but native XNU has no Android display layer. Verify MT6886 scanout layout and synchronization independently.
+
+**2026-12-17 — [Arcturus on Adreno](https://github.com/oosexgang/hakios-xnu-kernel/tree/e0a081abc507a8856b09576efbfb901dfc7497de/graphics/arcturus) (MIT).** `src/command.cpp:418` waits for two system-memory timings before probing tile memory for heavy passes. `src/render.cpp:3297` groups reusable draw state. `src/gpu.cpp:161` caps pooled buffers at 128 MiB and 256 entries. These policies are worth measuring on Mali; PM4 packets and GMEM controls are Adreno-specific.
+
+Direct GPU submission does not guarantee zero-copy presentation. `runtime/ArcturusEngineCA.m:6065–6095` documents moving black bands in App Library when independent shadow copies overwrote newer rows. With a baseline, it merges only changed bytes. This refutes the assumption that black bands necessarily mean a blur shader failed. On zircon, trace overlapping writes to the same IOSurface before attributing the reported bars to either mechanism.
+
 All of these were read on 2026-12-11. Every claim in this journal that comes from outside this
 repository is traceable to one of them.
 
