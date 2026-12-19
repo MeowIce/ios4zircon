@@ -1,0 +1,141 @@
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -79,6 +79,8 @@
+ #define MINISURF_MAX_DIMENSION  16384
+ #define MINISURF_MAX_ALLOC      (512u << 20)
+ static TUNABLE(uint32_t, gFBWriteCombined, "fb_wc", 0);
++static TUNABLE(uint32_t, gFBContig, "fb_contig", 0);
++static uint32_t gFBContigAttempts;
+ #define MINISURF_ROW_ALIGN      64
+ /* boot-arg surf_align=0: a row as long as the client asks for, as it was */
+ static TUNABLE(uint32_t, gRowAlignAsked, "surf_align", 1);
+@@ -187,13 +189,48 @@
+ 
+ /* Memory for a surface: the state page and `bytes` after it, all zeroes. */
+ static IOBufferMemoryDescriptor *
+-surfaceMemory(vm_size_t bytes, bool writeCombined)
++surfaceMemory(vm_size_t bytes, bool writeCombined, bool tryContiguous, bool * physicallyContiguous)
+ {
+ 	IOBufferMemoryDescriptor * memory = NULL;
+-	bool clear = false;
+-
+-	if (!writeCombined && bytes >= SURFACE_KEEP_FROM && gSurfaceKeptLock != NULL) {
+-		IOLockLock(gSurfaceKeptLock);
++bool clear = false;
++*physicallyContiguous = false;
++if (tryContiguous) {
++const IOByteCount pixelBytes = bytes - PAGE_SIZE;
++memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
++kIOMemoryHostPhysicallyContiguous | (writeCombined ? kIOMapWriteCombineCache : 0), bytes, PAGE_SIZE);
++if (memory == NULL) {
++IOLog("MiniIOSurface: fb contiguous allocation failed\n");
++} else {
++IOByteCount contiguous = 0;
++addr64_t physical = memory->getPhysicalSegment(PAGE_SIZE, &contiguous, kIOMemoryMapperNone);
++IOLog("MiniIOSurface: fb contiguous requested %lu actual %llu address bits 35:32 %llx alignment %llu\n",
++(unsigned long) pixelBytes, (unsigned long long) contiguous,
++(unsigned long long) ((physical >> 32) & 0xf), (unsigned long long) (physical & (PAGE_SIZE - 1)));
++if (physical == 0) {
++				IOLog("MiniIOSurface: fb contiguous rejected: zero address\n");
++				memory->release();
++				memory = NULL;
++			} else if (contiguous < pixelBytes) {
++				IOLog("MiniIOSurface: fb contiguous rejected: insufficient length\n");
++				memory->release();
++				memory = NULL;
++			} else if ((physical & (PAGE_SIZE - 1)) != 0) {
++				IOLog("MiniIOSurface: fb contiguous rejected: misaligned\n");
++				memory->release();
++				memory = NULL;
++			} else if (physical >= (1ULL << 34) || pixelBytes > (1ULL << 34) - physical) {
++				IOLog("MiniIOSurface: fb contiguous rejected: outside 34-bit range\n");
++				memory->release();
++				memory = NULL;
++			} else {
++				*physicallyContiguous = true;
++				bzero(memory->getBytesNoCopy(), bytes);
++				return memory;
++			}
++}
++}
++if (!writeCombined && bytes >= SURFACE_KEEP_FROM && gSurfaceKeptLock != NULL) {
++ IOLockLock(gSurfaceKeptLock);
+ 		for (int pass = 0; pass < 2 && memory == NULL; pass++) {
+ 			/* one that is clear already, if there is one */
+ 			for (unsigned i = 0; i < SURFACE_KEPT && memory == NULL; i++) {
+@@ -212,9 +249,9 @@
+ 		}
+ 	}
+ 	if (memory == NULL) {
+-		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
++memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
+ (writeCombined ? kIOMapWriteCombineCache : 0), bytes, PAGE_SIZE);
+-	}
++}
+ 	return memory;
+ }
+ 
+@@ -225,11 +262,14 @@
+  * was kept any more -- each made afresh and freed (2 to 4 ms, and 1 to 2) instead of 0.3 and 0.05.
+  */
+ static void
+-surfaceMemoryBack(IOBufferMemoryDescriptor * memory, bool writeCombined)
++surfaceMemoryBack(IOBufferMemoryDescriptor * memory, bool writeCombined, bool physicallyContiguous)
+ {
+ 	IOBufferMemoryDescriptor * evicted = NULL;
+-
+-	if (!writeCombined && memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
++if (physicallyContiguous) {
++memory->release();
++return;
++}
++if (!writeCombined && memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
+ OSIncrementAtomic(&gSurfacesNotKept[0]);
+ }
+ if (!writeCombined && memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL) {
+@@ -295,7 +335,7 @@
+ 		client = NULL;
+ 	}
+ 	if (memory != NULL) {
+-surfaceMemoryBack(memory, writeCombined);
++surfaceMemoryBack(memory, writeCombined, physicallyContiguous);
+ 		memory = NULL;
+ 	}
+ 	OSObject::free();
+@@ -627,9 +667,22 @@
+ 
+ 	s->writeCombined = gFBWriteCombined && wrapped == NULL &&
+ ((width == 1125 && height == 2436 && (bpr == 4544 || bpr == 4608)) ||
+- (width == 1220 && height == 2712 && (bpr == 4928 || bpr == 4992 || bpr == 5120))) &&
++(width == 1220 && height == 2712 && (bpr == 4928 || bpr == 4992 || bpr == 5120))) &&
+ format == FOURCC('B', 'G', 'R', 'A') && planeCount == 0 && offset == 0 && bpe == 4;
+-s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), s->writeCombined);
++s->physicallyContiguous = false;
++bool contigCandidate = gFBContig && wrapped == NULL && width == 1220 && height == 2712 &&
++(bpr == 4928 || bpr == 5120 || bpr == 4992) && format == FOURCC('B', 'G', 'R', 'A') &&
++planeCount == 0 && offset == 0 && bpe == 4;
++bool tryContiguous = false;
++if (contigCandidate) {
++uint32_t attempts = gFBContigAttempts;
++while (attempts < 2 && !OSCompareAndSwap(attempts, attempts + 1, &gFBContigAttempts)) {
++attempts = gFBContigAttempts;
++}
++tryContiguous = attempts < 2;
++}
++s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), s->writeCombined, tryContiguous,
++&s->physicallyContiguous);
+ 	if (s->memory == NULL) {
+ 		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
+ 		    gSurfaceBytes >> 20);
+--- a/iokit/Kernel/MiniIOSurface.h
++++ b/iokit/Kernel/MiniIOSurface.h
+@@ -126,7 +126,8 @@
+ 	uint64_t                        maliSeq;        /* the last Mali job that draws into it (RedwoodMali) */
+ 	uint32_t purgeable;
+ bool writeCombined;
+-	bool                            traced;         /* made by a program of boot-arg surftrace_of: its ports are said too */
++bool physicallyContiguous;
++bool traced; /* made by program boot-arg surftrace_of: its ports are said too */
+ 
+ 	virtual bool
+ 	init(void) APPLE_KEXT_OVERRIDE
